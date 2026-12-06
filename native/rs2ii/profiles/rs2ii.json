@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "profile_id": "hiby-rs2ii",
+  "name": "HiBy RS2 II",
+  "purpose": "Integration contract; not yet loaded by UI test 01",
+  "display": {"width": 480, "height": 800, "format": "RGB565"},
+  "platform": "rs2ii-darwin",
+  "capability_policy": {
+    "support_states": ["supported", "unsupported", "unverified"],
+    "integration_states": ["absent", "implemented", "validated"],
+    "physical_support_is_not_runtime_availability": true,
+    "screen_size_is_not_device_identity": true,
+    "show_operational_controls_only_after_backend_validation": true,
+    "unknown_profiles_must_not_inherit_audio_or_usb_controls": true
+  },
+  "features": {
+    "darwin": {
+      "support": "supported",
+      "oasis_integration": "absent",
+      "required_for_complete_port": true,
+      "ui": {"settings_group": "Sound", "page_title": "Darwin", "optional_shade_shortcut": true},
+      "controls_to_preserve": [
+        "Stock model-specific filters including Darwin Ultra",
+        "NOS, separate from the filter catalogue's NOS-named entry",
+        "Harmonic Controller",
+        "Low, medium and high gain with connection-dependent availability",
+        "DSD gain",
+        "Separate native headphone-output volume limits and restore settings"
+      ],
+      "validation": "Local port has native controls and isolated Darwin UI evidence; Oasis audio integration and actual installed Sonix behavior need validation"
+    },
+    "usb_dac_input": {
+      "support": "unverified",
+      "oasis_integration": "absent",
+      "required_integration_investigation": true,
+      "validation": "Port manifest lists USB DAC as a hardware validation requirement; verify installed mode, endpoints and transition behavior before exposing active controls"
+    },
+    "usb_audio_output": {"support": "unverified", "oasis_integration": "absent"},
+    "usb_file_transfer": {"support": "unverified", "oasis_integration": "absent"},
+    "wifi": {"support": "unsupported", "oasis_integration": "absent", "evidence": "RS2 II port explicitly disables built-in wireless"},
+    "bluetooth_transmit": {"support": "unsupported", "oasis_integration": "absent", "evidence": "RS2 II port explicitly disables built-in wireless"},
+    "bluetooth_receive": {"support": "unsupported", "oasis_integration": "absent", "evidence": "RS2 II port explicitly disables built-in wireless"},
+    "streaming_services": []
+  },
+  "evidence": [
+    "../sonix-rs2ii/ports/rs2ii/README.md",
+    "../sonix-rs2ii/ports/rs2ii/manifest.json",
+    "../sonix-rs2ii/sonix-player/src/system/device/sysinfo.h",
+    "../sonix-rs2ii/sonix-player/src/gui/audio/darwinpage.c"
+  ],
+  "evidence_note": "Paths are relative to the Oasis workspace root. Existing port documents describe an earlier bring-up state; do not treat them as proof of current installed firmware behavior."
+}

@@ -1,0 +1,2 @@
+# Preserve the exact source/dependency bytes used by the on-device hash checks.
+* -text

@@ -1,0 +1,24 @@
+#!/bin/sh
+#
+# ADB from boot, whatever the player does afterwards.
+#
+# The stock firmware only starts adbd from its player's developer option, and
+# Sonix only starts it when its own setting says so (adb.c): on a freshly
+# flashed RS2 II neither has been set, and a player that fails to start would
+# leave no way in. This runs the firmware's own ADB start (T90adb, which rcS
+# does not run by itself) before the player, so a shell is there even through
+# a reboot loop -- long enough to switch the boot slot and reflash from the
+# card.
+#
+# For the first builds on this model. Take it out once the port is trusted.
+
+case "$1" in
+  start)
+	/etc/init.d/T90adb start
+	;;
+  stop)
+	/etc/init.d/T90adb stop
+	;;
+esac
+
+exit 0

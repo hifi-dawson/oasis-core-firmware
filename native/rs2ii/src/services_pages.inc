@@ -1,0 +1,284 @@
+/* What runs over Wi-Fi (R1 port, November 2026): AirPlay, Wi-Fi transfer and
+ * DLNA, on one page each, the same shape: the switch,
+ * what it is doing, and what it needs. Part of ui.c, included after the Wi-Fi
+ * and Bluetooth pages; what they read and drive is wireless.h's oasis_services. */
+
+static const char *const SERVICE_TITLES[SERVICES] = {"AirPlay", "Wi-Fi transfer", "DLNA"};
+static OasisService service_shown, services_listed[SERVICES]; /* what the page, and Settings, were built from */
+static uint32_t service_ticked_at;
+#define SERVICE_TICK_MS 1000
+
+static int service_icon(int which) {
+    return which == SERVICE_AIRPLAY ? IC_AIRPLAY : which == SERVICE_TRANSFER ? IC_UPLOAD : IC_CAST;
+}
+static bool wifi_joined(void) {
+    OasisWifi w;
+    if (!oasis_wifi)
+        return false;
+    oasis_wifi->get(&w);
+    return w.state == WIFI_CONNECTED;
+}
+/* Settings' line under each. */
+static void service_words(int which, char *out, size_t size) {
+    OasisService s;
+    oasis_services->get(which, &s);
+    services_listed[which] = s;
+    if (!s.on)
+        snprintf(out, size, "%s", T("Off"));
+    else if (which == SERVICE_TRANSFER)
+        snprintf(out, size, "%s", s.running && s.address[0] ? s.address : T("Starting"));
+    else if (s.playing)
+        snprintf(out, size, "%s", T("Playing"));
+    else if (s.connected)
+        snprintf(out, size, "%s", T("Connected"));
+    else
+        snprintf(out, size, "%s", T("On, waiting"));
+}
+static void service_page(void) {
+    int which = route.id;
+    OasisService s;
+    if (which < 0 || which >= SERVICES || !oasis_services->get(which, &s))
+        return;
+    service_shown = s;
+    Group g = group(body, 0);
+    grow(&g, service_icon(which), T(SERVICE_TITLES[which]), NULL, END_SWITCH, s.on, NULL, A_SERVICE_SWITCH, which);
+    int y = group_end(&g);
+    if (!wifi_joined()) {
+        char wifi_text[96];
+        wifi_words(wifi_text, sizeof(wifi_text));
+        g = group(body, y);
+        grow(&g, IC_WIFI, T("Wi-Fi"), wifi_text, END_CHEVRON, false, NULL, A_WIFI_PAGE, 0);
+        note(T("This needs a Wi-Fi network joined."), group_end(&g));
+        return;
+    }
+    if (s.on) {
+        lv_obj_t *card = box(body, 0, y, (432 - WD), 10, surface);
+        card_shape(card);
+        lv_obj_set_clickable(card, false);
+        lv_obj_t *mark = box(card, 20, 22, 56, 56, s.connected || s.running ? accent : raised);
+        lv_obj_set_style_radius(mark, 16, 0);
+        icon_at(mark, service_icon(which), 12, 12, s.connected || s.running ? on_accent : accent);
+        int cy = 26;
+        char words[200];
+        if (which == SERVICE_TRANSFER) {
+            label(card, s.running ? T("Open in a browser") : T("Starting"), 92, cy, (320 - WD), small, muted);
+            if (s.running) {
+                label(card, s.address, 92, cy + 30, (320 - WD), bold, ink);
+                if (s.url[0] && strcmp(s.url, s.address)) {
+                    label(card, s.url, 92, cy + 66, (320 - WD), small, accent);
+                    cy += 36;
+                }
+                cy += 40;
+            }
+            cy += 48;
+        } else if (s.busy) {
+            label(card, T("Getting the track"), 92, cy, (320 - WD), bold, ink);
+            if (s.title[0])
+                label(card, s.title, 92, cy + 36, (320 - WD), small, muted);
+            cy += 76;
+        } else if (s.connected) {
+            label(card, s.title[0] ? s.title : s.playing ? T("Playing") : T("Connected"), 92, cy, (320 - WD), bold, ink);
+            if (s.artist[0] || s.album[0]) {
+                snprintf(words, sizeof(words), "%s%s%s", s.artist, s.artist[0] && s.album[0] ? " · " : "", s.album);
+                label(card, words, 92, cy + 36, (320 - WD), small, muted);
+            }
+            cy += 76;
+        } else {
+            label(card, T("Waiting"), 92, cy, (320 - WD), bold, ink);
+            snprintf(words, sizeof(words), T("Phones and computers on this network see %s."), s.name);
+            lv_obj_t *l = label(card, words, 92, cy + 36, (320 - WD), small, muted);
+            lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+            lv_obj_set_height(l, LV_SIZE_CONTENT);
+            lv_obj_update_layout(l);
+            cy += 56 + lv_obj_get_height(l);
+        }
+        if (s.error[0]) {
+            lv_obj_t *l = label(card, s.error, 20, cy, (392 - WD), small, danger);
+            lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+            lv_obj_set_height(l, LV_SIZE_CONTENT);
+            lv_obj_update_layout(l);
+            cy += lv_obj_get_height(l) + 16;
+        }
+        lv_obj_set_height(card, cy);
+        y += cy + 16;
+    }
+    note(which == SERVICE_AIRPLAY
+             ? T("A phone or a computer on the same network plays out of this player's own DAC. It stays on until switched "
+                 "off, and what plays here stops when a phone starts.")
+         : which == SERVICE_TRANSFER
+             ? T("On a computer on the same network, open the address in a browser to add music and files to the card. "
+                 "Music here stops while it is on, and leaving this page stops it.")
+         : which == SERVICE_DLNA
+             ? T("A controller app on a phone or computer on the same network plays its music here, out of this player's "
+                 "own DAC. The queue stays on the controller: next and previous are its.")
+             : "",
+         y);
+}
+/* What a controller asked, carried out through the player's own playback (wireless.h): the file
+ * played as a folder of one, which ends the queue there and lets the controller send the next. */
+static void remote_apply(const OasisRemote *c) {
+    switch (c->kind) {
+    case REMOTE_PLAY: {
+        char folder[512];
+        snprintf(folder, sizeof(folder), "%s", c->path);
+        char *slash = strrchr(folder, '/');
+        if (!slash)
+            break;
+        *slash = 0;
+        const char *one[1] = {slash + 1};
+        if (lib->file_play(folder, one, 1, 0)) {
+            if (c->seconds > 0)
+                lib->seek(c->seconds);
+            if (route.page != PLAYER) /* it came from outside: the player shows that something is happening */
+                navigate(PLAYER, 0);
+        }
+        break;
+    }
+    case REMOTE_PAUSE:
+        if (lib->playing())
+            lib->toggle();
+        break;
+    case REMOTE_RESUME:
+        if (!lib->playing())
+            lib->toggle();
+        break;
+    case REMOTE_STOP:
+        if (lib->playing())
+            lib->toggle();
+        break;
+    case REMOTE_SEEK:
+        lib->seek(c->seconds);
+        break;
+    }
+    pending = true;
+}
+/* Play, next and previous, however asked (the buttons, the Fn slider, the screen): the phone's while
+ * receiving over Bluetooth; next and previous a controller's while it owns what plays. */
+static bool remote_route_key(int a) {
+    if (bt_route_key(a))
+        return true;
+    if (!oasis_services || a == A_TOGGLE_PLAY)
+        return false;
+    for (int i = 0; i < SERVICES; i++)
+        if (oasis_services->key(i, a == A_NEXT ? 1 : 2))
+            return true;
+    return false;
+}
+static void service_action(int a, int v) {
+    if (v < 0 || v >= SERVICES)
+        return;
+    OasisService s;
+    if (!oasis_services->get(v, &s))
+        return;
+    switch (a) {
+    case A_SERVICE_PAGE:
+        navigate(SERVICE_PAGE, v);
+        service_ticked_at = 0;
+        break;
+    case A_SERVICE_SWITCH:
+        if (!s.on && !wifi_joined()) {
+            tell(T("Join a Wi-Fi network first"));
+            break;
+        }
+        if (!s.on && v == SERVICE_TRANSFER) {
+            oasis_services->accent(accent); /* the page in the browser in this player's colour */
+            if (lib->playing()) {           /* the card is the browser's while the server is up */
+                action(A_TOGGLE_PLAY, 0);
+                tell(T("Music stops while Wi-Fi transfer is on"));
+            }
+        }
+        oasis_services->set(v, !s.on);
+        if (s.on && v == SERVICE_TRANSFER) /* what the browser changed, looked for as a card back from a computer */
+            lib->scan(SCAN_CHANGES, NULL, 0);
+        pending = true;
+        break;
+    }
+}
+/* Once a frame: the transfer ends when its page is left; the page open gets its tick and follows
+ * what it shows; Settings follows the lines it shows. */
+static void services_poll(void) {
+    if (!oasis_services)
+        return;
+    OasisService s;
+    if (oasis_services->get(SERVICE_TRANSFER, &s) && s.on && !(route.page == SERVICE_PAGE && route.id == SERVICE_TRANSFER)) {
+        oasis_services->set(SERVICE_TRANSFER, false);
+        lib->scan(SCAN_CHANGES, NULL, 0);
+    }
+    /* A controller's commands work with its page closed too: that is when they are sent. */
+    OasisRemote c;
+    for (int i = 0; i < SERVICES; i++)
+        while (oasis_services->command(i, &c))
+            remote_apply(&c);
+    static uint32_t progress_at;
+    if (lv_tick_get() - progress_at >= SERVICE_TICK_MS) { /* where the track is, for a controller's own bar */
+        progress_at = lv_tick_get();
+        if (oasis_services->get(SERVICE_DLNA, &s) && s.on && !(route.page == SERVICE_PAGE && route.id == SERVICE_DLNA))
+            oasis_services->tick(SERVICE_DLNA);
+    }
+    if (route.page == SERVICE_PAGE && oasis_services->get(route.id, &s)) {
+        if (!service_ticked_at || lv_tick_get() - service_ticked_at >= SERVICE_TICK_MS) {
+            oasis_services->tick(route.id);
+            service_ticked_at = lv_tick_get();
+        }
+        if (s.on != service_shown.on || s.running != service_shown.running || s.connected != service_shown.connected ||
+            s.playing != service_shown.playing || s.serial != service_shown.serial || strcmp(s.title, service_shown.title) ||
+            strcmp(s.address, service_shown.address) || strcmp(s.error, service_shown.error)) {
+            service_shown = s;
+            pending = true;
+        }
+    }
+    if (route.page == SETTINGS)
+        for (int i = 0; i < SERVICES; i++)
+            if (oasis_services->get(i, &s) && (s.on != services_listed[i].on || s.running != services_listed[i].running ||
+                                               s.playing != services_listed[i].playing ||
+                                               s.connected != services_listed[i].connected)) {
+                services_listed[i] = s;
+                pending = true;
+            }
+}
+
+/* The radios in the status line, after the volume: Wi-Fi with its bars while joined, Bluetooth while it
+ * is on, in the ink once something is connected (D169), in Wi-Fi's place when Wi-Fi is not there.
+ * Changed in place, and only when what they say changes, so a frame is not redrawn for nothing. Only
+ * on a player with a radio. */
+static lv_obj_t *status_wifi, *status_bt;
+static int status_wifi_shown = -2, status_bt_shown = -2; /* bars or 0 on 1 connected, -1 hidden; -2 not yet drawn */
+static int status_radios_x;
+static void radio_status_show(void) {
+    int wifi_now = -1, bt_now = -1;
+    if (oasis_wifi) {
+        OasisWifi w;
+        oasis_wifi->get(&w);
+        if (w.state == WIFI_CONNECTED)
+            wifi_now = w.bars;
+    }
+    if (oasis_bt) {
+        OasisBt b;
+        oasis_bt->get(&b);
+        if (b.on || b.state != BT_OFF)
+            bt_now = b.state == BT_CONNECTED;
+    }
+    bool wifi_moved = (wifi_now < 0) != (status_wifi_shown < 0);
+    if (status_wifi && wifi_now != status_wifi_shown) {
+        lv_obj_set_hidden(status_wifi, wifi_now < 0);
+        if (wifi_now >= 0)
+            lv_image_set_src(status_wifi, &icon_small_images[wifi_icon(wifi_now)]);
+        status_wifi_shown = wifi_now;
+    }
+    if (status_bt && (bt_now != status_bt_shown || wifi_moved)) {
+        lv_obj_set_hidden(status_bt, bt_now < 0);
+        lv_obj_set_x(status_bt, status_radios_x + (status_wifi_shown >= 0 ? 26 : 0));
+        lv_obj_set_style_image_recolor(status_bt, lv_color_hex(bt_now > 0 ? ink : muted), 0);
+        status_bt_shown = bt_now;
+    }
+}
+static void radio_status_build(lv_obj_t *status, int x) { /* x: where they start, after the volume and any tag */
+    status_wifi = status_bt = NULL;
+    if (!oasis_wifi && !oasis_bt)
+        return;
+    status_wifi = small_icon(status, IC_WIFI, x, 5, muted);
+    status_bt = small_icon(status, IC_BLUETOOTH, x + 26, 5, muted);
+    status_radios_x = x;
+    status_wifi_shown = status_bt_shown = -2;
+    radio_status_show();
+}

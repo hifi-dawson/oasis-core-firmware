@@ -1,0 +1,196 @@
+#!/bin/bash
+# The demo UI and its offscreen test, built for the host (x86, in WSL) with
+# AddressSanitizer: a use-after-free that only corrupts memory on the device
+# is reported here with the line that did it.
+#
+#   tools/asan-check.sh [SONIX_PLAYER_DIR] [OUT_DIR]
+#
+# SONIX_PLAYER_DIR supplies LVGL and lv_conf.h (the pinned checkout used by
+# Makefile.sonix); freetype2 comes from the host (libfreetype-dev).
+set -u
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+SONIX=${1:-/root/oasis-build/sonix/sonix-player}
+OUT=${2:-/root/oasis-build/asan}
+mkdir -p "$OUT/obj" "$OUT/run"
+CFLAGS="-O1 -g -fsanitize=address -fno-omit-frame-pointer -D_FILE_OFFSET_BITS=64 -DLV_CONF_INCLUDE_SIMPLE=1
+ -DRS2II_DISPLAY_LEASE_LIBRARY=1 -I$SONIX -I$SONIX/lvgl -I$SONIX/lvgl/src $(pkg-config --cflags freetype2)"
+if [ ! -f "$OUT/liblvgl.a" ]; then
+  find -L "$SONIX/lvgl/src" -name '*.c' | while read -r src; do
+    echo "gcc $(echo $CFLAGS) -c $src -o $OUT/obj/$(echo "$src" | md5sum | cut -c1-16).o"
+  done | xargs -P "$(nproc)" -I{} sh -c '{}'
+  ar rcs "$OUT/liblvgl.a" "$OUT"/obj/*.o
+fi
+gcc $CFLAGS -o "$OUT/oasis-asan" "$HERE"/src/main.c "$HERE"/src/ui.c "$HERE"/src/model.c "$HERE"/src/menu_art.c "$HERE"/src/lib_demo.c "$HERE"/src/flow.c "$HERE"/src/prefs.c "$HERE"/src/files.c "$HERE"/src/card_layout.c \
+  "$HERE"/src/display_lease.c "$HERE"/src/device.c "$HERE"/src/touch_pressure.c "$HERE"/src/wireless_demo.c "$HERE"/src/loudness.c "$HERE"/src/lib_tools.c "$HERE"/src/picks.c "$HERE"/src/ws_json.c "$OUT/liblvgl.a" $(pkg-config --libs freetype2) -lpthread -lm || exit 1
+cp -r "$HERE/package/fonts" "$HERE/package/art" "$OUT/run/"
+cd "$OUT/run" && OASIS_TEST_ALL_WORDS=1 ASAN_OPTIONS=detect_leaks=0 timeout 300 "$OUT/oasis-asan" --offscreen-test > "$OUT/run.log" 2>&1
+rc=$?
+grep -A30 "ERROR: AddressSanitizer" "$OUT/run.log" | head -40
+grep -E "OASIS_UI_TEST_OK|OASIS_GESTURES_OK" "$OUT/run.log"
+# settings_copy.c on its own (D108).
+gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -DOASIS_SONIX '-DSETTINGS_ROOT="/tmp/oasis-settings-test/usr"' -I "$HERE/src" "$HERE/tools/settings-copy-test.c" -o "$OUT/settings-copy-test" && "$OUT/settings-copy-test" || rc=1
+# firmware_file.c on its own (D109).
+gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -D_GNU_SOURCE -DOASIS_SONIX -pthread -I "$HERE/src" "$HERE/tools/firmware-file-test.c" -o "$OUT/firmware-file-test" -lm && "$OUT/firmware-file-test" || rc=1
+# tagwrite.c on its own (D149).
+gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/tagwrite-test.c" "$HERE/src/tagwrite.c" -o "$OUT/tagwrite-test" && "$OUT/tagwrite-test" || rc=1
+# backup.c on its own (D153).
+gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/backup-test.c" "$HERE/src/backup.c" -o "$OUT/backup-test" &&
+  "$OUT/backup-test" > "$OUT/backup-test.log" 2>&1 || rc=1
+grep -v '^OASIS_BACKUP' "$OUT/backup-test.log"
+# DAP sync's files on the card (oasis_sync.c, D220): the snapshot and device.json, what a computer wrote taken in.
+gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/oasis-sync-test.c"   "$HERE/src/oasis_sync.c" -o "$OUT/oasis-sync-test" && rm -rf "$OUT/oasis-sync" && mkdir -p "$OUT/oasis-sync" &&
+  "$OUT/oasis-sync-test" "$OUT/oasis-sync" > "$OUT/oasis-sync-test.log" 2>&1 || { cat "$OUT/oasis-sync-test.log"; rc=1; }
+tail -1 "$OUT/oasis-sync-test.log"
+# m3u_sync.c on its own (D154).
+gcc -g -O1 -Wall -Wextra -Wno-format-truncation -fsanitize=address,undefined -pthread -I "$HERE/src" "$HERE/tools/m3u-sync-test.c" "$HERE/src/m3u_sync.c" \
+  -o "$OUT/m3u-sync-test" && "$OUT/m3u-sync-test" || rc=1
+# playlist_art.c on its own (D267).
+gcc -g -O1 -Wall -Wextra -Wno-unused-result -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/playlist-art-test.c" "$HERE/src/playlist_art.c"   -o "$OUT/playlist-art-test" && "$OUT/playlist-art-test" || rc=1
+# card_layout.c on its own (D321): the music folder from card.json or Music, Podcasts or Podcast, on a made-up card.
+gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/card-layout-test.c" \
+  "$HERE/src/card_layout.c" -o "$OUT/card-layout-test" && rm -rf "$OUT/layout-card" && mkdir -p "$OUT/layout-card" &&
+  "$OUT/card-layout-test" "$OUT/layout-card" || rc=1
+# files.c's deletes and moves (D229), and a podcast episode deleted from the player (D280): Files' delete, Oasis's
+# index of the Podcast folder (podcast_index.c, on the SQLite Sonix's checkout carries) and the queue, on made-up cards.
+gcc -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/files-test.c" "$HERE/src/files.c" \
+  -o "$OUT/files-test" && rm -rf "$OUT/files-card" && mkdir -p "$OUT/files-card" && "$OUT/files-test" "$OUT/files-card" > "$OUT/files-test.log" 2>&1 ||
+  { cat "$OUT/files-test.log"; rc=1; }
+tail -1 "$OUT/files-test.log"
+[ -f "$OUT/sqlite3.o" ] || gcc -g -O1 -fsanitize=address,undefined -I "$SONIX" -c "$SONIX/src/system/db/sqlite3_impl.c" -o "$OUT/sqlite3.o"
+gcc -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/podcast-index-test.c" \
+  "$HERE/src/podcast_index.c" "$HERE/src/files.c" "$OUT/sqlite3.o" -lpthread -ldl -lm -o "$OUT/podcast-index-test" &&
+  rm -rf "$OUT/podcast-card" && mkdir -p "$OUT/podcast-card" && "$OUT/podcast-index-test" "$OUT/podcast-card" > "$OUT/podcast-index-test.log" 2>&1 ||
+  { cat "$OUT/podcast-index-test.log"; rc=1; }
+tail -1 "$OUT/podcast-index-test.log"
+# The books in the snapshot a computer reads (sync_books.c, D220), on Sonix's own index of them, whose lock a callback
+# must not ask for again.
+gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/sync-books-test.c" \
+  "$HERE/src/sync_books.c" "$SONIX/src/system/library/audiobookdb.c" "$OUT/sqlite3.o" -lpthread -ldl -lm -o "$OUT/sync-books-test" &&
+  mkdir -p "$OUT/sync-books" && "$OUT/sync-books-test" "$OUT/sync-books" > "$OUT/sync-books-test.log" 2>&1 ||
+  { cat "$OUT/sync-books-test.log"; rc=1; }
+tail -1 "$OUT/sync-books-test.log"
+# Format card (D292) and the card after a put-back (D293): the guards against a made-up /sys, the formatter on disk
+# images from 64 MB to 2 TB, checked by fsck.exfat and fsck.vfat where installed and, run as root, mounted through a
+# loop device with the kernel's own drivers. Never a real block device.
+gcc -std=c11 -D_GNU_SOURCE -DCARD_FORMAT_TEST -g -O1 -Wall -Wextra -Werror -Wno-format-truncation -fsanitize=address,undefined \
+  -I "$HERE/src" "$HERE/tools/card-format-test.c" "$HERE/src/card_format.c" "$HERE/src/card_tidy.c" -o "$OUT/card-format-test" &&
+  rm -rf "$OUT/card-format" && mkdir -p "$OUT/card-format" && "$OUT/card-format-test" "$OUT/card-format" > "$OUT/card-format-test.log" 2>&1 ||
+  { cat "$OUT/card-format-test.log"; rc=1; }
+tail -1 "$OUT/card-format-test.log"
+python3 "$HERE/tools/upcase-gen.py" check || rc=1
+# The boot screen's pictures and what is built from them (D270).
+python3 "$HERE/tools/boot-screen.py" check || rc=1
+# fds.c on its own (D160).
+gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/fds-test.c" "$HERE/src/fds.c" \
+  -o "$OUT/fds-test" && "$OUT/fds-test" || rc=1
+# pd_watch.c on its own (D272), against a folder standing in for the kernel's I2C drivers.
+gcc -g -O1 -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address,undefined '-DPD_SYSFS="/tmp/oasis-pd-test"' \
+  '-DPD_PORT_TYPE="/tmp/oasis-pd-test/port_type"' \
+  -I "$HERE/src" "$HERE/tools/pd-watch-test.c" "$HERE/src/pd_watch.c" "$HERE/src/device.c" \
+  -o "$OUT/pd-watch-test" && "$OUT/pd-watch-test" || rc=1
+# ratings.c on its own (D290).
+gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -pthread -I "$HERE/src" "$HERE/tools/ratings-test.c" "$HERE/src/ratings.c" \
+  -o "$OUT/ratings-test" && mkdir -p "$OUT/ratings-dir" && "$OUT/ratings-test" "$OUT/ratings-dir" || rc=1
+# Statistics and Duplicates (D291): lib_tools.c and lib_tools_db.c, on a made-up library and card.
+[ -f "$OUT/sqlite3.o" ] || gcc -g -O1 -fsanitize=address,undefined -I "$SONIX" -c "$SONIX/src/system/db/sqlite3_impl.c" -o "$OUT/sqlite3.o"
+gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/lib-tools-test.c" \
+  "$HERE/src/lib_tools.c" "$HERE/src/lib_tools_db.c" "$OUT/sqlite3.o" -lpthread -ldl -lm -o "$OUT/lib-tools-test" &&
+  rm -rf "$OUT/lib-tools-dir" && mkdir -p "$OUT/lib-tools-dir" && "$OUT/lib-tools-test" "$OUT/lib-tools-dir" || rc=1
+# status_light.c with Sonix's led.c, against a made-up /sys/class/leds (D279).
+gcc -g -O1 -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/status-light-test.c" \
+  "$HERE/src/status_light.c" "$HERE/src/device.c" "$SONIX/src/system/device/led.c" -Wl,--wrap=fopen -Wl,--wrap=access \
+  -o "$OUT/status-light-test" && "$OUT/status-light-test" "$OUT/status-light" || rc=1
+# Bluetooth's radio put down when nothing uses it (bt_radio.c, D296), against a made-up rfkill switch and /proc.
+gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/bt-radio-test.c" \
+  "$HERE/src/bt_radio.c" -Wl,--wrap=fopen -o "$OUT/bt-radio-test" && "$OUT/bt-radio-test" "$OUT/bt-radio" || rc=1
+# The last start's log kept on the card (log_card.c, D299).
+gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/log-card-test.c" \
+  "$HERE/src/log_card.c" -o "$OUT/log-card-test" && "$OUT/log-card-test" "$OUT/log-card" || rc=1
+# The look a card is owed, kept on it across restarts (look_owed.c, D325).
+gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/look-owed-test.c" \
+  "$HERE/src/look_owed.c" -o "$OUT/look-owed-test" && "$OUT/look-owed-test" "$OUT/look-owed" > "$OUT/look-owed-test.log" 2>&1 ||
+  { cat "$OUT/look-owed-test.log"; rc=1; }
+tail -1 "$OUT/look-owed-test.log"
+# ADB's gadget off the controller while the port is quiet, for USB audio out (usb_release.c, D317), against a made-up
+# configfs and /sys/class/udc.
+gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/usb-release-test.c" \
+  "$HERE/src/usb_release.c" -o "$OUT/usb-release-test" && "$OUT/usb-release-test" "$OUT/usb-release" > "$OUT/usb-release-test.log" 2>&1 ||
+  { cat "$OUT/usb-release-test.log"; rc=1; }
+# Software update's signed file (D107, D315): its form, Ed25519 by Monocypher against RFC 8032, files signed by
+# tools/update_file.py through OpenSSL, what installs and what is refused, and the M1 Plus's install on its card; then
+# the M1 Plus's run-oasis.sh, falling back after failed starts; and no release built without the production key.
+gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -DOASIS_SONIX -DOASIS_UPDATE_TEST -I "$HERE/src" \
+  -I "$HERE/vendor/monocypher" "$HERE/tools/update-test.c" "$HERE/src/update.c" "$HERE/vendor/monocypher/monocypher.c" \
+  "$HERE/vendor/monocypher/monocypher-ed25519.c" -Wl,--wrap=fread -o "$OUT/update-test" && rm -rf "$OUT/update" &&
+  "$OUT/update-test" "$OUT/update" "$HERE/tools/update_file.py" > "$OUT/update-test.log" 2>&1 || { cat "$OUT/update-test.log"; rc=1; }
+grep -E "^note|OASIS_UPDATE_TEST" "$OUT/update-test.log"
+# The firmware's feed, made and signed on the PC (D330, Task 4): what it says, what it refuses, and withdrawing a
+# release. It makes its own keys and its own git repository, so it needs neither the build PC's key nor a built Oasis.
+rm -rf "$OUT/firmware-feed" &&
+  python3 "$HERE/tools/firmware_feed_test.py" "$OUT/firmware-feed" > "$OUT/firmware-feed-test.log" 2>&1 ||
+  { cat "$OUT/firmware-feed-test.log"; rc=1; }
+tail -1 "$OUT/firmware-feed-test.log"
+bash "$HERE/tools/m1plus-run-test.sh" > "$OUT/m1plus-run-test.log" 2>&1 || { cat "$OUT/m1plus-run-test.log"; rc=1; }
+tail -1 "$OUT/m1plus-run-test.log"
+# The M1 Plus's launcher with Oasis in the image (D331): what each power-on starts.
+bash "$HERE/tools/m1plus-launch-test.sh" > "$OUT/m1plus-launch-test.log" 2>&1 || { cat "$OUT/m1plus-launch-test.log"; rc=1; }
+tail -1 "$OUT/m1plus-launch-test.log"
+if command -v mksquashfs > /dev/null && [ "$(id -u)" = 0 ]; then
+  bash "$HERE/tools/m1plus-way-back-test.sh" > "$OUT/m1plus-way-back-test.log" 2>&1 || { cat "$OUT/m1plus-way-back-test.log"; rc=1; }
+  tail -1 "$OUT/m1plus-way-back-test.log"
+else
+  echo "m1plus-way-back-test.sh: not run, it needs root and squashfs-tools"
+fi
+# The keys each build trusts: a release the production key alone, a development build it and the development key; and
+# the same header with the production key taken out does not compile for a release.
+if printf '#include "update_keys.h"\n_Static_assert(OASIS_UPDATE_KEY_COUNT == 1, "release");\n' |
+     gcc -std=c11 -DOASIS_RELEASE=1 -I "$HERE/src" -fsyntax-only -x c - &&
+   printf '#include "update_keys.h"\n_Static_assert(OASIS_UPDATE_KEY_COUNT == 2, "development");\n' |
+     gcc -std=c11 -DOASIS_RELEASE=0 -I "$HERE/src" -fsyntax-only -x c -; then
+  echo "update_keys.h: a release trusts the production key alone, a development build both"
+else
+  echo "update_keys.h: the wrong keys trusted"; rc=1
+fi
+mkdir -p "$OUT/no-production-key" && cp "$HERE/src/version.h" "$OUT/no-production-key/" &&
+  sed '/^#define OASIS_PRODUCTION_KEY/,/}$/d' "$HERE/src/update_keys.h" > "$OUT/no-production-key/update_keys.h"
+if echo '#include "update_keys.h"' | gcc -DOASIS_RELEASE=1 -I "$OUT/no-production-key" -fsyntax-only -x c - 2> /dev/null; then
+  echo "a release build compiled with no production key"; rc=1
+else
+  echo "update_keys.h: no release without the production key"
+fi
+# What the library keeps by a song's path following Files' moves and deletes (D229, paths_follow.c), on the SQLite
+# Sonix's checkout carries, with names that are not ASCII.
+[ -f "$OUT/sqlite3.o" ] || gcc -g -O1 -fsanitize=address,undefined -I "$SONIX" -c "$SONIX/src/system/db/sqlite3_impl.c" -o "$OUT/sqlite3.o"
+gcc -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/paths-follow-test.c" \
+  "$HERE/src/paths_follow.c" "$OUT/sqlite3.o" -lpthread -ldl -lm -o "$OUT/paths-follow-test" &&
+  "$OUT/paths-follow-test" > "$OUT/paths-follow-test.log" 2>&1 || { cat "$OUT/paths-follow-test.log"; rc=1; }
+tail -1 "$OUT/paths-follow-test.log"
+# A card from a player that mounts it somewhere else (D329, card_paths.c): its library, books and lists made this
+# player's, and a card that was doubled put right.
+gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" \
+  "$HERE/tools/card-paths-test.c" "$HERE/src/card_paths.c" "$OUT/sqlite3.o" -lpthread -ldl -lm -o "$OUT/card-paths-test" &&
+  "$OUT/card-paths-test" "$OUT/card-paths" > "$OUT/card-paths-test.log" 2>&1 || { cat "$OUT/card-paths-test.log"; rc=1; }
+tail -1 "$OUT/card-paths-test.log"
+# Wi-Fi sync's player end (D297): sync-spec/WIFI.md's test values, RFC 5869, the mDNS answers, and a computer written in
+# C against the service on 127.0.0.1, with the PC's libcrypto opened as the players open theirs.
+gcc -std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-format-truncation -fsanitize=address,undefined -I "$HERE/src" \
+  "$HERE/tools/wifi-sync-test.c" "$HERE/src/wifi_sync.c" "$HERE/src/wifi_sync_crypto.c" "$HERE/src/wifi_sync_mdns.c" "$HERE/src/ws_json.c" -ldl -lpthread \
+  -o "$OUT/wifi-sync-test" && rm -rf "$OUT/wifi-sync" && mkdir -p "$OUT/wifi-sync" &&
+  "$OUT/wifi-sync-test" "$OUT/wifi-sync" > "$OUT/wifi-sync-test.log" 2>&1 || { cat "$OUT/wifi-sync-test.log"; rc=1; }
+tail -1 "$OUT/wifi-sync-test.log"
+# A shared library's listener (D327): SHARING.md's test values, libraries found by mDNS, and a stand-in library of 40,000
+# tracks on 127.0.0.1.
+gcc -std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-format-truncation -fsanitize=address,undefined -I "$HERE/src" \
+  "$HERE/tools/shared-library-test.c" "$HERE/src/shared_library.c" "$HERE/src/shared_link.c" "$HERE/src/shared_find.c" \
+  "$HERE/src/wifi_sync_crypto.c" "$HERE/src/ws_json.c" -ldl -lpthread -o "$OUT/shared-library-test" && rm -rf "$OUT/shared" &&
+  mkdir -p "$OUT/shared" && "$OUT/shared-library-test" "$OUT/shared" > "$OUT/shared-library-test.log" 2>&1 ||
+  { cat "$OUT/shared-library-test.log"; rc=1; }
+tail -1 "$OUT/shared-library-test.log"
+# Music picked on the player, the files on the card (D327): what is chosen and what is on the card read, the picks file
+# written and taken in by a computer written as sync-spec's README has it, with the picks-* cases' inputs.
+gcc -std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-format-truncation -fsanitize=address,undefined -I "$HERE/src" \
+  "$HERE/tools/picks-test.c" "$HERE/src/picks.c" "$HERE/src/ws_json.c" -o "$OUT/picks-test" && rm -rf "$OUT/picks" &&
+  mkdir -p "$OUT/picks" && "$OUT/picks-test" "$OUT/picks" > "$OUT/picks-test.log" 2>&1 || { cat "$OUT/picks-test.log"; rc=1; }
+tail -1 "$OUT/picks-test.log"
+echo "asan-check exit: $rc"
+exit $rc

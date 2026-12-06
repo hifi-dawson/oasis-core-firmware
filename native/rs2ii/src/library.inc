@@ -1,0 +1,58 @@
+/* Generated from the approved browser fixture library. */
+const char *const artist_names[ARTIST_COUNT]={"Northbound","Mara Ellis Trio","Arden"};
+const Album library[ALBUM_COUNT]={
+{"Quiet Hours",0,2026,"Ambient",0,6},
+{"The Distance Between",0,2024,"Ambient",6,5},
+{"Forest Floor",0,2022,"Ambient",11,5},
+{"Blue in Green",1,2025,"Jazz",16,5},
+{"Sunday, Slowly",1,2023,"Jazz",21,5},
+{"Glass / Light",2,2026,"Electronic",26,6},
+{"Tides",2,2024,"Electronic",32,5},
+{"Night Forms",2,2021,"Electronic",37,5}
+};
+const Track tracks[TRACK_COUNT]={
+{"Weightless",0,283},
+{"Still Water",0,330},
+{"Low Tide",0,224},
+{"A Place to Land",0,271},
+{"First Light",0,318},
+{"Quiet Hours",0,365},
+{"Far From Here",1,322},
+{"Slow Motion",1,369},
+{"The Distance Between",1,263},
+{"Signals",1,310},
+{"Homeward",1,357},
+{"Canopy",2,296},
+{"Moss",2,343},
+{"Understory",2,237},
+{"Ferns",2,284},
+{"Forest Floor",2,331},
+{"After the Rain",3,270},
+{"Blue in Green",3,317},
+{"Seven Windows",3,364},
+{"Late Checkout",3,258},
+{"Almost Morning",3,305},
+{"Sunday, Slowly",4,296},
+{"Coffee for Two",4,343},
+{"Open Windows",4,237},
+{"Three Steps",4,284},
+{"The Long Way",4,331},
+{"Refraction",5,283},
+{"Glass / Light",5,330},
+{"Soft Focus",5,224},
+{"Prism",5,271},
+{"Afterimage",5,318},
+{"Dissolve",5,365},
+{"Tidal",6,283},
+{"Pull",6,330},
+{"Drift",6,224},
+{"Undertow",6,271},
+{"Return",6,318},
+{"Night Forms",7,283},
+{"Streetlights",7,330},
+{"Nocturne",7,224},
+{"Empty Streets",7,271},
+{"Daybreak",7,318}
+};
+const char *const playlist_names[PLAYLIST_COUNT]={"Evening listening","Deep focus","Sunday mornings"};
+static const Playlist initial_playlists[PLAYLIST_COUNT]={{6,{0,17,27,34,21,12}},{5,{11,2,7,30,39}},{4,{21,16,4,23}}};

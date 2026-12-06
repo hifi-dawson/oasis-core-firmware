@@ -1,0 +1,30 @@
+#!/bin/bash
+# Windows adb.exe from WSL: local paths under /mnt/<drive>/ go across as Windows paths; player paths stay.
+# A folder's contents (dir/.) keep their trailing dot, which wslpath would drop.
+# ADB_PLAYER picks one player when several are connected, by what the player is, never by its ADB serial
+# (D256): the serials are shared (ingenic_ on the RS2 II and the R1; ingenic_2233 on every HiBy whose Wi-Fi
+# keeps Broadcom's placeholder address, the AP80 Pro Max and the TempoTec V1 among them). ADB_PLAYER is a
+# model key (RS2II, R1, R3PROII, AP80, M1PLUS, V1, F28), a name from tools/players.py's list, or a unit
+# (u-...); players.py asks each player what it is and which one it is (its chip's ID, hashed), and refuses
+# when none or more than one match. 'devices' then lists only the one picked, and every other command goes
+# to its transport with -t in place of -s.
+# Installed as /root/oasis-build/adbw; tools/players.py beside it, or OASIS_PLAYERS_PY.
+ADB=${OASIS_ADB_EXE:-/mnt/c/Applications/platform-tools-latest-windows/platform-tools/adb.exe}
+PLAYERS_PY=${OASIS_PLAYERS_PY:-$(dirname "$(readlink -f "$0")")/players.py}
+args=()
+skip=0
+for a in "$@"; do
+  if [ $skip = 1 ]; then skip=0; continue; fi
+  if [ -n "${ADB_PLAYER:-}" ] && [ "$a" = -s ]; then skip=1; continue; fi
+  if [[ "$a" =~ ^/mnt/[a-z]/.*/\.$ ]]; then args+=("$(wslpath -w "${a%/.}")\.");
+  elif [[ "$a" =~ ^/mnt/[a-z]/ ]]; then args+=("$(wslpath -w "$a")"); else args+=("$a"); fi
+done
+if [ -z "${ADB_PLAYER:-}" ]; then exec $ADB "${args[@]}"; fi
+found=$(OASIS_ADB=$ADB python3 "$PLAYERS_PY" which "$ADB_PLAYER") || exit 1
+IFS=$'\t' read -r transport serial name <<< "$found"
+if [ "${args[0]:-}" = devices ]; then
+  echo 'List of devices attached'
+  printf '%s\tdevice\n' "$serial"
+  exit 0
+fi
+exec $ADB -t "$transport" "${args[@]}"

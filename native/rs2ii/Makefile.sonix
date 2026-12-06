@@ -1,0 +1,288 @@
+# Oasis on the Sonix backend, built in WSL with Sonix's own RS2 II toolchain.
+#
+#   make -f Makefile.sonix SONIX=/root/oasis-build/sonix/sonix-player \
+#        TOOLS=/root/sonix-rs2ii/sonix-player OUT=/root/oasis-build/out
+#
+# SONIX is a pinned, read-only checkout of the hifi-oasis fork (its src/system
+# is the backend: audio, decoders, playback, library): its rs2ii branch, at or
+# after the scanner change of D60 (41e8c95). TOOLS is the tree that
+# holds the built rockbox toolchain and the target freetype/audio libraries;
+# nothing in it is written. Objects and the binary go to OUT only.
+#
+# The flags are Sonix's target flags (sonix-player/Makefile): the same arch,
+# glibc 2.22 shim and libraries the installed player is built with.
+
+SONIX ?= /root/oasis-build/sonix/sonix-player
+TOOLS ?= /root/sonix-rs2ii/sonix-player
+OUT ?= /root/oasis-build/out
+HERE := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+
+# TOOLCHAIN=codescape builds for the Shanling players instead (D200): Ingenic X2000, kernel 5.10, glibc 2.28, FP64
+# and NaN2008, with the vendor's Codescape GNU Tools 2020.06-01 under CODESCAPE (Sonix's M1PLUS.md, "Toolchain in
+# place") and the libraries Sonix's own `make target TOOLCHAIN=codescape` built beside the rockbox ones, with the
+# -x2000 suffix. SONIX is then a checkout with the M1 Plus's model row, e.g. /root/oasis-build/sonix-m1plus.
+#
+#   make -f Makefile.sonix TOOLCHAIN=codescape SONIX=/root/oasis-build/sonix-m1plus/sonix-player \
+#        TOOLS=/root/sonix-rs2ii/sonix-player OUT=/root/oasis-build/m1plus-out
+TOOLCHAIN ?= rockbox
+ifeq ($(TOOLCHAIN),codescape)
+CODESCAPE ?= /root/toolchains/mips-mti-linux-gnu/2020.06-01
+CROSS = $(CODESCAPE)/bin/mips-mti-linux-gnu-
+# -EL on every line, the link's too: the Codescape driver is big-endian unless told, and the linker follows it.
+ARCH = -EL -mips32r2 -mabi=32 -mhard-float -mfp64 -mnan=2008 -mno-madd4 -mplt
+SUFFIX = -x2000
+GLIBC_MINOR = 28
+GLIBC_COMPAT =
+# The Codescape sysroot has no ALSA; Sonix builds alsa-lib 1.1.6 for it, the version the Shanling firmware ships.
+ALSA = -I$(TOOLS)/alsa-target$(SUFFIX)/include
+ALSA_LIB = -L$(TOOLS)/alsa-target$(SUFFIX)/lib
+else ifeq ($(TOOLCHAIN),rockbox)
+CROSS = $(TOOLS)/rockbox-toolchain/bin/mipsel-rockbox-linux-gnu-
+ARCH = -march=mips32r2 -mno-madd4 -mplt
+SUFFIX =
+GLIBC_MINOR = 22
+GLIBC_COMPAT = -include $(SONIX)/src/system/core/glibc_compat.h
+ALSA =
+ALSA_LIB =
+else
+$(error TOOLCHAIN must be rockbox or codescape, not "$(TOOLCHAIN)")
+endif
+# GLIBC=2.16 makes the rockbox program for the Surfans F28 (D275): Linux 3.10.14 and glibc 2.16, where the other
+# HiBys have 2.22. Of all the binary asks of glibc, only clock_gettime is newer than 2.16 (2.17 moved it from librt
+# into libc): it is asked of librt at GLIBC_2.2, where the F28's librt-2.16.so keeps it, by the same kind of .symver
+# hook as glibc_compat.h's (src/glibc216_compat.h). check-abi then refuses anything past 2.16. Its own OUT.
+GLIBC ?=
+GLIBC_LIBS =
+# The F28's build also keeps its output closed where its row says so (D276, src/output_gate.c): the three ALSA opens
+# every sound and every control goes through, wrapped at the link. check-abi sees that the wrappers are in. And its
+# own data lives under /data, as there is no /usr/data (src/data_root.h).
+GATE_CFLAGS =
+GATE_LDFLAGS =
+ifeq ($(GLIBC),2.16)
+ifneq ($(TOOLCHAIN),rockbox)
+$(error GLIBC=2.16 is the F28's, on the rockbox toolchain)
+endif
+GLIBC_MINOR = 16
+GLIBC_COMPAT += -include $(HERE)/src/glibc216_compat.h -DSONIX_BLUEZ4=1
+GLIBC_LIBS = -lrt
+GATE_CFLAGS = -DOASIS_OUTPUT_GATE=1 -DOASIS_DATA_ROOT='"/data"'
+GATE_LDFLAGS = -Wl,--wrap=snd_pcm_open -Wl,--wrap=snd_pcm_open_lconf -Wl,--wrap=snd_ctl_open
+else ifneq ($(GLIBC),)
+$(error GLIBC is 2.16 or unset, not "$(GLIBC)")
+endif
+# Which Oasis it is (D315, src/version.h). The version is VERSION at the top of the repository; a release is made only
+# from a commit tagged v<VERSION> with nothing changed, read from git where git can read this tree, and any other
+# build is that version with +development after it. A tag that is not v<VERSION> stops the build. The program is
+# which build an update file is for: hiby (the RS2 II, R1, R3 Pro II, AP80 Pro Max and V1), m1plus or f28. A release
+# also needs the production key's public half in src/update_keys.h, or update.c will not compile.
+VERSION_FILE := $(HERE)/../../VERSION
+VERSION_NUMBER := $(strip $(shell cat $(VERSION_FILE) 2> /dev/null))
+ifeq ($(shell printf '%s' '$(VERSION_NUMBER)' | grep -Ex '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?'),)
+$(error VERSION must hold a version such as 0.9.0-beta.1, not "$(VERSION_NUMBER)")
+endif
+VERSION_TAG := $(shell git -C $(HERE) describe --tags --exact-match --match 'v*' HEAD 2> /dev/null)
+VERSION_CHANGED := $(shell git -C $(HERE) status --porcelain --untracked-files=no 2> /dev/null | head -n1)
+OASIS_RELEASE := 0
+OASIS_VERSION := $(VERSION_NUMBER)+development
+ifeq ($(VERSION_TAG),v$(VERSION_NUMBER))
+ifeq ($(VERSION_CHANGED),)
+OASIS_RELEASE := 1
+OASIS_VERSION := $(VERSION_NUMBER)
+endif
+else ifneq ($(VERSION_TAG),)
+$(error HEAD is tagged $(VERSION_TAG), where VERSION says $(VERSION_NUMBER))
+endif
+ifeq ($(TOOLCHAIN),codescape)
+OASIS_PROGRAM := m1plus
+else ifeq ($(GLIBC),2.16)
+OASIS_PROGRAM := f28
+else
+OASIS_PROGRAM := hiby
+endif
+CC = $(CROSS)gcc
+CXX = $(CROSS)g++
+AR = $(CROSS)ar
+STRIP = $(CROSS)strip
+READELF = $(CROSS)readelf
+FREETYPE = $(TOOLS)/freetype-target$(SUFFIX)
+AUDIO = $(TOOLS)/audio-target$(SUFFIX)
+
+CFLAGS = -O2 -g -Wall -MMD -MP -D_FILE_OFFSET_BITS=64 -DLV_CONF_INCLUDE_SIMPLE=1 $(ARCH) \
+	-ffunction-sections -fdata-sections \
+	-I$(SONIX) -I$(SONIX)/lvgl -I$(SONIX)/lvgl/src -I$(FREETYPE)/include/freetype2 \
+	-I$(AUDIO)/include -I$(AUDIO)/include/opus $(ALSA) \
+	$(GLIBC_COMPAT) -I$(OUT)/gen
+MONOCYPHER = $(HERE)/vendor/monocypher
+VERSION_H = $(OUT)/gen/oasis_version.h
+OASIS_CFLAGS = $(CFLAGS) $(GATE_CFLAGS) -DOASIS_SONIX=1 -DOASIS_SONIX_COVERS=1 -DRS2II_DISPLAY_LEASE_LIBRARY=1 -I$(HERE)/src \
+	-I$(MONOCYPHER) -DOASIS_VERSION_HEADER='"oasis_version.h"' -Werror=implicit-function-declaration
+# D148, D149: replaygain_load() through Oasis first, which fills in the figures it measured for a file with none;
+# metadata_read() too, so the tags a scan reads are noted for replay gain without a second reading.
+LDFLAGS = $(ARCH) -Wl,--gc-sections -Wl,--wrap=replaygain_load -Wl,--wrap=metadata_read $(GATE_LDFLAGS) \
+	-static-libstdc++ -static-libgcc
+LIBS = $(FREETYPE)/lib/libfreetype.a $(AUDIO)/lib/libopusfile.a $(AUDIO)/lib/libopus.a \
+	$(AUDIO)/lib/libogg.a $(AUDIO)/lib/libwavpack.a -lpthread -lm -ldl $(ALSA_LIB) -lasound $(GLIBC_LIBS)
+
+OASIS_SRCS = $(wildcard $(HERE)/src/*.c)
+# The backend, plus the one piece of Sonix's UI layer that only needs it: the cover loader.
+SYSTEM_SRCS := $(shell find $(SONIX)/src/system -name '*.c') $(SONIX)/src/gui/nowplaying/cover.c
+SYSTEM_CXX := $(shell find $(SONIX)/src/system -name '*.cpp')
+LVGL_SRCS := $(shell find -L $(SONIX)/lvgl/src -name '*.c')
+
+OASIS_OBJS = $(OASIS_SRCS:$(HERE)/src/%.c=$(OUT)/oasis/%.o) $(OUT)/monocypher/monocypher.o $(OUT)/monocypher/monocypher-ed25519.o
+SYSTEM_OBJS = $(SYSTEM_SRCS:$(SONIX)/src/%.c=$(OUT)/sonix/%.o) $(SYSTEM_CXX:$(SONIX)/src/%.cpp=$(OUT)/sonix/%.opp)
+LVGL_OBJS = $(LVGL_SRCS:$(SONIX)/lvgl/src/%.c=$(OUT)/lvgl/%.o)
+
+BIN = $(OUT)/oasis-ui
+.PHONY: all check-abi
+all: $(BIN) check-abi
+
+# Archives, so the link takes only the backend and LVGL objects Oasis reaches.
+$(OUT)/libsonix-system.a: $(SYSTEM_OBJS)
+	rm -f $@ && $(AR) rcs $@ $^
+$(OUT)/liblvgl.a: $(LVGL_OBJS)
+	rm -f $@ && $(AR) rcs $@ $^
+
+$(BIN): $(OASIS_OBJS) $(OUT)/libsonix-system.a $(OUT)/liblvgl.a
+	$(CXX) -o $(OUT)/oasis-ui-debug $(OASIS_OBJS) $(OUT)/libsonix-system.a $(OUT)/liblvgl.a $(LIBS) $(LDFLAGS)
+	cp -f $(OUT)/oasis-ui-debug $@ && $(STRIP) $@
+
+$(OUT)/oasis/%.o: $(HERE)/src/%.c $(HERE)/Makefile.sonix | $(VERSION_H)
+	@mkdir -p $(dir $@)
+	$(CC) $(OASIS_CFLAGS) -c $< -o $@
+# The version and program as this build makes them, written only when they change, so that what includes it
+# (version.h) is built again then and only then: a tag or a new VERSION is never left out of a binary.
+.PHONY: version-header
+$(VERSION_H): version-header
+	@mkdir -p $(dir $@)
+	@printf '#define OASIS_VERSION "%s"\n#define OASIS_PROGRAM "%s"\n#define OASIS_RELEASE %s\n' \
+		'$(OASIS_VERSION)' '$(OASIS_PROGRAM)' '$(OASIS_RELEASE)' > $@.new
+	@if cmp -s $@.new $@; then rm -f $@.new; else mv -f $@.new $@; echo "version: $(OASIS_VERSION), program $(OASIS_PROGRAM)"; fi
+# Ed25519 for the update file's signature (D315): Monocypher 4.0.3, as it comes (docs/THIRD-PARTY.md).
+$(OUT)/monocypher/%.o: $(MONOCYPHER)/%.c $(HERE)/Makefile.sonix
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+# Oasis has no streaming services: the keyless header Sonix generates without a key file.
+STREAMKEYS_H = $(OUT)/gen/build_gen/streamkeys_key.h
+$(STREAMKEYS_H):
+	@mkdir -p $(dir $@)
+	printf '#define STREAMKEYS_KEY_LEN 0\n' > $@
+$(OUT)/sonix/system/streaming/streamkeys.o: $(STREAMKEYS_H)
+
+$(OUT)/sonix/%.o: $(SONIX)/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+# D75: usbdac.c forces a reconnect through soft_disconnect after it binds, and on this
+# kernel Windows then cannot open the output at all. Compiled without that call, the
+# checkout left as it is; the grep stops the build if the call moves, rather than
+# quietly doing nothing.
+USBDAC = $(SONIX)/src/system/audio/usbdac.c
+$(OUT)/sonix/system/audio/usbdac.o: $(USBDAC) $(HERE)/Makefile.sonix
+	@mkdir -p $(dir $@)
+	grep -q '^	force_reenumeration();$$' $<
+	sed '/^	force_reenumeration();$$/d' $< > $(OUT)/usbdac-oasis.c
+	$(CC) $(CFLAGS) -Wno-unused-function -I$(dir $<) -c $(OUT)/usbdac-oasis.c -o $@
+# D150: usbaudio.c counts a Type-C port as empty once its partner is gone, and then offers it dual role. On the
+# RS2 II the partner can go for seconds with the cable in and a computer still powering the port (seen as the
+# charger's state changed near full), and the role written then, dual and three seconds later sink, renegotiated
+# the computer's connection twice, and left ADB unreachable until a restart. Empty is now no partner and nothing
+# on VBUS either, the rule usbaudio.c already keeps for the R1's TCS1421. The count stops the build if the line
+# moves or doubles, rather than quietly doing nothing.
+# D317: on the AP80 Pro Max the controller is the host end of the cable only with no gadget bound to it, so after the
+# port's own arbitration the poll asks usb_release.c, which takes ADB's gadget off while the port is quiet and puts it
+# back with power on the cable. When the port has made this player the host end of something that shows nothing on
+# the bus, the other end is given the host role with usbaudio.c's own port_become_sink(). And a device with a USB Audio
+# interface counts as a DAC while its card is still coming up, which took the Kiwi Ears longer than the poll's three
+# seconds before it hands the port over. usb_release.c does nothing on a player whose row does not ask for it. The
+# counts stop the build if a line moves or doubles.
+USBAUDIO = $(SONIX)/src/system/audio/usbaudio.c
+$(OUT)/sonix/system/audio/usbaudio.o: $(USBAUDIO) $(HERE)/Makefile.sonix $(HERE)/src/usb_release.h
+	@mkdir -p $(dir $@)
+	test "$$(grep -c '^	return !partner_present();$$' $<)" = 1
+	test "$$(grep -c '^#include "usbaudio.h"$$' $<)" = 1
+	test "$$(grep -c '^	arbitrate_port(card >= 0);$$' $<)" = 1
+	sed -e 's/^	return !partner_present();$$/	return !partner_present() \&\& !usb_vbus_present();/' \
+	    -e 's/^#include "usbaudio.h"$$/&\n#include "usb_release.h"/' \
+	    -e 's/^	arbitrate_port(card >= 0);$$/	arbitrate_port(card >= 0 || usb_release_audio_on_bus());\n	if (usb_release_poll(usb_vbus_present(), host_bus_has_device(), time(NULL)))\n		port_become_sink();/' \
+	    $< > $(OUT)/usbaudio-oasis.c
+	grep -q '^	return !partner_present() && !usb_vbus_present();$$' $(OUT)/usbaudio-oasis.c
+	grep -q '^#include "usb_release.h"$$' $(OUT)/usbaudio-oasis.c
+	grep -q '^	arbitrate_port(card >= 0 || usb_release_audio_on_bus());$$' $(OUT)/usbaudio-oasis.c
+	grep -q '^	if (usb_release_poll(usb_vbus_present(), host_bus_has_device(), time(NULL)))$$' $(OUT)/usbaudio-oasis.c
+	$(CC) $(CFLAGS) -I$(dir $<) -I$(HERE)/src -c $(OUT)/usbaudio-oasis.c -o $@
+# D128: a skip while paused stays paused, which needs what is private to device_state.c. Oasis's few lines are
+# appended as it is compiled, the checkout left as it is; the grep stops the build if what they copy has moved.
+DEVICE_STATE = $(SONIX)/src/system/playback/device_state.c
+$(OUT)/sonix/system/playback/device_state.o: $(DEVICE_STATE) $(HERE)/src/device_state_oasis.inc $(HERE)/Makefile.sonix
+	@mkdir -p $(dir $@)
+	grep -q '^static void load_paused(const char \*filepath) {$$' $<
+	cat $< $(HERE)/src/device_state_oasis.inc > $(OUT)/device-state-oasis.c
+	$(CC) $(CFLAGS) -Wno-unused-function -I$(dir $<) -c $(OUT)/device-state-oasis.c -o $@
+# D334: video podcast episodes, their sound only. Sonix's decoder takes .mp4 by its name but not .m4v or .mov, which
+# are the same container: they go to its MP4 reader too, so their sound plays and their tags and cover are read. Only
+# Oasis's Podcast folder lists them (podcast_index.c); the music library's own list of names is not touched. Its MP4
+# reader keeps two things of QuickTime's from a .mov's sound: the data handler (`dhlr`) in `minf` also has an `hdlr`,
+# read after the media's own `soun` and taking its place, and a sound description of version 1 or 2 has 16 or 36
+# more bytes before its `wave` and `esds`. The counts stop the build if a line moves or doubles.
+DECODE = $(SONIX)/src/system/decode/decode.c
+$(OUT)/sonix/system/decode/decode.o: $(DECODE) $(HERE)/Makefile.sonix
+	@mkdir -p $(dir $@)
+	test "$$(grep -c '^	if (has_extension(filepath, ".m4b") || has_extension(filepath, ".m4a") || has_extension(filepath, ".mp4"))$$' $<)" = 1
+	sed 's/^	if (has_extension(filepath, ".m4b") || has_extension(filepath, ".m4a") || has_extension(filepath, ".mp4"))$$/	if (has_extension(filepath, ".m4b") || has_extension(filepath, ".m4a") || has_extension(filepath, ".mp4") ||\n		has_extension(filepath, ".m4v") || has_extension(filepath, ".mov"))/' \
+	    $< > $(OUT)/decode-oasis.c
+	grep -q '^		has_extension(filepath, ".m4v") || has_extension(filepath, ".mov"))$$' $(OUT)/decode-oasis.c
+	$(CC) $(CFLAGS) -I$(dir $<) -c $(OUT)/decode-oasis.c -o $@
+MP4 = $(SONIX)/src/system/decode/mp4.c
+$(OUT)/sonix/system/decode/mp4.o: $(MP4) $(HERE)/Makefile.sonix
+	@mkdir -p $(dir $@)
+	test "$$(grep -c '^					current->handler = be32(b + 8);$$' $<)" = 1
+	test "$$(grep -c '^		uint64_t child = entry.content + 28;$$' $<)" = 1
+	sed -e 's/^					current->handler = be32(b + 8);$$/					if (be32(b + 4) != FOURCC('"'"'d'"'"', '"'"'h'"'"', '"'"'l'"'"', '"'"'r'"'"'))\n						current->handler = be32(b + 8);/' \
+	    -e 's/^		uint64_t child = entry.content + 28;$$/		uint64_t child = entry.content + 28 + (be16(audio + 8) == 1 ? 16 : be16(audio + 8) == 2 ? 36 : 0);/' \
+	    $< > $(OUT)/mp4-oasis.c
+	grep -q '^						current->handler = be32(b + 8);$$' $(OUT)/mp4-oasis.c
+	grep -q '^		uint64_t child = entry.content + 28 + (be16(audio + 8) == 1 ? 16 : be16(audio + 8) == 2 ? 36 : 0);$$' $(OUT)/mp4-oasis.c
+	$(CC) $(CFLAGS) -I$(dir $<) -c $(OUT)/mp4-oasis.c -o $@
+# D334 too: an episode plays with its folder as the queue (device_state_play_file), and Sonix builds that queue from
+# the names it plays, so a video episode would not be in its own. In a folder under the Podcast folder the queue also
+# takes the video files Oasis lists there (oasis_folder_plays, lib_sonix.c); every other folder's queue is as before.
+PLAYLIST = $(SONIX)/src/system/playback/playlist.c
+$(OUT)/sonix/system/playback/playlist.o: $(PLAYLIST) $(HERE)/Makefile.sonix
+	@mkdir -p $(dir $@)
+	test "$$(grep -c '^		if (!playlist_is_playable_file(de->d_name))$$' $<)" = 1
+	test "$$(grep -c '^void playlist_load_folder(const char \*folder, const char \*selected_filename) {$$' $<)" = 1
+	sed -e 's/^		if (!playlist_is_playable_file(de->d_name))$$/		if (!playlist_is_playable_file(de->d_name) \&\& !oasis_folder_plays(folder, de->d_name))/' \
+	    -e 's/^void playlist_load_folder(const char \*folder, const char \*selected_filename) {$$/bool oasis_folder_plays(const char *folder, const char *name);\n&/' \
+	    $< > $(OUT)/playlist-oasis.c
+	grep -q '^		if (!playlist_is_playable_file(de->d_name) && !oasis_folder_plays(folder, de->d_name))$$' $(OUT)/playlist-oasis.c
+	grep -q '^bool oasis_folder_plays(const char \*folder, const char \*name);$$' $(OUT)/playlist-oasis.c
+	$(CC) $(CFLAGS) -I$(dir $<) -c $(OUT)/playlist-oasis.c -o $@
+# D250: the charging screen writes the battery's level in Sonix's bold font, which it looks for in the image's
+# resource folder alone. The AP80 Pro Max's image is Hidizs' own, with no Sonix folder in it: there the font is the
+# one beside Oasis in the player's own storage, tried after the image's. The count stops the build if the line
+# moves or doubles, rather than quietly doing nothing.
+CHARGESCREEN = $(SONIX)/src/system/device/chargescreen.c
+$(OUT)/sonix/system/device/chargescreen.o: $(CHARGESCREEN) $(HERE)/Makefile.sonix
+	@mkdir -p $(dir $@)
+	test "$$(grep -c '^		SONIX_RESOURCE_DIR "/fonts/bold.otf",$$' $<)" = 1
+	sed 's|^		SONIX_RESOURCE_DIR "/fonts/bold.otf",$$|&\n		"/usr/data/oasis/fonts/bold.otf",|' $< > $(OUT)/chargescreen-oasis.c
+	grep -q '^		"/usr/data/oasis/fonts/bold.otf",$$' $(OUT)/chargescreen-oasis.c
+	$(CC) $(CFLAGS) -I$(dir $<) -c $(OUT)/chargescreen-oasis.c -o $@
+$(OUT)/sonix/%.opp: $(SONIX)/src/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CFLAGS) -fno-exceptions -fno-rtti -c $< -o $@
+$(OUT)/lvgl/%.o: $(SONIX)/lvgl/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# The device has glibc 2.22 (2.28 on the Shanlings, 2.16 on the F28); refuse a binary that asks for anything newer.
+check-abi: $(BIN)
+	@bad=$$($(READELF) --dyn-syms -W $(BIN) | grep -oE '@GLIBC_[0-9.]+' | sort -u | \
+		awk -F'[_.]' '$$2 > 2 || ($$2 == 2 && $$3 > $(GLIBC_MINOR))'); \
+	if [ -n "$$bad" ]; then echo "check-abi: needs newer glibc: $$bad"; exit 1; fi; \
+	if [ -n "$(GATE_LDFLAGS)" ]; then for f in snd_pcm_open snd_pcm_open_lconf snd_ctl_open; do \
+		$(CROSS)nm $(OUT)/oasis-ui-debug | grep -q " T __wrap_$$f$$" || { echo "check-abi: no output gate for $$f"; exit 1; }; \
+	done; echo "check-abi: output gate in"; fi; \
+	echo "check-abi: ok (glibc <= 2.$(GLIBC_MINOR)), $$(du -h $(BIN) | cut -f1)"
+
+-include $(OASIS_OBJS:.o=.d) $(SYSTEM_OBJS:.o=.d) $(LVGL_OBJS:.o=.d)

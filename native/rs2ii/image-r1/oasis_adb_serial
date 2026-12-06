@@ -1,0 +1,29 @@
+#!/bin/sh
+# This unit's ADB serial (D322): u- and the ten hex digits tools/players.py calls the unit, a hash of the chip's own
+# ID, so each player on a cable has a serial of its own where the firmware gave every one of them "ingenic_".
+# HiBy OS 1.6 gives the whole ID; only its hash goes here, as only the hash is kept anywhere (D256).
+#
+# Prints the serial and exits 0, or prints nothing and exits 1 where the chip gives no ID that players.py would
+# take (one line, eight or more hex digits after its label, not all zeros): the firmware's own serial stays then.
+# It must agree with unit_keys() in tools/players.py; tools/adb-serial-test.sh holds the two together.
+PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" # whatever the script that asks was started with
+FILE="${OASIS_CHIP_ID_FILE:-/proc/jz/efuse/efuse_chip_id}"
+[ -r "$FILE" ] || exit 1
+[ "$(wc -l < "$FILE")" -le 1 ] || exit 1
+chip=$(sed -e '1s/^[^:]*:[[:space:]]*//' -e 's/[[:space:]]*$//' "$FILE" | tr 'A-F' 'a-f')
+case "$chip" in
+	*[!0-9a-f]* | '') exit 1 ;;
+esac
+[ "${#chip}" -ge 8 ] || exit 1
+[ -n "$(printf '%s' "$chip" | tr -d 0)" ] || exit 1
+if command -v sha256sum > /dev/null 2>&1; then
+	hash=$(printf 'chip:%s' "$chip" | sha256sum)
+else # the player's busybox has the applet with no link to it
+	hash=$(printf 'chip:%s' "$chip" | busybox sha256sum)
+fi
+hash=$(printf '%s' "$hash" | cut -c1-10)
+case "$hash" in
+	*[!0-9a-f]* | '') exit 1 ;;
+esac
+[ "${#hash}" = 10 ] || exit 1
+echo "u-$hash"

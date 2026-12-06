@@ -1,0 +1,572 @@
+diff --git a/sonix-packer/assets/R1/usr/resource/sonix/language/Chinese.ini b/sonix-packer/assets/R1/usr/resource/sonix/language/Chinese.ini
+index 54aada9..4723db4 100644
+--- a/sonix-packer/assets/R1/usr/resource/sonix/language/Chinese.ini
++++ b/sonix-packer/assets/R1/usr/resource/sonix/language/Chinese.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = 打开 Oasis
++oasis_not_installed = 存储卡上没有 Oasis
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R1/usr/resource/sonix/language/Deutsch.ini b/sonix-packer/assets/R1/usr/resource/sonix/language/Deutsch.ini
+index 3331c69..c3ac346 100644
+--- a/sonix-packer/assets/R1/usr/resource/sonix/language/Deutsch.ini
++++ b/sonix-packer/assets/R1/usr/resource/sonix/language/Deutsch.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Oasis öffnen
++oasis_not_installed = Oasis ist nicht auf der Karte
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R1/usr/resource/sonix/language/English.ini b/sonix-packer/assets/R1/usr/resource/sonix/language/English.ini
+index dc2b020..0046b38 100644
+--- a/sonix-packer/assets/R1/usr/resource/sonix/language/English.ini
++++ b/sonix-packer/assets/R1/usr/resource/sonix/language/English.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Open Oasis
++oasis_not_installed = Oasis is not on the card
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R1/usr/resource/sonix/language/Español.ini b/sonix-packer/assets/R1/usr/resource/sonix/language/Español.ini
+index c780dd0..efa6544 100644
+--- a/sonix-packer/assets/R1/usr/resource/sonix/language/Español.ini
++++ b/sonix-packer/assets/R1/usr/resource/sonix/language/Español.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Abrir Oasis
++oasis_not_installed = Oasis no está en la tarjeta
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R1/usr/resource/sonix/language/Français.ini b/sonix-packer/assets/R1/usr/resource/sonix/language/Français.ini
+index f184990..de06f83 100644
+--- a/sonix-packer/assets/R1/usr/resource/sonix/language/Français.ini
++++ b/sonix-packer/assets/R1/usr/resource/sonix/language/Français.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Ouvrir Oasis
++oasis_not_installed = Oasis n'est pas sur la carte
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R1/usr/resource/sonix/language/Italiano.ini b/sonix-packer/assets/R1/usr/resource/sonix/language/Italiano.ini
+index c5cae3f..13260a1 100644
+--- a/sonix-packer/assets/R1/usr/resource/sonix/language/Italiano.ini
++++ b/sonix-packer/assets/R1/usr/resource/sonix/language/Italiano.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Apri Oasis
++oasis_not_installed = Oasis non è sulla scheda
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R1/usr/resource/sonix/language/Japanese.ini b/sonix-packer/assets/R1/usr/resource/sonix/language/Japanese.ini
+index 9463f62..e6f3d47 100644
+--- a/sonix-packer/assets/R1/usr/resource/sonix/language/Japanese.ini
++++ b/sonix-packer/assets/R1/usr/resource/sonix/language/Japanese.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Oasisを開く
++oasis_not_installed = OasisがSDカードにありません
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R1/usr/resource/sonix/language/Nederlands.ini b/sonix-packer/assets/R1/usr/resource/sonix/language/Nederlands.ini
+index a796e51..b3c3c03 100644
+--- a/sonix-packer/assets/R1/usr/resource/sonix/language/Nederlands.ini
++++ b/sonix-packer/assets/R1/usr/resource/sonix/language/Nederlands.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Oasis openen
++oasis_not_installed = Oasis staat niet op de kaart
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R1/usr/resource/sonix/language/Polski.ini b/sonix-packer/assets/R1/usr/resource/sonix/language/Polski.ini
+index d67dd50..aab27e1 100644
+--- a/sonix-packer/assets/R1/usr/resource/sonix/language/Polski.ini
++++ b/sonix-packer/assets/R1/usr/resource/sonix/language/Polski.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Otwórz Oasis
++oasis_not_installed = Oasis nie ma na karcie
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R1/usr/resource/sonix/language/Português BR.ini b/sonix-packer/assets/R1/usr/resource/sonix/language/Português BR.ini
+index 38d7a34..504a23e 100644
+--- a/sonix-packer/assets/R1/usr/resource/sonix/language/Português BR.ini	
++++ b/sonix-packer/assets/R1/usr/resource/sonix/language/Português BR.ini	
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Abrir Oasis
++oasis_not_installed = O Oasis não está no cartão
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R1/usr/resource/sonix/language/Russian.ini b/sonix-packer/assets/R1/usr/resource/sonix/language/Russian.ini
+index 5106cc9..9185347 100644
+--- a/sonix-packer/assets/R1/usr/resource/sonix/language/Russian.ini
++++ b/sonix-packer/assets/R1/usr/resource/sonix/language/Russian.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Открыть Oasis
++oasis_not_installed = Oasis нет на карте
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R1/usr/resource/sonix/language/Čeština.ini b/sonix-packer/assets/R1/usr/resource/sonix/language/Čeština.ini
+index a25d3ba..e618e44 100644
+--- a/sonix-packer/assets/R1/usr/resource/sonix/language/Čeština.ini
++++ b/sonix-packer/assets/R1/usr/resource/sonix/language/Čeština.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Otevřít Oasis
++oasis_not_installed = Oasis není na kartě
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Chinese.ini b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Chinese.ini
+index ab2daa4..14a3d24 100644
+--- a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Chinese.ini
++++ b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Chinese.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = 打开 Oasis
++oasis_not_installed = 存储卡上没有 Oasis
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Deutsch.ini b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Deutsch.ini
+index 697ad03..64f4cb8 100644
+--- a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Deutsch.ini
++++ b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Deutsch.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Oasis öffnen
++oasis_not_installed = Oasis ist nicht auf der Karte
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R3PII/usr/resource/sonix/language/English.ini b/sonix-packer/assets/R3PII/usr/resource/sonix/language/English.ini
+index d06580c..944c720 100644
+--- a/sonix-packer/assets/R3PII/usr/resource/sonix/language/English.ini
++++ b/sonix-packer/assets/R3PII/usr/resource/sonix/language/English.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Open Oasis
++oasis_not_installed = Oasis is not on the card
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Español.ini b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Español.ini
+index 4df20e2..346433d 100644
+--- a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Español.ini
++++ b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Español.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Abrir Oasis
++oasis_not_installed = Oasis no está en la tarjeta
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Français.ini b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Français.ini
+index 8d41445..913218d 100644
+--- a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Français.ini
++++ b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Français.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Ouvrir Oasis
++oasis_not_installed = Oasis n'est pas sur la carte
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Italiano.ini b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Italiano.ini
+index 2ec00df..3353f15 100644
+--- a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Italiano.ini
++++ b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Italiano.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Apri Oasis
++oasis_not_installed = Oasis non è sulla scheda
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Japanese.ini b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Japanese.ini
+index 2b3b597..69cb604 100644
+--- a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Japanese.ini
++++ b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Japanese.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Oasisを開く
++oasis_not_installed = OasisがSDカードにありません
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Nederlands.ini b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Nederlands.ini
+index 14f625d..0dba68c 100644
+--- a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Nederlands.ini
++++ b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Nederlands.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Oasis openen
++oasis_not_installed = Oasis staat niet op de kaart
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Polski.ini b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Polski.ini
+index 74abdc3..c9ad6ad 100644
+--- a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Polski.ini
++++ b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Polski.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Otwórz Oasis
++oasis_not_installed = Oasis nie ma na karcie
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Português BR.ini b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Português BR.ini
+index a5d2bc4..7ee6cb0 100644
+--- a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Português BR.ini	
++++ b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Português BR.ini	
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Abrir Oasis
++oasis_not_installed = O Oasis não está no cartão
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Russian.ini b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Russian.ini
+index 38496ca..cc6f0aa 100644
+--- a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Russian.ini
++++ b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Russian.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Открыть Oasis
++oasis_not_installed = Oasis нет на карте
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Čeština.ini b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Čeština.ini
+index 880bb7a..3828d86 100644
+--- a/sonix-packer/assets/R3PII/usr/resource/sonix/language/Čeština.ini
++++ b/sonix-packer/assets/R3PII/usr/resource/sonix/language/Čeština.ini
+@@ -1381,6 +1381,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Otevřít Oasis
++oasis_not_installed = Oasis není na kartě
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Chinese.ini b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Chinese.ini
+index 670b043..cecc4b2 100644
+--- a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Chinese.ini
++++ b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Chinese.ini
+@@ -1407,6 +1407,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = 打开 Oasis
++oasis_not_installed = 存储卡上没有 Oasis
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Deutsch.ini b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Deutsch.ini
+index ae2f8cb..727842a 100644
+--- a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Deutsch.ini
++++ b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Deutsch.ini
+@@ -1407,6 +1407,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Oasis öffnen
++oasis_not_installed = Oasis ist nicht auf der Karte
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/RS2II/usr/resource/sonix/language/English.ini b/sonix-packer/assets/RS2II/usr/resource/sonix/language/English.ini
+index e3dca95..60992ab 100644
+--- a/sonix-packer/assets/RS2II/usr/resource/sonix/language/English.ini
++++ b/sonix-packer/assets/RS2II/usr/resource/sonix/language/English.ini
+@@ -1407,6 +1407,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Open Oasis
++oasis_not_installed = Oasis is not on the card
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Español.ini b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Español.ini
+index d9bccff..4a3e812 100644
+--- a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Español.ini
++++ b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Español.ini
+@@ -1407,6 +1407,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Abrir Oasis
++oasis_not_installed = Oasis no está en la tarjeta
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Français.ini b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Français.ini
+index 1e63c30..0a93efd 100644
+--- a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Français.ini
++++ b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Français.ini
+@@ -1407,6 +1407,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Ouvrir Oasis
++oasis_not_installed = Oasis n'est pas sur la carte
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Italiano.ini b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Italiano.ini
+index ba9ba4a..a57ec0d 100644
+--- a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Italiano.ini
++++ b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Italiano.ini
+@@ -1407,6 +1407,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Apri Oasis
++oasis_not_installed = Oasis non è sulla scheda
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Japanese.ini b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Japanese.ini
+index 950c9ec..80b4b8b 100644
+--- a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Japanese.ini
++++ b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Japanese.ini
+@@ -1407,6 +1407,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Oasisを開く
++oasis_not_installed = OasisがSDカードにありません
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Nederlands.ini b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Nederlands.ini
+index 865d987..9314bb3 100644
+--- a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Nederlands.ini
++++ b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Nederlands.ini
+@@ -1407,6 +1407,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Oasis openen
++oasis_not_installed = Oasis staat niet op de kaart
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Polski.ini b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Polski.ini
+index 8e1c7f9..eac881a 100644
+--- a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Polski.ini
++++ b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Polski.ini
+@@ -1407,6 +1407,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Otwórz Oasis
++oasis_not_installed = Oasis nie ma na karcie
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Português BR.ini b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Português BR.ini
+index b525c76..34ec436 100644
+--- a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Português BR.ini	
++++ b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Português BR.ini	
+@@ -1407,6 +1407,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Abrir Oasis
++oasis_not_installed = O Oasis não está no cartão
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Russian.ini b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Russian.ini
+index 2088e08..8009b23 100644
+--- a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Russian.ini
++++ b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Russian.ini
+@@ -1407,6 +1407,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Открыть Oasis
++oasis_not_installed = Oasis нет на карте
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Čeština.ini b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Čeština.ini
+index 365abfa..e8aa3e6 100644
+--- a/sonix-packer/assets/RS2II/usr/resource/sonix/language/Čeština.ini
++++ b/sonix-packer/assets/RS2II/usr/resource/sonix/language/Čeština.ini
+@@ -1407,6 +1407,8 @@ keymap_darwin = Darwin
+ keymap_darwin_filter = Next Darwin filter
+ keymap_nos = NOS on or off
+ keymap_harmonic = Harmonic controller on or off
++keymap_oasis = Otevřít Oasis
++oasis_not_installed = Oasis není na kartě
+ keymap_toast_nos_on = NOS on
+ keymap_toast_nos_off = NOS off
+ keymap_toast_harmonic_on = Harmonic controller on
+diff --git a/sonix-player/src/system/device/system.c b/sonix-player/src/system/device/system.c
+index 8f0a39d..1a5e14e 100755
+--- a/sonix-player/src/system/device/system.c
++++ b/sonix-player/src/system/device/system.c
+@@ -1610,6 +1610,57 @@ static void repeat_held(int code, bool headset) {
+ 	run_mapped_action(button);
+ }
+ 
++// Oasis, another interface for this player, when one is installed on the
++// card: its launch script starts a session of it in the background and
++// returns at once. The session pauses this player while it runs and hands it
++// back when it ends. Forked twice, so the script is nobody's child here and
++// nothing waits on it; between the fork and the exec only what is safe in a
++// child of a threaded process.
++#define OASIS_LAUNCH "/mnt/sd_0/.oasis/launch.sh"
++
++// A second press while the session is still coming up starts nothing.
++#define OASIS_AGAIN_MS 3000
++
++static void open_oasis(void) {
++	static uint32_t last_ms;
++	uint32_t now = now_ms();
++	if (last_ms && now - last_ms < OASIS_AGAIN_MS) {
++		return;
++	}
++	if (access(OASIS_LAUNCH, R_OK) != 0) {
++		printf("input: Open Oasis, but %s is not there\n", OASIS_LAUNCH);
++		gui_notify_popup("oasis_not_installed");
++		return;
++	}
++	// The session needs the output free, and a playing track holds it (a
++	// paused one for five seconds more). So what plays is paused and the
++	// track taken down the way standby does it (power.c): the device closed
++	// now, and the track back where it was when this player is.
++	if (audio_get_status() == AUDIO_STATUS_PLAYING) {
++		audio_pause();
++	}
++	if (!audio_suspend_freeze(3000)) {
++		printf("input: Open Oasis, but the audio did not stop\n");
++		return;
++	}
++	last_ms = now;
++	char pid[16];
++	snprintf(pid, sizeof(pid), "%d", (int)getpid());
++	pid_t child = fork();
++	if (child == 0) {
++		setsid();
++		if (fork() == 0) {
++			execl("/bin/sh", "sh", OASIS_LAUNCH, pid, "sonix", (char *)NULL);
++			_exit(127);
++		}
++		_exit(0);
++	}
++	if (child > 0) {
++		waitpid(child, NULL, 0);
++	}
++	printf("input: Open Oasis\n");
++}
++
+ static void run_mapped_action(keymap_button_t button) {
+ 	switch (effective_action(button)) {
+ 	case KEYMAP_ACTION_PLAY_PAUSE:
+@@ -1656,6 +1707,9 @@ static void run_mapped_action(keymap_button_t button) {
+ 	case KEYMAP_ACTION_HARMONIC:
+ 		gui_notify_key(GUI_KEY_HARMONIC);
+ 		break;
++	case KEYMAP_ACTION_OASIS:
++		open_oasis();
++		break;
+ 	case KEYMAP_ACTION_NONE:
+ 	default:
+ 		break;
+diff --git a/sonix-player/src/system/input/keymap.c b/sonix-player/src/system/input/keymap.c
+index 0b6d592..3c781a7 100644
+--- a/sonix-player/src/system/input/keymap.c
++++ b/sonix-player/src/system/input/keymap.c
+@@ -29,6 +29,7 @@ static const keymap_action_t DEFAULTS[KEYMAP_BTN_COUNT] = {
+ static const char *const ACTION_KEYS[KEYMAP_ACTION_COUNT] = {
+ 	"none",	 "play_pause", "prev",		  "next",	"volume_up",	 "volume_down", "lock_keys", "screen_off",
+ 	"home", "queue",	   "now_playing", "darwin", "darwin_filter", "nos",		  "harmonic",
++	"oasis",
+ };
+ 
+ static keymap_action_t action_from_key(const char *name, keymap_action_t fallback) {
+@@ -113,6 +114,7 @@ static const char *const KEYMAP_ACTION_NAMES[KEYMAP_ACTION_COUNT] = {
+ 	"keymap_nothing",	  "keymap_play_pause", "keymap_previous_track", "keymap_next_track", "keymap_volume_up",
+ 	"keymap_volume_down", "keymap_lock_keys",  "keymap_screen_off",		"keymap_home",		 "keymap_queue",
+ 	"keymap_now_playing", "keymap_darwin",	   "keymap_darwin_filter",	"keymap_nos",		 "keymap_harmonic",
++	"keymap_oasis",
+ };
+ 
+ const char *keymap_action_name(keymap_action_t action) {
+diff --git a/sonix-player/src/system/input/keymap.h b/sonix-player/src/system/input/keymap.h
+index 27e37ab..eeb396c 100644
+--- a/sonix-player/src/system/input/keymap.h
++++ b/sonix-player/src/system/input/keymap.h
+@@ -63,6 +63,7 @@ typedef enum {
+ 	KEYMAP_ACTION_DARWIN_FILTER, // the next Darwin filter, round the list
+ 	KEYMAP_ACTION_NOS,			  // NOS on or off
+ 	KEYMAP_ACTION_HARMONIC,		  // the harmonic controller on or off
++	KEYMAP_ACTION_OASIS,		  // Oasis, when it is installed on the card (system.c)
+ 	KEYMAP_ACTION_COUNT,
+ } keymap_action_t;
+ 

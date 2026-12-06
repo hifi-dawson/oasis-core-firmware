@@ -1,0 +1,20 @@
+[
+  {
+    "file": "bold.otf",
+    "name_table": {
+      "1": "MiSans",
+      "2": "Bold",
+      "5": "Version 4.003",
+      "0": "Copyright © 2020-2023 Beijing Xiaomi Mobile Software Co.,Ltd. All Rights Reserved."
+    }
+  },
+  {
+    "file": "default.otf",
+    "name_table": {
+      "1": "MiSans",
+      "2": "Regular",
+      "5": "Version 4.003",
+      "0": "Copyright © 2020-2023 Beijing Xiaomi Mobile Software Co.,Ltd. All Rights Reserved."
+    }
+  }
+]

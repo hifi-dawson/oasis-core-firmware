@@ -1,0 +1,1519 @@
+Album
+Artist
+Track
+Audiobook
+Podcast
+Episode
+Playlist
+%s%sPlayed
+%s%s%d min left
+%s%sStarted
+%d episode%s, %d new
+%d episode%s
+Today
+Yesterday
+Could not move the track
+#ABCDEFGHIJKLMNOPQRSTUVWXYZ
+No year
+%02ds
+%ds
+Remove
+Disc %d
+Could not start the episode
+Queue is empty
+NOW PLAYING
+Pause
+Play
+Up next
+DARWIN / PREVIEW
+DARWIN
+%s gain
+NOS on
+NOS off
+Harmonic on
+Harmonic off
+Starting
+Off
+On
+This card is full
+This card is read-only
+This card can't be used
+No card in the player
+Oasis needs room for its library. Free some space from a computer, or use another card.
+Oasis can't keep its library on it. It may be locked or failing: try it in a computer, or use another card.
+Oasis couldn't make its library on it. Check it on a computer, or use another card.
+Put one in and Oasis picks up where it left off.
+It plays. Changes can't be saved on it.
+Shared with your computer
+Eject it there first if you can. Oasis then looks for what changed.
+Take the card back
+The library is empty
+Scan the card to fill it. A big library can take ten minutes, once; after it only what changes is read.
+Scan the card
+Hold any album, artist or playlist to pin it to your wall.
+PINNED
+Hold any album, artist or playlist to pin it here.
+LIBRARY
+Choose what Music shows in Music settings.
+List
+Sleeves
+No albums by this artist in the library.
+No albums yet.
+Disc
+This album is not in the library now.
+A scan of the card brings it back if it is still there.
+Play album
+Rename
+Delete
+Play playlist
+Finished
+Part %d of %d, at %s
+Left at %s
+%d parts, not started
+Not started
+CONTINUE
+The Audiobooks folder
+No audiobooks yet
+Put each book in the Audiobooks folder at the top of the card, as one file or one folder, then scan it.
+Scan the Audiobooks folder
+No authors in the books' tags.
+No series in the books' tags.
+1 book
+%d books
+Books heard to the end show here.
+No books here now.
+This book is no longer on the card.
+Now Playing
+Play again
+Resume
+Less
+More
+CHAPTERS
+PARTS
+Part %d
+%d.%02dx
+%d.%dx
+Sleep
+Chapter
+Part
+%d min
+Chapter %d of %d
+Part %d of %d
+PODCAST
+CHAPTER
+PART
+About this book
+Chapters
+Parts
+Sleep timer
+Paused
+Looking for episodes
+No podcasts yet
+This player has no Wi-Fi, so episodes come from a computer. Put each show in its own folder inside a folder called Podcast at the top of the card.
+Look again
+This show is no longer on the card.
+Play latest
+Nothing queued
+DEMO / NO AUDIO
+Default
+Ultra
+ NOS
+REPEATING
+NEXT
+End of the queue
+1 track
+%d tracks
+%d track
+Clear upcoming
+Your queue is empty.
+Never
+1 minute
+%d minutes
+%d seconds
+CHARGING
+Stop at about 80%
+The charge ends at 4.20 V
+Charge at 500 mA
+Slower and cooler
+SWITCHING OFF
+Auto power-off
+Only when nothing is playing and the player has been left alone.
+STATUS LIGHT
+Status light
+This player has no charge controls or status light to set.
+A charge going in still shows its red.
+A charge going in still shows its red, as in SonixOS. These are Oasis's: outside a session, SonixOS's own Power settings apply again.
+DSD, %d Hz
+%d kHz
+%.1f kHz
+Failed
+Waiting
+The demo cannot be a USB DAC; a session on the player can.
+DAC mode did not start
+Turning on
+Making the player a USB sound card.
+A computer on the USB-C cable can play through this player's DAC and amplifier.
+Waiting for the computer
+Choose the player as the computer's sound output.
+Playing from the computer
+The rate is the computer's choice.
+Stop DAC mode
+Start DAC mode
+Music here stops while it is on, and the wheel sets the volume. In a dev session the computer's ADB link is off until DAC mode stops.
+Build %s is ready to install
+The file on the card is damaged
+Up to date, build %s
+No firmware file on the card
+Ready to install
+Up to date
+The file on the card can't be used
+%s is on the card
+%s · albums %s
+Tiles
+A to Z
+oldest first
+newest first
+Bottom player
+No bottom player
+ · Home card
+screen off after 
+screen stays on
+Fn slider: %s
+%s · %d pins
+MUSIC
+Music
+Player
+PERSONALIZE
+Display
+Home
+Quick controls
+What the pull-down menu holds
+Controls
+Language
+USB
+On the player only
+On, playing %s
+On, waiting for the computer
+USB DAC
+USB transfer
+Computer connected
+Connect a computer to share the card
+PLAYER
+Stops at 80%
+Charges to full
+light on
+light off
+light off when dark
+Nothing to set on this player
+Power
+Not set
+Date and time
+Software update
+Firmware update
+About
+On its own · Sonix backend
+Dev session · Sonix backend
+UI test · demo library
+Center
+%s %d.%d dB
+Left
+Right
+Channel balance
+Left and right
+Back to the center
+Leaning one way turns the other side down, so nothing clips.
+Volume limit
+The volume can't be raised past these, from the wheel or the screen.
+SOUND
+%s · %s gain
+Darwin
+Equalizer
+Parametric EQ
+MSEB
+Replay gain
+Library scan
+The card, folders, or what changed
+MUSIC PAGE
+%d shown, in your order
+Categories
+Show category counts
+ALBUMS
+Album order
+Show year
+In album lists
+Detailed album pages
+Show genre
+Show track numbers
+Multi-disc albums
+ARTISTS AND PLAYLISTS
+Show album counts
+Sleeves on artist pages
+Playlist order
+AUDIOBOOKS
+Skip back
+Skip ahead
+Rewind after a pause
+Five seconds back as a paused book plays again
+PODCASTS
+Five seconds back as a paused episode plays again
+Organizing the library
+Scanning, %d of %d
+Scanning, 1 track
+Scanning, %d tracks
+Scanning audiobooks, 1 found
+Scanning audiobooks, %d found
+Reading folders again
+Looking for changes
+A scan is under way already
+The scan could not start
+Scan the card first
+Choose folders
+The folders at the top of the card
+Scan 1 folder
+Scan %d folders
+Tick the folders to read again; the rest of the library stays as it is. The arrow opens a folder.
+No folders in here.
+The whole card
+%d folders
+Scans read the ticked folders. Anything else on the card stays out of the library.
+No folders on this card.
+This track isn't on the card now.
+As tagged
+Albums joined
+Genres split
+Artists split
+%s, and more
+None
+ARTISTS
+Use track artist
+In Now Playing, not the album's
+Split artists
+Each artist lists the track
+Split at
+%d artists
+Artists not to split
+Split album artists
+A record by two artists, under each
+GENRES
+Split genres
+Each genre lists the track
+Join albums
+Same name and folder, one album
+Ignore articles
+The Beatles under B
+Your files aren't changed. The lists are made again from their tags when you leave this page. Ignore articles shows after the next card scan.
+A genre tag is split wherever one of these appears.
+An artist tag is split wherever one of these appears. Words count only on their own.
+These names stay whole wherever they appear.
+Add an artist
+The lists are complete when it ends.
+The library stays as it is meanwhile.
+Stop
+1 track in the library
+%d tracks in the library
+Scan everything, chosen folders, or only what changed.
+The last run was stopped before the end.
+Last run: a full scan, in %u.%u s.
+Last run: organized, in %u.%u s.
+Last run: nothing had changed (%u.%u s).
+Last run: %d new, %d gone, %d read again, %u.%u s.
+SCAN
+Look for changes
+New, removed and retagged files
+Scan folders
+Read chosen folders again
+All your library folders, from scratch
+Library folders
+Organize
+AUDIOBOOKS AND PODCASTS
+1 book, in the Audiobooks folder
+%d books, in the Audiobooks folder
+Scan audiobooks
+1 episode, in the Podcast folder
+%d episodes, in the Podcast folder
+Look for new episodes
+OPTIONS
+When Oasis opens
+Look for changes, a few seconds in
+Notice retagged files
+Read again when edited
+RESET
+Clear library
+Empty it, then scan to fill it again
+Album art made ahead for %d of %d albums, so lists show it at once.
+Oasis scans its own copy of the library. SonixOS keeps its own up to date itself.
+Player card on Home
+Bottom player bar
+Next track on Now Playing
+With both players off, Now Playing and Up next can be added to the pull-down menu, from Settings, Quick controls.
+UTC%c%d:%02d
+UTC%c%d
+DATE
+Jan\nFeb\nMar\nApr\nMay\nJun\nJul\nAug\nSep\nOct\nNov\nDec
+TIME
+AM\nPM
+24-hour clock
+TIME ZONE
+Daylight saving
+An hour on top of the zone
+Set date and time
+There is no network on this player, so it keeps this time itself, and across a power off.
+%+d dB
+0 dB
+The overall level drops %d.%d dB, to leave room for what is boosted.
+The overall level rises %d.%d dB, to make up for what is cut.
+Presets
+Flat
+Custom
+Slider range
+Reset to flat
+CURVES
+YOURS
+ ParametricEQ
+Save these settings
+Copy a ParametricEQ.txt from AutoEq to the card, in the folder .oasis/PEQ, and it shows up here.
+Files
+Cannot be read
+Nothing here
+This folder cannot be read
+%d more in this folder are not listed.
+That folder is too far down
+That cannot play right now
+Nothing here opens this kind of file
+This file cannot be read
+This file is empty
+Only the start of this file is shown.
+Opening
+This picture cannot be shown
+Looking for the words
+No lyrics for this track
+A .lrc file named after the track, beside it on the card, shows up here.
+%d Hz
+%d.%d kHz
+%s%d.%d dB
+Pre-gain
+FILTERS
+Band %d
+Reset every band
+Type
+Frequency
+Gain
+Reset this band
+APPEARANCE
+Screen off after
+Screensaver
+Pictures
+Album art
+Boot logo
+Standard
+After a minute dark, nothing playing
+After %d seconds dark, nothing playing
+After %d minutes dark, nothing playing
+Standby
+Album color
+Color from the album playing
+Larger text
+A step up for every size of type
+Vertical flip (180°)
+The picture and the touch turn over
+Reduced motion
+Pages change without sliding
+Battery
+Set to %s, the nearest allowed
+Turn the screen off
+After a while left alone
+The screen stays on until you press power or slide Fn.
+UNIT
+Seconds
+Minutes
+Type it, then Done
+Tap to type a value
+From 1 to 30 minutes. Playback and the buttons keep working while it is dark.
+From 10 to 90 seconds, in steps of 5 on the slider; type any value. Playback and the buttons keep working while it is dark.
+A second press soon after the first does something else. That button's own action then waits a moment, to see if one comes.
+BUTTON
+Second press
+What is playing
+1 picture on the card
+%d pictures on the card
+Shown when the screen wakes, with the time and what is playing. Swipe up or tap to carry on. Pictures come from a folder called Screensaver at the top of the card, JPEG or PNG, one at random each time.
+Shown as the player starts, fitted to the screen. It stays on the player, so the picture can leave the card.
+Put JPEG or PNG pictures in a folder called Bootlogo at the top of the card, and they show here.
+BUTTONS
+Fn slider
+What each slide does
+Fn slider, held
+Double click
+Keyboard
+Lock buttons when dark
+Power always works
+LOCKED WITH THE SCREEN OFF
+Key lock on the Fn slider turns the other buttons off until the slider is moved again. Holding power still opens the power menu.
+Key lock on the Fn slider turns the other buttons off until the slider is moved again. Holding power still ends the session.
+As in HiBy OS
+Arrange playlists
+The demo's playlists were made a day apart.
+Oasis keeps when each playlist was made and changed. One made before takes the date of its backup in the Playlist folder, or the day Oasis first saw it.
+%d albums · %d tracks
+Oasis Core
+A music-first interface for the RS2 II
+Library
+On its own
+Dev session
+UI test
+Sonix's backend, SonixOS stopped
+Sonix's backend, Sonix paused
+Demo media, no audio
+Build
+Your card's music through Sonix's backend, with SonixOS stopped.
+Your card's music through Sonix's backend. Oasis keeps its own settings, favorites, queue and playlists; Sonix gets its own back, Darwin included, when the session ends.
+A native test of the interface on demo media. Audio and Darwin controls stay in your player.
+THIS PLAYER
+FOR FINDING FAULTS
+Log to the card
+Copied every 30 seconds
+Logs and screenshots go in the .oasis folder on the card. To take a screenshot, set the Fn slider to Screenshot in Controls.
+Reset all settings
+No Darwin board to control here.
+A preview: the board is not changed.
+Filter
+NOS
+Non-oversampling: the filter steps aside
+GAIN
+DSD GAIN COMPENSATION
+Harmonic controller
+Adds even harmonics by easing the negative half of the wave, on the headphone and line outputs only. Subtle by design.
+Sonix gets its own Darwin settings back when the session ends.
+The oversampling filter the Darwin FPGA runs. A file of the same name in the card's filter folder replaces the built-in one.
+ABC
+The name to keep whole, as it's tagged.
+A name for these settings.
+A new name for the playlist.
+The new playlist starts with what you chose.
+A new, empty playlist.
+Artist name
+Preset name
+Playlist name
+Add artist
+Save preset
+Rename playlist
+Create playlist
+Search your library
+Searching
+Find artists, albums, tracks and playlists by any part of their name.
+Show all %d
+The card is being scanned: search again when it ends.
+The card is with your computer
+The library is empty. Scan the card from Library scan, in Music.
+Nothing matches \"%s\".
+HOME STYLE
+Your pins come first on the wall, after what is playing.
+ON HOME
+Darwin card on Home
+Pins
+YOUR PINS / DRAG TO MOVE
+YOUR PINS
+Add pin
+SECTIONS / TAP TO HIDE, DRAG TO MOVE
+SHOWN / TAP TO HIDE, DRAG TO MOVE
+SECTIONS / TAP TO HIDE
+SHOWN / TAP TO HIDE
+HIDDEN / TAP TO ADD
+%d OF %d / TAP TO HIDE, DRAG TO MOVE
+%d OF %d / TAP TO HIDE
+HIDDEN / THE MENU IS FULL
+Pull down from the top of the screen to open the menu. A tile for one of the equalizers opens its page, and is lit while it is on.
+Day
+To update the firmware, copy %s to the top of the card.
+The firmware in %s is whole and made for this player. The player restarts and installs it, which takes about a minute. Don't turn it off. Your music and settings stay.
+The firmware in %s is what's on this player now.
+%s is incomplete or damaged. Copy it to the card again.
+%s isn't for this player, so it can't be installed.
+Checking %s\nThis takes a few seconds.
+Queue item
+Pin to Home
+Clear upcoming tracks?
+Delete this playlist?
+Scan the card?
+Clear the library?
+Reset all settings?
+Delete this preset?
+Add to playlist
+Open
+Mark as finished
+Start over
+Unpin from Home
+Mark all as played
+Play next
+Add to queue
+Mark as not played
+Mark as played
+Go to the show
+To playlist
+View album
+Remove favorite
+Add to favorites
+Track details
+Sleep timer: %s
+Remove from this playlist
+Edit tracks
+Delete playlist
+New playlist
+\"%s\" goes. Its tracks stay in your library.
+Keep it
+Every file is read again, which can take ten minutes. The library is emptied first; the lists are complete again when the scan ends.
+Not now
+\"%s\" goes. What you hear does not change.
+Delete preset
+Power off
+Restart
+Restart in SonixOS
+Cancel
+Build %s is on the card, and this is %s. The player restarts to install it. If it won't start, Oasis goes back to this one by itself.
+The update on the card is incomplete or damaged. Copy oasis-update.bin to the card again.
+This is build %s.\nTo update, copy oasis-update.bin to the top of the card.
+Install update
+Go back to %s
+Close
+Theme, Home, sound and everything else you've set goes back to how it came. Your music, library, playlists, favorites, pins, volume and the time stay. The player restarts.
+Install firmware
+Install again
+Share the card to copy music over. Nothing plays until it comes back, and Oasis then looks for what changed.
+Share the card
+Oasis's list of your music is emptied, and the covers made ahead with it. Favorites, playlists and the files on the card stay. A scan fills it again.
+Clear and scan the card
+Clear only
+The track playing now stays. Your library is not changed.
+Remove 1 upcoming track
+Remove %d upcoming tracks
+Keep them
+Move earlier
+Move later
+Remove from queue
+Remove Home player
+Pin player to Home
+Browse albums
+Browse artists
+Browse playlists
+Browse tracks
+Hold any item to pin it, or open its ... menu.
+oasis  CORE
+Albums
+Artists
+Playlists
+All tracks
+Favorites
+All artists
+Genres
+Most played
+History
+Settings
+Music settings
+Equalizer presets
+MSEB presets
+Parametric presets
+Lyrics
+Audiobooks
+Podcasts
+Screen off
+Search
+Music categories
+Digital filter
+%us
+DEV
+DEMO
+Exit
+%d of %d
+CORE
+Done
+Edit
+No artists yet.
+No genres yet.
+They come from the tags in your files.
+No albums in this genre.
+Nothing yet.
+The tracks you play the most show up here.
+What you play shows up here.
+1 playlist · %s
+%d playlists · %s
+No playlists yet. Hold any track or album to start one.
+No tracks yet.
+No favorites yet.
+Hold a track, or open its menu, and choose Add to favorites.
+Could not start playback
+Could not start the book
+Marked as finished
+Back to the beginning
+Marked as played
+Pinboard full
+Pinned to Home
+Removed from Home
+Added 1 track to queue
+Added %d tracks to queue
+Deleted \"%s\"
+Could not delete the playlist
+Could not remove the track
+Removed from the playlist
+Type a name first
+That name cannot be used
+Preset saved
+That name is taken or cannot be used
+The demo's playlists are fixed
+Made the playlist, but could not add to it
+Added %d tracks
+Already in playlist
+Could not add to that playlist
+Adding...
+The menu holds six. Hide one first.
+Could not change the favorite
+Added to favorites
+Removed favorite
+Resetting
+The player restarts
+That can't be done here
+No pictures in the Screensaver folder
+Standard boot logo
+Making your boot logo
+One moment: still making the last one
+Installing firmware
+The player restarts. Don't turn it off
+Installing the update
+Going back
+The player restarts when it's done
+Connect a computer first
+Back to flat
+That preset could not be read
+Some of its filters could not be used
+That preset could not be deleted
+Back to its start
+Date and time set
+The time could not be set
+The library cannot be cleared while a scan runs
+Library cleared
+Scanning the card
+Scan the card to fill it again
+Keep at least one folder
+Boot logo set
+That picture can't be used
+%d tracks, in %u s
+%d new, %d gone, %d read again
+Stopped: it finishes at the next start
+Scan stopped
+Audiobooks scanned
+Library organized
+The card is scanned
+Folders read again
+Library brought up to date
+Library up to date
+Volume  %d
+Screenshot saved
+Couldn't save a screenshot
+Harmonic controller on
+Harmonic controller off
+Buttons locked
+Buttons unlocked
+Slide Fn to unlock them
+Key lock in the pull-down unlocks them
+Swipe up
+page %d%s, drop-down %d
+, larger text
+page %d id %d%s, drop-down %d
+sheet %d%s
+pass-%03d-%s.ppm
+pass-%03d-%s-end.ppm
+pass-%03d-tint-player-%d.ppm
+pass-%03d-tint-home-%d.ppm
+Charge the player to 50%% first
+The update file is damaged
+Low
+Mid
+High
+Night
+Jan
+Feb
+Mar
+Apr
+May
+Jun
+Jul
+Aug
+Sep
+Oct
+Nov
+Dec
+Cover wall
+albums
+artists
+playlists
+tracks
+queued
+album
+artist
+playlist
+track
+All
+Authors
+Series
+Shows
+Latest
+Year, oldest first
+Year, newest first
+One list
+Pick a disc
+Name, A to Z
+Name, Z to A
+Created, newest first
+Created, oldest first
+Modified, newest first
+Modified, oldest first
+Manual
+Off when dark
+15 minutes
+30 minutes
+1 hour
+2 hours
+3 hours
+6 hours
+3.5 mm jack
+4.4 mm jack
+USB-C
+Track when shuffled
+10 seconds
+15 seconds
+30 seconds
+60 seconds
+Peak
+Low shelf
+High shelf
+Low-pass
+High-pass
+Icon and percent
+Icon
+Percent
+Hidden
+Volume wheel
+Play and pause
+Previous
+Next
+Headphone remote
+Previous button
+Play button
+Next button
+Tracks
+Theme
+PEQ
+Key lock
+Share card
+Power menu
+Nothing
+Screen on/off
+Play/pause
+Next track
+Previous track
+Next Darwin filter
+NOS on/off
+Harmonic on/off
+Screenshot
+Volume up
+Volume down
+Charging: the session goes on
+Battery low: %d%%
+Playing through %s
+USB audio unplugged
+This card can't be read
+The card can't be shared right now
+Settings restored from the card
+The firmware update couldn't start
+Battery empty: switching off in %d s
+Battery empty: the session ends in %d s
+Device
+Serial number
+DAC
+System version
+Firmware build
+Card
+Second card slot
+Title
+Album artist
+Genre
+Year
+Format
+Bitrate
+Length
+Track gain
+Album gain
+Size
+File
+MENU WHILE PLAYING
+Frosted
+See-through
+Solid
+BATTERY
+Battery display
+POWER SAVING
+Sound, library and browsing
+DISPLAY AND CONTROLS
+CONNECTIONS
+SYSTEM
+Standby on
+Standby off
+Battery and power
+Oasis Core, your library, this player
+VOLUME
+BROWSING
+Music page
+Album counts for artists
+SCREEN
+ACCESSIBILITY
+Version
+TROUBLESHOOTING
+The light still shows red while charging.
+Music here stops while it is on, and the wheel sets the volume.
+Drag to move.
+SECTIONS
+SHOWN
+Tap to hide. Drag to move.
+Tap to hide.
+HIDDEN
+Tap to add.
+%d OF %d
+The menu is full. Hide one to add another.
+Play shuffled
+PLAYBACK
+Albums play in order
+Starting an album turns shuffle off
+Stay paused when skipping
+Next and previous don't start the music
+This is build %s.\n%s is on the card, and can replace the whole system.
+Touch the volume bar
+Drag it as well as turning the wheel
+Oasis Core is free software under the GNU General Public License, version 3: you can use, change and share it under those terms. It comes with no warranty.
+BUILT WITH
+Licenses
+Oasis Core is free software
+Wi-Fi
+The password for %s.
+Password
+Join
+Join a network
+Turning off
+Joining %s
+Not connected
+Wi-Fi joins a network for AirPlay, Wi-Fi transfer and the clock. It goes off by itself while the screen is dark and nothing is using it, to save the battery.
+Connected
+Joining
+NETWORKS
+Saved
+Looking for networks
+No other networks found
+Looking
+Status
+Signal
+IP address
+None yet
+Wi-Fi address
+Leave this network
+Forget this network
+Forgotten, it asks for its password again next time.
+Type the password first
+Joined %s
+Wrong password for %s
+Could not join %s
+Left %s
+Forgot %s
+Weak
+Fair
+Good
+Strong
+No password
+Bluetooth
+Connected to %s
+Not known yet
+Turning on, a few seconds the first time
+Bluetooth sends the music to headphones and speakers. It goes off by itself while the screen is dark and nothing is connected, to save the battery.
+MY DEVICES
+No devices yet
+OTHER DEVICES
+Looking for devices
+No other devices found
+Volume follows the headphones
+One level for both, their buttons and this player's
+While this page is open, other devices can find this player as %s.
+Connected, playing here
+Codec
+CODEC
+For this connection. The next one starts from the best both ends have.
+Disconnect
+Connect
+Forget this device
+Pairing
+Connecting
+Disconnected from %s
+Could not pair with %s
+Could not connect to %s
+Shared volume
+The headphones' buttons and this player's move one level
+Receive from a phone
+This player as headphones for a phone or computer
+%d%%, charging
+NOISE CONTROL
+PRESS AND HOLD
+Holding a stem moves between the modes checked, two or more.
+Waiting for a phone or computer
+On the phone, choose %s in its Bluetooth settings.
+Playing
+Paused on the phone
+The music plays out of this player's own DAC, and its buttons control the phone. Leaving this page ends it.
+Holding a stem needs two modes or more
+Noise cancellation
+Transparency
+Adaptive
+Headphones
+Case
+On, waiting
+This needs a Wi-Fi network joined.
+Open in a browser
+Phones and computers on this network see %s.
+A phone or a computer on the same network plays out of this player's own DAC. It stays on until switched off, and what plays here stops when a phone starts.
+On a computer on the same network, open the address in a browser to add music and files to the card. Music here stops while it is on, and leaving this page stops it.
+Join a Wi-Fi network first
+Music stops while Wi-Fi transfer is on
+AirPlay
+Wi-Fi transfer
+DLNA
+SonixLink
+Getting the track
+A controller app on a phone or computer on the same network plays its music here, out of this player's own DAC. The queue stays on the controller: next and previous are its.
+Converter
+Next filter
+FILTER
+The CS43131's own filter. It changes the highest frequencies and the delay a little; fast roll-off, low latency is the factory setting.
+High gain lifts the whole volume scale by 6 dB, for headphones that need more.
+Fast roll-off, low latency
+Fast roll-off, phase compensated
+Slow roll-off, low latency
+Slow roll-off, phase compensated
+Drag it as well as pressing the buttons
+Key lock on a button turns the others off until it is pressed again. Holding power still opens the power menu.
+Key lock on a button turns the others off until it is pressed again. Holding power still ends the session.
+Volume buttons
+Volume up button
+Volume down button
+Music here stops while it is on, and the volume buttons set the volume.
+The volume can't be raised past these, from the buttons or the screen.
+It keeps this time itself, across a power off, and sets it from the network whenever Wi-Fi is joined.
+A music-first interface for the %s
+Episodes come from a computer, over USB or Wi-Fi transfer. Put each show in its own folder inside a folder called Podcast at the top of the card.
+Larger controls
+Bigger buttons and seek bar on Now Playing
+Volume in the status bar
+Beside the time
+On the left
+Time in the status bar
+In the middle
+Only what the tags say is used
+Measuring, 1 track left
+Measuring, %d tracks left
+Looking for tracks with none
+1 track to measure while charging
+%d tracks to measure while charging
+Every track has replay gain
+While charging, for tracks with none
+Measure tracks without it
+Measured track gain
+Measured album gain
+Counting tracks
+Not counted yet
+1 track without replay gain
+%d tracks without replay gain
+The rescan waits for a charge: the battery is under 20%
+Measuring everything, %d tracks left
+Writing into the files
+Looking through the library
+Measuring by itself is off
+1 track to measure at the next charge
+%d tracks to measure at the next charge
+1 track's figures to write into its file
+%d tracks' figures to write into their files
+%d measured by Oasis, %d silent ones left as they are
+1 measured by Oasis
+%d measured by Oasis
+Track evens out every track. Album keeps an album's loud and quiet parts as they were made.
+TRACKS WITHOUT REPLAY GAIN
+Measure while charging
+By itself, at the lowest priority
+Save measured values
+FLAC and MP3 files get replay gain tags of their own, and other formats keep Oasis's figures. The files on the card change, so a computer that copies its own back over them undoes it.
+Kept beside the library and used as the tags would be. Your music files are not changed.
+RESCAN
+Stop the rescan
+Measuring everything
+Redoing what's missing
+Redo what's missing
+Every track read again, and what has none measured
+Measure everything
+Every track, Oasis's figures in place of the tags'
+A rescan starts at once, on battery too, and waits for a charge under 20%. It takes time: measuring everything takes about a day for 10,000 tracks.
+Measure everything?
+Every track is measured, those with replay gain too, and Oasis's figures take the place of theirs, in your FLAC and MP3 files as well. It starts now and takes about a day for 10,000 tracks.
+Every track is measured, those with replay gain too, and Oasis's figures are used in place of theirs. Your files are not changed. It starts now and takes about a day for 10,000 tracks.
+Every track is read again
+It goes on at each charge
+In Oasis's database
+In the music files
+Last one %s
+No backups yet
+Backup and restore
+with the library
+settings
+Backing up
+Back up now
+Settings and the library
+Include the library
+Its index, plays, favorites, playlists and replay gain
+Back up every day
+The last 7 kept, and one before each update
+Backups are in the Oasis Backups folder on the card. Copy one to a computer or another card to keep it safe from this one.
+BACKUPS
+None yet.
+Restore your backup?
+Restore this backup?
+Oasis started without its settings, and a backup from %s is on the card. Settings%s go back to how they were then, and the player starts again.
+ and the library
+From %s, made on the %s. Settings%s go back to how they were then, and the player starts again.
+Restore settings and library
+Restore settings only
+Restore settings
+Delete this backup
+A backup is already being made
+Restoring the backup
+The player starts again
+That backup couldn't be restored
+Backup deleted
+That backup couldn't be deleted
+Backed up
+The backup couldn't be made
+Restored the backup from %s
+Oasis started without its settings, and a backup from %s is on the card. Settings and the library go back to how they were then, and the player starts again.
+Oasis started without its settings, and a backup from %s is on the card. Settings go back to how they were then, and the player starts again.
+From %s, made on the %s. Settings and the library go back to how they were then, and the player starts again.
+From %s, made on the %s. Settings go back to how they were then, and the player starts again.
+Daily
+Before an update
+Before a firmware update
+No playlists to import.
+Put .m3u files at the top of the card, or in its Playlist folder.
+At the top of the card
+In the Playlist folder
+From the stock player's playlists
+Replaces the playlist of this name
+Tracks are found by their paths, or by their file names where a path is not on this card.
+Keep M3U files in step
+Playlists as .m3u files in the Playlist folder, both ways
+Oasis's list of your music is emptied, and the covers made ahead with it. Favorites and the files on the card stay, and playlists unless ticked below. A scan fills it again.
+Clear playlists too
+Import a playlist
+Import
+Export
+Importing the playlist
+That playlist couldn't be imported
+Saving playlists to the Playlist folder
+%d selected
+Unfavorite
+Favorite
+Delete %d playlists?
+Select
+They go. Their tracks stay in your library.
+Delete playlists
+%d added to favorites
+%d removed from favorites
+Removed %d tracks from the playlist
+Could not remove the tracks
+Deleted %d playlists
+Could not delete every playlist
+Volume at start
+Gapless playback
+Crossfade
+Resume where you left off
+Off: the last track starts again from the beginning
+1 second
+2 seconds
+3 seconds
+5 seconds
+8 seconds
+12 seconds
+Last used
+DSD output
+DRE
+Dynamic range enhancement: less hiss in quiet passages
+DoP
+PCM
+From %s, made on the %s. Settings and the library go back to how they were then, and the player starts again. SonixOS's settings on this player stay as they are.
+From %s, made on the %s. Settings go back to how they were then, and the player starts again. SonixOS's settings on this player stay as they are.
+Immersive Now Playing
+The art, the track and the controls. Tap the art for lyrics
+Z to A
+Artist, A to Z
+Artist, Z to A
+SLEEVES
+Immersive Sleeves
+The covers alone: no names, letters or years
+Line out
+The jack at a fixed full level, for an amplifier
+The jack goes to full level, to feed an amplifier or powered speakers. Take your headphones off first. The volume stays where it is until line out is off.
+Switch to line out?
+Switch to line out
+Line out on
+The volume is fixed
+Line out didn't start
+Line out off
+Back to your volume
+Plug the cable in first
+Nothing is in the jack
+Not over Bluetooth
+Line out is for the jack
+The jack changed
+Line out holds the volume
+Line out: 3.5 mm only
+None on the 4.4 mm socket
+Syncing with Oasis
+Oasis on your computer syncs the card, then ejects it. It comes back here by itself.
+Sync with Oasis brings over what is set up for this player on your computer. Share the card to copy music yourself.
+Sync with Oasis
+Synced with Oasis on %s
+Synced with Oasis
+Nothing needed changing
+%d track copied
+%d tracks copied
+%d replaced
+%d removed
+%d playlist
+%d playlists
+%d play to the computer
+%d plays to the computer
+%d favorite to the computer
+%d favorites to the computer
+Oasis keeps its own files there
+Deleted
+Not all of it could be deleted
+Moved here
+It is in this folder already
+A folder can't go inside itself
+This folder has one with that name already
+It couldn't be moved
+Delete this file? It is taken off the card for good.
+Delete this empty folder? It is taken off the card for good.
+Delete this folder and the file in it? They are taken off the card for good.
+Delete this folder and the %d files in it? They are taken off the card for good.
+Moving this folder
+Moving this file
+Move here
+Move to another folder
+The ES9219C's own filter. HiBy's slow roll-off and minimum phase are the same setting here; fast roll-off is the factory setting.
+Fast roll-off
+Slow roll-off
+Restart in HiBy OS
+The ES9069Q's own filter, as Shanling names it. Linear phase fast roll-off low ripple is the factory setting.
+Minimum phase
+Linear phase fast roll-off apodizing
+Linear phase fast roll-off
+Linear phase fast roll-off low ripple
+Linear phase slow roll-off
+Minimum phase fast roll-off
+Minimum phase slow roll-off
+Minimum phase slow roll-off low dispersion
+Computer connected, the card in use
+The card is in use
+Share it once Oasis has ended
+Hold any item to pin it.
+The CS43198's own filter. It changes the highest frequencies and the delay a little; fast roll-off, low latency is the factory setting.
+Charging stops there and starts again a little below
+always on
+Sound and library
+Pull-down menu
+Menu
+Skip keys move the selection
+Play opens what is selected
+Artists page
+Choose a JPEG or PNG
+A cover is still being made
+Making the cover
+Choose a JPEG or PNG for
+Playlist cover
+No cover
+First track's album cover
+Choose an image
+Playlist cover set
+Album artists
+Delete this episode? Its file is taken off the card for good.
+This episode's file is not on the card
+Making covers, %d of %d
+Covers: %d%%
+End of track
+Automatic
+Day from 7 AM to 7 PM, Oasis Core at night
+Day from 7:00 to 19:00, Oasis Core at night
+Covers change
+Save as playlist
+No tracks yet
+Shuffle all
+Automatic (every 5 s)
+Every 2 s
+Every 3 s
+Every 5 s
+Every 10 s
+Every 15 s
+Every 30 s
+Pre-amp
+Added to every track's replay gain, before its peak keeps it from clipping. Tracks without replay gain are left as they are.
+Recently added
+%s%d.%02d dB
+FILE
+Format not known yet
+WHAT CHANGES THE SOUND
+Nothing on this track
+%d s at each end
+Speed
+Nothing: the file reaches the output as it is.
+OUTPUT
+%s · %u kHz
+Nothing plugged in
+At line level, the volume held
+DSD
+Sent as PCM
+Sent as DoP
+CONVERTER
+Not used: the sound leaves the player over USB.
+Not used: the sound leaves the player over Bluetooth.
+This player's converter has no settings of its own.
+Signal path
+Rating
+Could not keep the rating
+Format card
+No name
+%s used
+Everything on the card is erased: music, the library and playlists, Oasis backups and firmware update files.
+On it now: Oasis backups (%d) and %s.
+On it now: Oasis backups (%d).
+On it now: %s.
+%s is what this player's recovery key installs.
+Its oasis folder, which starts Oasis on a Shanling M1 Plus, goes too.
+Sync with Oasis Core on your computer first: it keeps them and puts them back after the format.
+FAT32 can't hold a file over 4 GB.
+Everything on %s (%s) is erased, and Oasis starts again with the card empty. This can't be undone. Keep the card in until Oasis is back.
+Format this card?
+Erase this card?
+Erase and format as FAT32
+Erase and format as exFAT
+Format as FAT32
+Format as exFAT
+Formatting the card
+Keep it in until Oasis is back
+The card can be formatted.
+There's no card in the player.
+Oasis can't tell for sure which card this is, so it won't format it.
+This isn't a microSD card, so Oasis won't format it.
+The card is locked, so it can't be written to.
+Oasis formats cards from 64 MB to 2 TB.
+Part of the card is in use elsewhere, so it can't be formatted now.
+The card is shared with your computer. Eject it there first.
+Oasis runs from this card, so formatting it here would leave the player nothing to start. Format it in a card reader with Oasis Core on a computer, which keeps the oasis folder and puts it back.
+This isn't the card you confirmed, so nothing was erased.
+This player can't read the cards it would make, so nothing was erased.
+The card is busy: a backup is being made, or another program has it open. Try again in a moment.
+The card couldn't be formatted. Format it again, here or on a computer.
+The card is formatted as FAT32
+The card is formatted as exFAT
+Wi-Fi sync
+Asks to pair
+Syncing
+Not running
+Waiting for Wi-Fi
+Disconnected on the computer
+Disconnected here
+Syncing with %s
+%d of %d tracks · %s of %s
+Nothing to copy
+%d tracks so far
+It reads the card, and copies when it syncs.
+Waiting for a computer
+Computers on this network see %s.
+Asked: waiting for a computer
+Sync now
+COMPUTERS
+Paired %s
+No computers yet
+Oasis Core on a Mac or a PC on the same network syncs this player's card as it does a card in a reader. Pair once, from the player's page in its Devices. Music here plays on: the computer waits while it plays. Wi-Fi rests with the screen dark, as ever, unless a sync is under way or the player is charging.
+This computer is no longer paired.
+Paired
+Reconnect
+Forget this computer
+Disconnected, it doesn't sync this player until Reconnect, here or on the computer. Forgotten, it pairs again with a new code.
+A computer
+Check that the computer shows the same six digits.
+Pair
+Don't pair
+A computer syncs it when it next looks
+The request couldn't be written to the card
+Forgotten
+The card is shared with the computer
+The card can't be used now
+This player has no ID to be known by
+Music is playing from the card
+The ES9018K2M's own filter. Its driver offers fast and slow roll-off; fast roll-off is the factory setting.
+Always PCM here: this converter has no DoP
+Shown once the date and time are set
+The USB port could not be set up.
+Logs and screenshots go in the .oasis folder on the card.
+development
+beta %s
+Oasis Core %s, build %s
+Oasis Core %s
+%s is ready to install
+The file on the card isn't signed
+The file on the card isn't from Oasis
+The file on the card is for another player
+The file on the card is older than this one
+Development
+Build %s
+a development build, %s
+Oasis Core %s is on the card. You have %s. The player restarts to install it. If it won't start, Oasis goes back to this one by itself.
+The update on the card isn't signed, so it can't be installed. Copy a signed oasis-update.bin to the card.
+The update on the card isn't signed by Oasis, or was changed after it was signed, so it can't be installed.
+The update on the card is for another kind of player, so it can't be installed here.
+Oasis Core %s is on the card, which is older than this one, %s, so it can't be installed.
+This is %s.\n%s is on the card, and can replace the whole system.
+This is %s.\nTo update, copy oasis-update.bin to the top of the card.
+No room for the update on the card
+The update could not be installed
+Copy the new run-oasis.sh to the card first
+This update isn't signed
+This update is for another player
+This update is older than this version
+This update isn't signed by Oasis
+This update isn't for this player
+There is no version to go back to
+Oasis could not go back
+TOOLS
+Statistics
+Formats, sample rates and missing files
+Duplicates
+Tracks that are here more than once
+Not known
+Lossy
+1-bit (DSD)
+Other
+%d-bit
+The library could not be read.
+Counting the library
+FORMATS
+SAMPLE RATES
+A scan reads no sample rate from MP3, Ogg, Opus or WavPack files.
+WORD LENGTH
+FILES
+The card could not be looked at
+Looking for every file
+Every file is where Oasis expects it
+1 file missing
+%d files missing
+Moved, renamed or deleted since the last scan. Look for changes takes them out of the library.
+Comparing every track
+No duplicates
+No two tracks share a title, an artist and a length.
+1 track is here more than once: the same title, artist and length.
+%d tracks are here more than once: the same title, artist and length.
+Tap a copy to play it, or hold it for its menu.
+Not on the card
+And %d more.
+album artists
+files
+on the card
+Put your music in a folder called %s at the top of the card.
+No music folder
+%s, not on the card
+Music folder (default)
+Moved to %s
+Move to %s
+Oasis on your computer syncs the card. Then eject it there, or take it back here.
+Pick music
+The computer's address and port, as it shows them.
+Any part of a name in the library.
+Enter an address
+The computer doesn't answer. Is Oasis Core open there, on this network, with Share my library on?
+The computer doesn't know this player any more. Pair with it again.
+What answers there isn't the computer this player paired with. Pair with it again.
+The connection to the computer ended.
+It wasn't allowed on the computer.
+The computer couldn't do it.
+Picking music on the player needs Pro on the computer.
+Let this player choose its music is off on the computer.
+This card is synced from another library.
+This player isn't set up for sync on the computer yet.
+The Oasis on this computer is too old to take picks. Update it there.
+Reading the card
+This card isn't set up on the computer yet. Sync it there once first.
+Let this player choose its music is off for this card. Turn it on in the player's Sync page on the computer, and sync once.
+Everything is chosen for this card on the computer.
+Music isn't copied to this card, as it is set up on the computer.
+What the computer wrote on the card can't be read.
+%d to add · %d to take off
+%d to add
+%d to take off
+No changes
+Working out the room
+%s too much for the card
+Takes %s · %s free
+%s free
+Takes %s
+The room is known when the computer is connected for a sync
+The room couldn't be worked out
+Not sent
+That is as much as can be picked at once. Send it first.
+This can't be picked
+Albums: %d
+To add
+To take off
+By %s
+On the player
+Nothing can be picked now: the library's page says why
+It is there by %s: untick that instead
+LIBRARIES
+Paired · not found now
+Not paired
+Looking for libraries
+No libraries yet
+Browse a computer's library here, tick the music this card should have, and send it: Oasis Core there then syncs the card. On the computer, turn on Share my library, and Let this player choose its music in the player's Sync page. It pairs once with a code of its own, apart from Wi-Fi sync's.
+Sent: waiting for the computer's sync
+Pair again
+Try again
+Forget this library
+Everything by this artist
+The whole album
+Everything in this genre
+The whole playlist
+Reading
+Tick every part
+Tick every episode
+Nothing found
+Changes
+The sync would copy
+And take off
+Free now
+Room
+Send
+Send again
+Take back what was sent
+Undo these changes
+%d tracks would wait for room until the sync after.
+Wi-Fi sync is off, or no computer is paired for it: what is sent is kept on the card, and the next sync takes it in.
+Sending asks the computer to sync this card. It waits for a click there if it doesn't fit.
+Asking the computer
+Check that the computer shows the same six digits, and choose Allow there.
+Type the address first
+Type what to look for first
+An address is a name or a number, a colon and a port: 192.168.1.20:52000
+Sent: the computer syncs the card when it next looks
+Kept on the card for the next sync
+Taken back
+It couldn't be written to the card
+The Oasis on this card goes too: the player restarts and runs its own, which may be an older version.

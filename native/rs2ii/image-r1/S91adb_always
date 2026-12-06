@@ -1,0 +1,20 @@
+#!/bin/sh
+#
+# ADB from boot, whatever the player does afterwards (oasis-core's D166, as the RS2 II's images).
+#
+# The stock firmware only starts adbd from its player's developer option, and SonixOS only from its
+# own setting (adb.c), so on an image where Oasis starts in its place nothing starts it: the R1's
+# first image with Oasis came up with no ADB at all. This runs the firmware's own ADB start (T90adb,
+# which rcS does not run by itself) before the player, so a shell is there even through a boot
+# loop -- long enough to switch the boot slot and reflash from the card.
+
+case "$1" in
+  start)
+	/etc/init.d/T90adb start
+	;;
+  stop)
+	/etc/init.d/T90adb stop
+	;;
+esac
+
+exit 0

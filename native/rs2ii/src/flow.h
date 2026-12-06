@@ -1,0 +1,64 @@
+#ifndef OASIS_FLOW_H
+#define OASIS_FLOW_H
+/* Cover Flow's picture (D190): a row of covers seen from in front, the one in the middle facing the eye and
+ * the ones either side turned towards it, standing on a dark floor with their reflections under them, as on
+ * the iPod. Plain C on RGB565, with no LVGL in it, so the PC test can draw it and time it.
+ *
+ * LVGL turns pictures only in their own plane; a cover turned about its upright axis is a trapezoid whose
+ * far edge is shorter than its near one. That is drawn a column at a time: every column of the screen a
+ * turned cover crosses is one column of the cover (perspective-correct), stretched to the height the cover
+ * has there. One division per column, two loads and a store per pixel, and next to nothing drawn twice: a
+ * side cover hides the part of the one behind it, so that part is not drawn. */
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct {
+    const uint16_t *pixels; /* RGB565, `stride` pixels a row; NULL: none yet, a blank card */
+    int w, h, stride;
+} FlowCover;
+
+/* The row's shape for one picture size, worked out by flow_shape and tunable after. */
+typedef struct {
+    int width, height; /* the picture */
+    int cover;         /* the middle cover's side at rest */
+    int cx, cy;        /* the middle cover's middle */
+    float camera;      /* the eye's distance in front of the middle cover, px */
+    float angle;       /* a side cover's turn, radians */
+    float depth;       /* how far behind the middle cover the side covers stand */
+    float first;       /* the first side cover's middle, from the row's middle (px, at its depth) */
+    float step;        /* the gap between side covers after it */
+    float reflect;     /* the reflection's length, a share of the cover's */
+    float reflect_inverse, sin_angle; /* worked out with the rest, for every column's use */
+    int fade;          /* its strength at the cover's foot, of 256 */
+    int shade_near;    /* how much a turned cover is darkened at its near edge, of 256 */
+    int shade_far;     /* and at its far edge */
+    uint16_t floor;    /* what the covers stand on */
+    uint16_t blank;    /* a cover not here yet */
+} FlowShape;
+
+/* The cover at an album's place in the list, or false for none (a blank card is drawn). */
+typedef bool (*FlowGet)(int index, FlowCover *out, void *user);
+
+void flow_shape(FlowShape *s, int width, int height, int cover, int cy);
+/* The row's look: a side cover's turn, its near edge's height against the middle cover's, the gap between
+ * side covers and the eye's distance, both in covers. flow_shape's choice is in flow.c (FLOW_LOOK). */
+void flow_tune(FlowShape *s, float angle_degrees, float near_scale, float step_share, float camera_share);
+/* The rows flow_draw clears and draws in for that flip: everything outside them is left as it is. */
+void flow_band(const FlowShape *s, float flip, int *top, int *bottom);
+/* The whole picture as bare floor. */
+void flow_fill(const FlowShape *s, uint16_t *dst);
+/* Draws the covers around `pos` (0 the first album, count - 1 the last; between two, part way) into
+ * `dst`, width x height. `flip`, 0 to 1, turns the cover nearest the middle about its upright axis
+ * until it is edge on (the iPod's turn to its tracks). Answers how many pixels were written. */
+long flow_draw(const FlowShape *s, uint16_t *dst, float pos, int count, float flip, FlowGet get, void *user);
+/* A picture of any size, the back of the middle cover, standing with its middle at (cx, mid_y): turned `turn`
+ * (0 facing, 1 edge on, the other way from flow_draw's flip, so that the two make one turn) and at `scale`
+ * of its own size. Drawn over what is there, with no reflection. */
+long flow_draw_card(const FlowShape *s, uint16_t *dst, const FlowCover *card, int mid_y, float turn, float scale);
+/* Lets go of the scratch the drawing keeps between frames (a third of a megabyte). */
+void flow_release(void);
+/* The album whose cover is under (x, y) of the picture, -1 if none: what a tap there means. */
+int flow_hit(const FlowShape *s, float pos, int count, int x, int y);
+/* Where a cover's left and right edges fall on the screen, for tests: false if it is off the picture. */
+bool flow_span(const FlowShape *s, float pos, int index, int *left, int *right);
+#endif

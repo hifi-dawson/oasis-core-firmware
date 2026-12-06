@@ -1,0 +1,11 @@
+{
+  "name": "oasis-core-native-assets",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "assets": "node tools/assets.mjs"
+  },
+  "devDependencies": {
+    "sharp": "0.35.5"
+  }
+}
