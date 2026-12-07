@@ -3,13 +3,13 @@
 **A clean, music-first interface for dedicated audio players, inspired by the iPod Classic.** Oasis Core replaces the interface your player came with. It runs from the player itself, offline, with your music on a microSD card.
 
 <p align="center">
-  <img src="design/screens/rs2ii-home-wall-playing.png" width="200" alt="Home: the menu beside the cover of the album that's playing">
-  <img src="design/screens/rs2ii-now-playing.png" width="200" alt="Now Playing: the cover, the track and the controls">
-  <img src="design/screens/rs2ii-flow.png" width="200" alt="Sleeves: one album cover facing front, its neighbours turned away">
-  <img src="design/screens/rs2ii-darwin.png" width="200" alt="The Darwin converter's own settings on the HiBy RS2 II">
+  <img src="design/players/r3proii-home-playing.png" width="200" alt="Home: the menu beside the cover of the album that's playing">
+  <img src="design/players/r3proii-now-playing.png" width="200" alt="Now Playing: the cover, the track, its format and the controls">
+  <img src="design/players/r3proii-sleeves.png" width="200" alt="Sleeves: one album cover facing front, its neighbours turned away">
+  <img src="design/players/r3proii-now-playing-immersive.png" width="200" alt="Now Playing, immersive: the art and the controls only">
 </p>
 
-<p align="center"><sub>On a HiBy RS2 II, with the demo library. More pictures are in <a href="design/screens/">design/screens</a>.</sub></p>
+<p align="center"><sub>On a HiBy R3 Pro II, read off its own screen. <a href="#on-each-player">On each player</a> shows the same pages on the others.</sub></p>
 
 **Website:** [core.hifioasis.com](https://core.hifioasis.com/) · [The firmware](https://core.hifioasis.com/firmware) · [Support](https://core.hifioasis.com/support) · [Help test it](https://core.hifioasis.com/beta) · [HiFi Oasis](https://www.hifioasis.com/)
 
@@ -33,13 +33,22 @@ It runs on these players:
 
 The Surfans F28 has a build of its own too, but it isn't ready to install yet.
 
-<p align="center">
-  <img src="design/screens/r3p2-now-playing-immersive.png" width="200" alt="Now Playing, immersive, on the HiBy R3 Pro II">
-  <img src="design/screens/ap80-home-wall.png" width="170" alt="Home on the Hidizs AP80 Pro Max">
-  <img src="design/screens/m1plus-now-playing.png" width="160" alt="Now Playing on the Shanling M1 Plus">
-</p>
+### On each player
 
-<p align="center"><sub>The R3 Pro II, the AP80 Pro Max and the M1 Plus.</sub></p>
+The same pages on three players, at one scale, so their screens show at their sizes: the HiBy R3 Pro II (480 × 720), the Hidizs AP80 Pro Max (360 × 640) and the Shanling M1 Plus (320 × 480). Each picture is read off the player's own screen.
+
+| HiBy R3 Pro II | Hidizs AP80 Pro Max | Shanling M1 Plus |
+| :---: | :---: | :---: |
+| <img src="design/players/r3proii-home-playing.png" width="200" alt="Home on the HiBy R3 Pro II"> | <img src="design/players/ap80-home-playing.png" width="150" alt="Home on the Hidizs AP80 Pro Max"> | <img src="design/players/m1plus-home-playing.png" width="133" alt="Home on the Shanling M1 Plus"> |
+| <img src="design/players/r3proii-now-playing.png" width="200" alt="Now Playing on the HiBy R3 Pro II"> | <img src="design/players/ap80-now-playing.png" width="150" alt="Now Playing on the Hidizs AP80 Pro Max"> | <img src="design/players/m1plus-now-playing.png" width="133" alt="Now Playing on the Shanling M1 Plus"> |
+| <img src="design/players/r3proii-sleeves.png" width="200" alt="Sleeves on the HiBy R3 Pro II"> | <img src="design/players/ap80-sleeves.png" width="150" alt="Sleeves on the Hidizs AP80 Pro Max"> | <img src="design/players/m1plus-sleeves.png" width="133" alt="Sleeves on the Shanling M1 Plus"> |
+| <img src="design/players/r3proii-now-playing-immersive.png" width="200" alt="Immersive Now Playing on the HiBy R3 Pro II"> | <img src="design/players/ap80-now-playing-immersive.png" width="150" alt="Immersive Now Playing on the Hidizs AP80 Pro Max"> | <img src="design/players/m1plus-now-playing-immersive.png" width="133" alt="Immersive Now Playing on the Shanling M1 Plus"> |
+| <img src="design/players/r3proii-album.png" width="200" alt="An album on the HiBy R3 Pro II"> | <img src="design/players/ap80-album.png" width="150" alt="An album on the Hidizs AP80 Pro Max"> | <img src="design/players/m1plus-album.png" width="133" alt="An album on the Shanling M1 Plus"> |
+| <img src="design/players/r3proii-artists.png" width="200" alt="Artists on the HiBy R3 Pro II"> | <img src="design/players/ap80-artists.png" width="150" alt="Artists on the Hidizs AP80 Pro Max"> | <img src="design/players/m1plus-artists.png" width="133" alt="Artists on the Shanling M1 Plus"> |
+| <img src="design/players/r3proii-quick-controls.png" width="200" alt="Quick controls on the HiBy R3 Pro II"> | <img src="design/players/ap80-quick-controls.png" width="150" alt="Quick controls on the Hidizs AP80 Pro Max"> | <img src="design/players/m1plus-quick-controls.png" width="133" alt="Quick controls on the Shanling M1 Plus"> |
+| <img src="design/players/r3proii-dac.png" width="200" alt="The converter's own page on the HiBy R3 Pro II"> | <img src="design/players/ap80-dac.png" width="150" alt="The converter's own page on the Hidizs AP80 Pro Max"> | <img src="design/players/m1plus-dac.png" width="133" alt="The converter's own page on the Shanling M1 Plus"> |
+
+Every picture is in [design/players](design/players/), and the PC preview's pages are in [design/screens](design/screens/).
 
 ## What it does
 
