@@ -2,7 +2,7 @@
 
 Everything needed is in this repository:
 - **Oasis Core:** `native/rs2ii`.
-- **Sonix Player:** `sonix-player`, the engine Oasis compiles in, and `sonix-player-f28`, the Surfans F28's.
+- **Sonix Player:** `sonix-player`, the engine Oasis compiles in.
 - **Sonix's firmware packer:** `sonix-packer`.
 
 How the Sonix folders differ from upstream Sonix is in [SONIX-CHANGES.md](SONIX-CHANGES.md).
@@ -20,7 +20,7 @@ sudo apt install build-essential git libtool-bin gtk-doc-tools gettext autoconf 
 
 ## The programs
 
-Three programs cover the players: one for the HiBy-system players (the RS2 II, R1, R3 Pro II and AP80 Pro Max), each a row in `native/rs2ii/src/device.c`, one for the Shanling M1 Plus, and one for the Surfans F28.
+Two programs cover the players: one for the HiBy-system players (the RS2 II, R1, R3 Pro II and AP80 Pro Max), each a row in `native/rs2ii/src/device.c`, and one for the Shanling M1 Plus.
 
 ```bash
 ./build.sh
@@ -34,15 +34,9 @@ That makes the HiBy players' program. The first run builds Sonix's toolchain, Fr
 
 That makes the M1 Plus's, in `native/rs2ii/build/sonix-m1plus/oasis-ui`. Its chip, the Ingenic X2000, takes the toolchain Shanling's firmware was built with: Codescape GNU Tools 2020.06-01 for MIPS MTI Linux, unpacked under `/root/toolchains/mips-mti-linux-gnu/2020.06-01` (or where `CODESCAPE` says). Sonix's build makes FreeType, the audio libraries and alsa-lib for it the first time, beside the HiBy players' with an `-x2000` suffix.
 
-```bash
-./build.sh f28
-```
-
-That makes the F28's, in `native/rs2ii/build/sonix-f28/oasis-ui`. It is built from `sonix-player-f28`, Sonix with the F28's row, its USB DAC mode and its Bluetooth, using the HiBy players' toolchain and libraries from `sonix-player` (built the first time, as above), and checked against the F28's glibc 2.16.
-
 If you already have a Sonix tree with its toolchain and libraries built, `TOOLS=/path/to/sonix-player ./build.sh` uses those and builds only Oasis.
 
-Each build ends with a check that the program asks for no newer glibc than the player has (2.22 on the HiBy players, 2.28 on the M1 Plus, 2.16 on the F28).
+Each build ends with a check that the program asks for no newer glibc than the player has (2.22 on the HiBy players, 2.28 on the M1 Plus).
 
 ## A firmware image
 

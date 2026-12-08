@@ -6,8 +6,6 @@
 #                         native/rs2ii/build/sonix/oasis-ui
 #   ./build.sh m1plus     the Shanling M1 Plus's program, into native/rs2ii/build/sonix-m1plus/oasis-ui, with
 #                         the Codescape GNU Tools 2020.06-01 unpacked under CODESCAPE
-#   ./build.sh f28        the Surfans F28's program, into native/rs2ii/build/sonix-f28/oasis-ui, from
-#                         sonix-player-f28 with the HiBy players' toolchain and libraries
 #   ./build.sh image      the HiBy players' program and an RS2 II firmware image, sonix-packer/rs2ii.upt, from
 #                         the stock firmware placed beside the packer as sonix-packer/rs2ii_original.upt
 #
@@ -25,8 +23,7 @@ m1plus)
 	[ -x "$CODESCAPE/bin/mips-mti-linux-gnu-gcc" ] ||
 		{ echo "Unpack the Codescape GNU Tools 2020.06-01 under $CODESCAPE first (docs/BUILDING.md)."; exit 2; }
 	;;
-f28) TOOLCHAIN=rockbox SUFFIX= DEST=sonix-f28 OUT="${OUT:-$HERE/build-out-f28}" GLIBC=2.16 ;;
-*) echo "usage: $0 [m1plus|f28|image]"; exit 2 ;;
+*) echo "usage: $0 [m1plus|image]"; exit 2 ;;
 esac
 # An image carries Sonix's own sonix_launch, so for one everything is built here from sonix-player.
 [ "$WHAT" != image ] || TOOLS=
@@ -38,14 +35,8 @@ if [ -z "${TOOLS:-}" ]; then
 		make -C "$SONIX" target -j"$(nproc)" TOOLCHAIN=$TOOLCHAIN ${CODESCAPE:+CODESCAPE_DIR="$CODESCAPE"}
 	fi
 fi
-# The F28's engine is its own Sonix, built with the HiBy players' toolchain and libraries from sonix-player, and
-# the same LVGL.
-if [ "$WHAT" = f28 ]; then
-	SONIX="$HERE/sonix-player-f28"
-	[ -e "$SONIX/lvgl" ] || ln -s ../sonix-player/lvgl "$SONIX/lvgl"
-fi
 make -C "$HERE/native/rs2ii" -f Makefile.sonix -j"$(nproc)" TOOLCHAIN=$TOOLCHAIN ${CODESCAPE:+CODESCAPE="$CODESCAPE"} \
-	SONIX="$SONIX" TOOLS="$TOOLS" OUT="$OUT" ${GLIBC:+GLIBC=$GLIBC}
+	SONIX="$SONIX" TOOLS="$TOOLS" OUT="$OUT"
 mkdir -p "$HERE/native/rs2ii/build/$DEST"
 cp -f "$OUT/oasis-ui" "$HERE/native/rs2ii/build/$DEST/oasis-ui"
 echo "native/rs2ii/build/$DEST/oasis-ui: $(sha256sum "$OUT/oasis-ui" | cut -c1-8)"

@@ -16,7 +16,6 @@ native/rs2ii/evidence/screens-*/
 native/rs2ii/evidence/
 build-out/
 build-out-m1plus/
-build-out-f28/
 sonix-player/lvgl/
 sonix-player/rockbox-toolchain/
 sonix-player/freetype-*
@@ -31,7 +30,6 @@ sonix-player/build_target*/
 sonix-player/build_gen/
 sonix-player/compile_commands.json
 sonix-player/sonix_player*
-sonix-player-f28/lvgl
 sonix-player/sonix_launch*
 sonix-packer/sonix_player
 sonix-packer/sonix_launch
