@@ -1,6 +1,6 @@
 # Changes to Sonix
 
-`sonix-player/` and `sonix-packer/` are [Sonix Player](https://github.com/Jepl4r/sonix-player), by M4ttiA and contributors, under the GNU General Public License, version 3. Each starts from the upstream commit named below and was changed for the players Oasis Core runs on and for Oasis Core. These are the files changed, with lines added and taken out.
+`sonix-player/` and `sonix-packer/` are [Sonix Player](https://github.com/Tartarus6/sonix-player), by M4ttiA and contributors, under the GNU General Public License, version 3. Each starts from the upstream commit named below and was changed for the players Oasis Core runs on and for Oasis Core. These are the files changed, with lines added and taken out.
 
 ## `sonix-player/`, as of `97b3b9e`, last changed 2026-12-07
 

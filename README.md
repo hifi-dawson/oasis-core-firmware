@@ -270,7 +270,7 @@ Coming back to Oasis Core later is the same, with Oasis Core's `update.bin`, as 
 
 ## Built on Sonix
 
-Oasis Core's interface and device handling are its own, but its engine is [Sonix Player](https://github.com/Jepl4r/sonix-player), by M4ttiA and contributors. Sonix's system layer provides audio, decoding, playback and the library, and is compiled into Oasis Core. Thank you to everyone who built it. Without it, this project wouldn't exist.
+Oasis Core's interface and device handling are its own, but its engine is [Sonix Player](https://github.com/Tartarus6/sonix-player), by M4ttiA and contributors. Sonix's system layer provides audio, decoding, playback and the library, and is compiled into Oasis Core. Thank you to everyone who built it. Without it, this project wouldn't exist.
 
 Sonix's source, as Oasis builds with it, is in `sonix-player/`, and its firmware packer in `sonix-packer/`. Both are changed from upstream for the players Oasis runs on and for Oasis, as listed in [docs/SONIX-CHANGES.md](docs/SONIX-CHANGES.md).
 
