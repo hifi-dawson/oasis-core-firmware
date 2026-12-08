@@ -17,6 +17,7 @@
 #include "device.h"
 #include "pd_watch.h"
 #include "update.h"
+#include "update_online_sonix.h"
 #include "version.h"
 #include "settings_copy.h"
 #include "firmware_file.h"
@@ -1017,8 +1018,33 @@ static void update_news_poll(Session *s) {
     update_relook(); /* after a Wi-Fi sync, and never under an open sheet, whose Install takes what was looked at */
     char news[80];
     update_news(&oasis_update_state, CARD, news, sizeof(news));
-    if (news[0])
+    if (news[0] && !oasis_update_news_seen) /* not a download already seen on Software update's own sheet (D336) */
         oasis_notice(news);
+    oasis_update_news_seen = false;
+}
+/* The player's own update over Wi-Fi (D336 to D339): what the thread may know of the player, once a second, and what
+ * it found told when it can be seen, as update_news is. A download whole is told by update_news itself, after a look. */
+static bool online_found_due;
+static void online_poll(Session *s) {
+    static uint32_t polled;
+    if (!oasis_online || now_ms() - polled < 1000)
+        return;
+    polled = now_ms();
+    WifiSyncState ws;
+    memset(&ws, 0, sizeof(ws));
+    if (ws_up)
+        wifi_sync_state(&ws);
+    oasis_online_poll(!oasis_no_card && !oasis_card_problem && !oasis_card_lent && !ws.syncing, battery_level(),
+                      read_battery_charging());
+    int news = update_online_news();
+    if (news == ONLINE_NEWS_DOWNLOADED)
+        update_news_due = true;
+    else if (news == ONLINE_NEWS_FOUND)
+        online_found_due = true;
+    if (online_found_due && !s->screen_off && oasis_notice_free()) {
+        online_found_due = false;
+        oasis_notice("An update is online: Settings, Software update");
+    }
 }
 /* The R3 Pro II's charge current (D243): the MP2731 driver's own setting, in microamps. Its load script gives it 3 A;
  * 500 mA is Oasis's slower charge, as on the players whose PMIC charges. The driver may set its own figure again when
@@ -1707,7 +1733,8 @@ static bool format_look(OasisCardFormatLook *out) {
         for (struct dirent *e; d && (e = readdir(d));) {
             const char *dot = strrchr(e->d_name, '.');
             if (e->d_name[0] == '.' || !((dot && !strcasecmp(dot, ".upt")) || !strcasecmp(e->d_name, "update.old") ||
-                                         !strcasecmp(e->d_name, "oasis-update.bin")))
+                                         !strcasecmp(e->d_name, "oasis-update.bin") ||
+                                         (dot && !strcasecmp(dot, ".bin") && !strncasecmp(e->d_name, "Oasis-Core-Firmware", 19)))) /* D344 */
                 continue;
             if (!strcasecmp(e->d_name, recovery))
                 snprintf(out->recovery, sizeof(out->recovery), "%.39s", e->d_name);
@@ -2756,6 +2783,8 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
         oasis_wireless_start();
     oasis_wifisync = oasis_alone && oasis_wifi ? &session_wifisync : NULL; /* D297 */
     oasis_shared = oasis_wifisync ? &session_shared : NULL;                /* D327 */
+    if (oasis_alone && oasis_wifi) /* the player's own update over Wi-Fi (D336): never where there is no radio */
+        oasis_online_begin(CARD, oasis.update_online);
     pk_after_sync(); /* the card may be back from a computer that took the picks in */
     printf("OASIS_START card=%u library=%u queue=%u screen=%u first_page=%u radios=%u\n", start_card, start_library - start_card,
            start_queue - start_library, start_screen - start_queue, start_page - start_screen, now_ms() - t0 - start_page);
@@ -3076,6 +3105,7 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
         standby_if_idle(s);
         wifi_sync_poll(s);
         update_news_poll(s);
+        online_poll(s);
         shared_poll(s);
         if (ws_scan_owed) { /* a Wi-Fi sync done: what it changed read again, as a card back from a sync is (D297) */
             ws_scan_owed = false;
@@ -3128,6 +3158,7 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
         shared_stop();
         pk_drop();
     }
+    oasis_online_end(); /* the update's download out of the card before it goes, lent or not (D336) */
     if (ws_up) { /* the computers' connections closed before the card and the library go (D297) */
         wifi_sync_stop();
         ws_up = false;

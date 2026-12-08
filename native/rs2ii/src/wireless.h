@@ -249,6 +249,23 @@ enum { DEMO_SHARED_OPEN, DEMO_SHARED_CONNECTING, DEMO_SHARED_LOST, DEMO_SHARED_N
 void oasis_shared_demo_pair(int stage, int code); /* SHARED_PAIR_* on the screen; SHARED_PAIR_NONE ends it, paired */
 int oasis_shared_demo_asked(void);                /* how often a sync was asked for */
 
+/* The player's own update over Wi-Fi (D336 to D339, update_online.h): Software update's page reads and drives these.
+ * NULL where there is no radio, and in a guest session. */
+#include "update_online.h"
+typedef struct {
+    void (*get)(OasisOnline *out);
+    bool (*check)(void);       /* Check for updates: false when it can't start (Wi-Fi not joined, or one running) */
+    bool (*download)(void);    /* Download, what Check only found */
+    void (*stop)(void);        /* Stop download */
+    void (*set_auto)(int how); /* ONLINE_AUTO_*: the Over Wi-Fi setting, kept in prefs by the page */
+    int (*automatic)(void);
+} OasisOnlineOps;
+extern const OasisOnlineOps *oasis_online;
+extern const OasisOnlineOps oasis_online_demo;
+void oasis_online_demo_reset(void);
+void oasis_online_demo_set(const OasisOnline *o); /* what the stand-in says from now on */
+int oasis_online_demo_asked(int what);            /* 0 checks, 1 downloads, 2 stops asked of it */
+
 /* After a sleep: the daemons lived through it, the radio under them did not (bluetooth.h). */
 void oasis_wireless_resumed(void);
 

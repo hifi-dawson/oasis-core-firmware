@@ -33,8 +33,8 @@
 // ":4399" would defeat the point of having a name at all.
 #define WT_PORT_NAMED 80
 
-// What the page answers to on the network: http://sonix-transfer.local
-#define WT_MDNS_NAME "sonix-transfer"
+// What the page answers to on the network: http://oasis-transfer.local
+#define WT_MDNS_NAME "oasis-transfer"
 
 #define THTTPD_BIN "/usr/bin/thttpd"
 #define UDP_SERVER_BIN "/usr/bin/udp_server"
@@ -744,7 +744,7 @@ static bool start_server(void) {
 	// Two instances, and the reason is the name.
 	//
 	// A .local name resolves to an address, and nothing more: mDNS has no way to
-	// say "and the port is 4399". So for "http://sonix-transfer.local" to work
+	// say "and the port is 4399". So for "http://oasis-transfer.local" to work
 	// with nothing typed after it, something has to be on port 80.
 	//
 	// 4399 stays as well, because that is the port HiBy's own phone app expects

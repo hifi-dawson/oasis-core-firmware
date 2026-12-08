@@ -59,9 +59,25 @@ static const char *axp_bus(void) {
 	return model && model->pmic_bus ? model->pmic_bus : AXP_BUS;
 }
 
+// REG00h bit 5: the cable's input is good.
+#define AXP_REG_STATUS0 0x00
+#define AXP_VBUS_GOOD 0x20u
+
 // REG01h[2:0], charging status: 4 is "charge done".
 #define AXP_REG_STATUS 0x01
 #define AXP_STATUS_DONE 4
+
+// REG18h bit 1: the cell is charged at all (the datasheet's "charging
+// condition"). Back to 1 at every system reset.
+#define AXP_REG_CHARGE_CTRL 0x18
+#define AXP_CHARGE_ENABLE 0x02u
+
+// REG30h bit 0, the battery voltage's ADC channel; its reading in mV in
+// REG34h[5:0] and REG35h.
+#define AXP_REG_ADC_CTRL 0x30
+#define AXP_ADC_VBAT 0x01u
+#define AXP_REG_VBAT_H 0x34
+#define AXP_REG_VBAT_L 0x35
 
 // REG62h[4:0], constant charge current: N*25 mA up to 8 (200 mA), then
 // 200 + (N-8)*100 mA. 11 is 500 mA.
@@ -77,6 +93,24 @@ static const char *axp_bus(void) {
 #define AXP_VOLTAGE_CAP 3u
 #define AXP_VOLTAGE_STOCK 5u
 
+// The target never goes below what the battery holds. With the battery above
+// it, the AXP2101 stops charging ("not charging", REG01h 0x15) and leaves its
+// battery switch open: on the R1, on 2026-12-06, at 4.34 V under a 4.20 V
+// target, the player went off the moment the cable came out (REG21h 0x20,
+// DCDC under-voltage). So the cap is set only below CAP_SET_MV; above it the
+// stock target stays and charging is switched off instead (REG18h), until the
+// battery has come down. A capped battery found above CAP_LEAVE_MV (charged
+// past it by something else) goes back the same way.
+#define CAP_SET_MV 4150
+#define CAP_LEAVE_MV 4250
+
+// The kernel's reading where there is one (HiBy's axp2101 driver), otherwise
+// the PMIC's own ADC.
+static const char *const VBAT_NODES[] = {
+	"/sys/class/power_supply/axp_battery/voltage_now",
+	"/sys/class/power_supply/battery/voltage_now",
+};
+
 // How often the tick re-asserts the switches, and retries after a failure.
 #define REASSERT_MS 5000
 
@@ -87,6 +121,11 @@ static const char *axp_bus(void) {
 static bool configured;
 static bool want_voltage, want_current;
 static bool holding;
+// Charging switched off by the limit, the battery above the cap.
+static bool held_off;
+// What the limit last did, so the log says each change once.
+enum { LIMIT_OFF, LIMIT_CAPPED, LIMIT_HELD, LIMIT_UNKNOWN };
+static int limit_state = -1;
 static long long next_ms;
 
 // The voltage to go back to: the register as first found, unless it already
@@ -149,6 +188,64 @@ static bool set_field(uint8_t reg, uint8_t mask, uint8_t target) {
 
 static int current_ma(unsigned n) { return n <= 8 ? (int)n * 25 : 200 + ((int)n - 8) * 100; }
 
+static bool plausible_mv(long mv) { return mv >= 2500 && mv <= 4600; }
+
+// The battery's voltage in mV, or -1.
+static int battery_mv(void) {
+	for (size_t i = 0; i < sizeof(VBAT_NODES) / sizeof(VBAT_NODES[0]); i++) {
+		FILE *f = fopen(VBAT_NODES[i], "r");
+		if (!f) {
+			continue;
+		}
+		long uv = -1;
+		if (fscanf(f, "%ld", &uv) != 1) {
+			uv = -1;
+		}
+		fclose(f);
+		if (plausible_mv(uv / 1000)) {
+			return (int)(uv / 1000);
+		}
+	}
+	// Its ADC channel switched on where it was off: the reading comes at a
+	// later tick.
+	uint8_t adc, h, l;
+	if (!axp_read(AXP_REG_ADC_CTRL, &adc)) {
+		return -1;
+	}
+	if (!(adc & AXP_ADC_VBAT)) {
+		axp_write(AXP_REG_ADC_CTRL, (uint8_t)(adc | AXP_ADC_VBAT));
+		return -1;
+	}
+	if (!axp_read(AXP_REG_VBAT_H, &h) || !axp_read(AXP_REG_VBAT_L, &l)) {
+		return -1;
+	}
+	int mv = ((h & 0x3F) << 8) | l;
+	return plausible_mv(mv) ? mv : -1;
+}
+
+static void say_limit(int state, int mv) {
+	if (state == limit_state) {
+		return;
+	}
+	limit_state = state;
+	static const char *const what[] = {
+		"off: the stock target, charging on",
+		"capped: target 4.20 V, charging on",
+		"held: the battery is above the cap, the stock target kept and charging off",
+		"unknown, the battery's voltage unread: the stock target, charging on",
+	};
+	if (mv >= 0) {
+		printf("axpcharge: limit %s (battery %d mV)\n", what[state], mv);
+	} else {
+		printf("axpcharge: limit %s\n", what[state]);
+	}
+}
+
+// The charge limit: capped while the battery is below the cap, held (stock
+// target, charging off) while it is above, never a target below the battery.
+// The target is written before charging is switched on, and the stock target
+// before charging is switched off, so neither the capped battery charges
+// towards the stock target nor the held one sits under the cap.
 static bool apply_voltage(void) {
 	uint8_t v;
 	if (!axp_read(AXP_REG_VOLTAGE, &v)) {
@@ -160,7 +257,26 @@ static bool apply_voltage(void) {
 			voltage_stock = v & AXP_VOLTAGE_MASK;
 		}
 	}
-	return set_field(AXP_REG_VOLTAGE, AXP_VOLTAGE_MASK, want_voltage ? AXP_VOLTAGE_CAP : voltage_stock);
+	held_off = false;
+	if (!want_voltage) {
+		say_limit(LIMIT_OFF, -1);
+		bool ok = set_field(AXP_REG_VOLTAGE, AXP_VOLTAGE_MASK, voltage_stock);
+		return set_field(AXP_REG_CHARGE_CTRL, AXP_CHARGE_ENABLE, AXP_CHARGE_ENABLE) && ok;
+	}
+
+	int mv = battery_mv();
+	bool capped = (v & AXP_VOLTAGE_MASK) == AXP_VOLTAGE_CAP;
+	if (mv >= 0 && (capped ? mv <= CAP_LEAVE_MV : mv < CAP_SET_MV)) {
+		say_limit(LIMIT_CAPPED, mv);
+		bool ok = set_field(AXP_REG_VOLTAGE, AXP_VOLTAGE_MASK, AXP_VOLTAGE_CAP);
+		return ok && set_field(AXP_REG_CHARGE_CTRL, AXP_CHARGE_ENABLE, AXP_CHARGE_ENABLE);
+	}
+	say_limit(mv < 0 ? LIMIT_UNKNOWN : LIMIT_HELD, mv);
+	if (!set_field(AXP_REG_VOLTAGE, AXP_VOLTAGE_MASK, voltage_stock)) {
+		return false;
+	}
+	held_off = mv >= 0;
+	return set_field(AXP_REG_CHARGE_CTRL, AXP_CHARGE_ENABLE, held_off ? 0 : AXP_CHARGE_ENABLE);
 }
 
 // On: a current above the cap is saved, then lowered; one already at or below
@@ -195,8 +311,10 @@ static bool apply(void) {
 	bool ok = apply_voltage();
 	ok = apply_current() && ok;
 
-	uint8_t status;
-	holding = want_voltage && axp_read(AXP_REG_STATUS, &status) && (status & 7u) == AXP_STATUS_DONE;
+	uint8_t status, power;
+	holding = want_voltage && axp_read(AXP_REG_STATUS, &status) &&
+			  ((status & 7u) == AXP_STATUS_DONE ||
+			   (held_off && axp_read(AXP_REG_STATUS0, &power) && (power & AXP_VBUS_GOOD)));
 	return ok;
 }
 
@@ -207,13 +325,14 @@ static void log_first_contact(void) {
 		return;
 	}
 	done = true;
-	uint8_t volt, cur;
-	if (!axp_read(AXP_REG_VOLTAGE, &volt) || !axp_read(AXP_REG_CURRENT, &cur)) {
+	uint8_t volt, cur, ctrl;
+	if (!axp_read(AXP_REG_VOLTAGE, &volt) || !axp_read(AXP_REG_CURRENT, &cur) ||
+		!axp_read(AXP_REG_CHARGE_CTRL, &ctrl)) {
 		printf("axpcharge: the PMIC does not answer on %s at 0x%02x\n", axp_bus(), AXP_ADDR);
 		return;
 	}
-	printf("axpcharge: found REG64h=0x%02x, REG62h=0x%02x (%d mA)\n", volt, cur,
-		   current_ma(cur & AXP_CURRENT_MASK));
+	printf("axpcharge: found REG64h=0x%02x, REG62h=0x%02x (%d mA), REG18h=0x%02x\n", volt, cur,
+		   current_ma(cur & AXP_CURRENT_MASK), ctrl);
 }
 
 void axpcharge_set(bool limit_voltage, bool limit_current) {

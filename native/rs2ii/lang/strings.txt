@@ -570,7 +570,7 @@ Restart
 Restart in SonixOS
 Cancel
 Build %s is on the card, and this is %s. The player restarts to install it. If it won't start, Oasis goes back to this one by itself.
-The update on the card is incomplete or damaged. Copy oasis-update.bin to the card again.
+The update on the card is incomplete or damaged. Copy the update file to the card again.
 This is build %s.\nTo update, copy oasis-update.bin to the top of the card.
 Install update
 Go back to %s
@@ -1378,12 +1378,12 @@ Development
 Build %s
 a development build, %s
 Oasis Core %s is on the card. You have %s. The player restarts to install it. If it won't start, Oasis goes back to this one by itself.
-The update on the card isn't signed, so it can't be installed. Copy a signed oasis-update.bin to the card.
+The update on the card isn't signed, so it can't be installed. Copy a signed update file to the card.
 The update on the card isn't signed by Oasis, or was changed after it was signed, so it can't be installed.
 The update on the card is for another kind of player, so it can't be installed here.
 Oasis Core %s is on the card, which is older than this one, %s, so it can't be installed.
 This is %s.\n%s is on the card, and can replace the whole system.
-This is %s.\nTo update, copy oasis-update.bin to the top of the card.
+This is %s.\nTo update, copy an Oasis Core update file to the top of the card.
 No room for the update on the card
 The update could not be installed
 Copy the new run-oasis.sh to the card first
@@ -1517,3 +1517,33 @@ Kept on the card for the next sync
 Taken back
 It couldn't be written to the card
 The Oasis on this card goes too: the player restarts and runs its own, which may be an older version.
+Check only
+Only when I ask
+Check and download
+Checking for updates online…
+Downloading Oasis Core %s: %s of %s.
+Oasis Core %s is online (%s). You have %s.
+No update online. Last checked: %s.
+Couldn't reach the update service. Try again later.
+The player's date is wrong, so it can't check safely. Set it in Settings, Date and time.
+There isn't room on the card for the update (%s). Make some room, then check again.
+Charge the player to download the update.
+The download stopped. It goes on next time Wi-Fi is joined.
+Join Wi-Fi to check for updates online.
+It checks for updates online once a day while Wi-Fi is joined. Last checked: %s.
+It checks for updates online once a day while Wi-Fi is joined. Not checked yet.
+Last checked: %s.
+Checking…
+Downloading %d%%
+%s is online
+Over Wi-Fi
+Oasis Core %s was downloaded. You have %s. The player restarts to install it. If it won't start, Oasis goes back to this one by itself.
+This is %s.
+Stop download
+Download
+Check for updates
+Over Wi-Fi: %s
+What the player does by itself while Wi-Fi is joined. It never installs an update by itself: that waits for you, in Software update.
+Back
+Join Wi-Fi first
+An update is online: Settings, Software update

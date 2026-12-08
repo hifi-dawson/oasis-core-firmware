@@ -97,6 +97,49 @@ def feed_of(out, channel='beta'):
 
 # ---- the cases ----
 
+NOTE = 'Wi-Fi comes back after sleep\n\n- New: Format card in Settings.\n- Fixed: Wi-Fi came back.'
+
+
+def good_note(work):
+    """A file holding a release's note in the form listeners read (docs/RELEASE-NOTES.md)."""
+    path = work / 'good-note.txt'
+    path.write_text(NOTE + '\n', encoding='utf-8')
+    return path
+
+
+def note_form(work):
+    """A release needs a note of the form the apps draw; `notes` says what is wrong with one; a trial takes any."""
+    key = work / 'k6.private'
+    keygen(key)
+    d = repo(work, '2026-12-12T09:00:00', 'v0.9.0-beta.2')
+    one = update_bin(work, '0.9.0-beta.2', 'hiby', key)
+    rc, said = run('make', '--channel', 'beta', '--out', work / 'out6', '--key', key, one, cwd=d)
+    check(rc != 0 and 'note' in said, f'a release with no note is refused ({said.strip()[:70]})')
+    rc, said = run('notes', good_note(work))
+    check(rc == 0, f'notes passes a note of the form ({said.strip()[:70]})')
+    bad = {
+        'no headline': '- Fixed: Wi-Fi came back.',
+        'headline is 61 characters': 'W' * 61 + '\n\n- Fixed: Wi-Fi came back.',
+        'full stop': 'Wi-Fi comes back.\n\n- Fixed: Wi-Fi came back.',
+        'no blank line': 'Wi-Fi comes back\n- Fixed: Wi-Fi came back.',
+        'no changes': 'Wi-Fi comes back',
+        'is not a change': 'Wi-Fi comes back\n\nWi-Fi came back after a sleep, because the switch was shared.',
+        'is not a change"': 'Wi-Fi comes back\n\n- Changed: Wi-Fi came back.',
+        'over five': 'Wi-Fi comes back\n\n' + '\n'.join(f'- Fixed: Thing {i}.' for i in range(6)),
+        'out of order': 'Wi-Fi comes back\n\n- Fixed: Wi-Fi came back.\n- New: Format card in Settings.',
+        'over 240': 'Wi-Fi comes back\n\n- Fixed: ' + 'W' * 241,
+        'by number': 'Wi-Fi comes back\n\n- Fixed: Wi-Fi came back (#138).',
+        'Markdown': 'Wi-Fi comes back\n\n- Fixed: **Wi-Fi** came back.',
+    }
+    for want, text in bad.items():
+        path = work / 'bad-note.txt'
+        path.write_text(text + '\n', encoding='utf-8')
+        rc, said = run('notes', path)
+        check(rc != 0 and want.rstrip('"') in said, f'notes refuses a note with {want.rstrip(chr(34))} ({said.strip()[-70:]})')
+    rc, said = run('make', '--channel', 'beta', '--out', work / 'out6b', '--key', key, '--notes', path, one, cwd=d)
+    check(rc != 0 and 'RELEASE-NOTES' in said, f'a release with a note of another form is refused ({said.strip()[:70]})')
+
+
 def three_programs(work):
     """A feed of three programs' files has the design's fields, and check passes it; a changed byte fails."""
     key = work / 'k.private'
@@ -104,7 +147,7 @@ def three_programs(work):
     d = repo(work, '2026-12-10T15:00:00', 'v0.9.0-beta.2')
     bins = [update_bin(work, '0.9.0-beta.2', w, key) for w in ('hiby', 'm1plus', 'f28')]
     notes = work / 'notes.txt'
-    notes.write_text('Wi-Fi came back.\n', encoding='utf-8')
+    notes.write_text(NOTE + '\r\n', encoding='utf-8', newline='')
     out = work / 'out'
     rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, '--notes', notes, *bins, cwd=d)
     check(rc == 0, f'three programs: made ({said.strip()})')
@@ -118,7 +161,7 @@ def three_programs(work):
     check(r['version'] == '0.9.0-beta.2', f'three programs: version ({r["version"]})')
     check(r['build'] == 202612101500, f'three programs: build is the commit time ({r["build"]})')
     check(r['date'] == '2026-12-10T15:00:00Z', f'three programs: date ({r["date"]})')
-    check(r['notes'] == 'Wi-Fi came back.', f'three programs: notes ({r.get("notes")!r})')
+    check(r['notes'] == NOTE, f'three programs: notes ({r.get("notes")!r})')
     check({f['arch'] for f in r['files']} == {'hiby', 'm1plus', 'f28'}, 'three programs: one file each')
     check(all(f['kind'] == 'firmware' for f in r['files']), 'three programs: kind is firmware')
     for f in r['files']:
@@ -153,34 +196,35 @@ def refusals(work):
 
     d = repo(work, '2026-12-11T09:00:00', 'v0.9.0-beta.2')
     dev = update_bin(work, '0.9.0-beta.2+development', 'hiby', key, out=work / 'dev.bin')
-    rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, dev, cwd=d)
+    rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, '--notes', good_note(work), dev, cwd=d)
     check(rc != 0 and 'development' in said, f'a +development file is refused ({said.strip()[:70]})')
 
     two = [update_bin(work, '0.9.0-beta.2', 'hiby', key), update_bin(work, '0.9.0-beta.3', 'm1plus', key)]
-    rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, *two, cwd=d)
+    rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, '--notes', good_note(work), *two, cwd=d)
     check(rc != 0, f'files of two versions are refused ({said.strip()[:70]})')
 
     same = [update_bin(work, '0.9.0-beta.2', 'hiby', key),
             update_bin(work, '0.9.0-beta.2', 'hiby', key, out=work / 'hiby-again.bin')]
-    rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, *same, cwd=d)
+    rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, '--notes', good_note(work), *same, cwd=d)
     check(rc != 0, f'two files of one program are refused ({said.strip()[:70]})')
 
     one = update_bin(work, '0.9.0-beta.2', 'hiby', key)
-    rc, said = run('make', '--channel', 'stable', '--out', work / 'out2-stable', '--key', key, one, cwd=d)
+    rc, said = run('make', '--channel', 'stable', '--out', work / 'out2-stable', '--key', key,
+                   '--notes', good_note(work), one, cwd=d)
     check(rc == 0 and (work / 'out2-stable' / 'Oasis-Core-Firmware-0.9.0-beta.2-hiby.bin').exists(),
           f'--channel stable takes a pre-release version, firmware having one line of releases (D335) ({said.strip()[:70]})')
 
     foreign = update_bin(work, '0.9.0-beta.2', 'f28', other, out=work / 'foreign.bin')
-    rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, one, foreign, cwd=d)
+    rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, '--notes', good_note(work), one, foreign, cwd=d)
     check(rc != 0, f'a file not signed by the same key is refused ({said.strip()[:70]})')
 
     plain = repo(work, '2026-12-11T10:00:00')
     subprocess.run(['git', 'tag', '-d', 'v0.9.0-beta.2'], cwd=plain, capture_output=True, timeout=60)
-    rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, one, cwd=plain)
+    rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, '--notes', good_note(work), one, cwd=plain)
     check(rc != 0 and 'tag' in said.lower(), f'an untagged HEAD is refused ({said.strip()[:70]})')
 
     mismatched = repo(work, '2026-12-11T11:00:00', 'v0.9.0-beta.9')
-    rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, one, cwd=mismatched)
+    rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, '--notes', good_note(work), one, cwd=mismatched)
     check(rc != 0, f'a HEAD tagged for another version is refused ({said.strip()[:70]})')
 
 
@@ -208,7 +252,7 @@ def trial(work):
                    keys=header)
     check(rc != 0 and 'development key' in said, f'--trial with another key is refused ({said.strip()[:70]})')
 
-    rc, said = run('make', '--channel', 'beta', '--out', work / 'out3c', '--key', key, good, cwd=d, keys=header)
+    rc, said = run('make', '--channel', 'beta', '--out', work / 'out3c', '--key', key, '--notes', good_note(work), good, cwd=d, keys=header)
     check(rc != 0, 'without --trial the same file and HEAD are refused')
 
 
@@ -314,7 +358,7 @@ def main():
         sys.exit(f'FAIL no such module: {FEED}')
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(tempfile.mkdtemp(prefix='firmware-feed-test-'))
     root.mkdir(parents=True, exist_ok=True)
-    for case in (three_programs, refusals, trial, earlier, withdrawing):
+    for case in (three_programs, refusals, trial, earlier, withdrawing, note_form):
         work = root / case.__name__
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True)

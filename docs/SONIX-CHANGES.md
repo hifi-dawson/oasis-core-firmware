@@ -2,7 +2,7 @@
 
 `sonix-player/`, `sonix-player-f28/` and `sonix-packer/` are [Sonix Player](https://github.com/Jepl4r/sonix-player), by M4ttiA and contributors, under the GNU General Public License, version 3. Each starts from the upstream commit named below and was changed for the players Oasis Core runs on and for Oasis Core. `sonix-player-f28/` is Sonix's `sonix-player` as the Surfans F28's program is built with it. These are the files changed, with lines added and taken out.
 
-## `sonix-player/`, as of `17b1835`, last changed 2026-12-03
+## `sonix-player/`, as of `97b3b9e`, last changed 2026-12-07
 
 From upstream `3f72a85` (2026-10-26).
 
@@ -183,7 +183,8 @@ From upstream `3f72a85` (2026-10-26).
 | 4 | 5 | `sonix-player/src/system/core/panel.h` |
 | 4 | 1 | `sonix-player/src/system/core/respath.h` |
 | 1 | 1 | `sonix-player/src/system/decode/stb_vorbis_decl.h` |
-| 12 | 2 | `sonix-player/src/system/device/axpcharge.c` |
+| 138 | 9 | `sonix-player/src/system/device/axpcharge.c` |
+| 8 | 3 | `sonix-player/src/system/device/axpcharge.h` |
 | 61 | 9 | `sonix-player/src/system/device/bootlogo.c` |
 | 1 | 1 | `sonix-player/src/system/device/bootlogo.h` |
 | 24 | 14 | `sonix-player/src/system/device/power.c` |
@@ -206,10 +207,13 @@ From upstream `3f72a85` (2026-10-26).
 | 19 | 0 | `sonix-player/src/system/input/keymap.h` |
 | 276 | 20 | `sonix-player/src/system/library/library.c` |
 | 33 | 0 | `sonix-player/src/system/library/library.h` |
+| 3 | 3 | `sonix-player/src/system/net/mdns.c` |
+| 2 | 2 | `sonix-player/src/system/net/mdns.h` |
 | 40 | 1 | `sonix-player/src/system/net/webcgi.c` |
-| 263 | 260 | `sonix-player/src/system/net/webpage.h` |
+| 1037 | 938 | `sonix-player/src/system/net/webpage.h` |
 | 133 | 13 | `sonix-player/src/system/net/wifi.c` |
-| 45 | 0 | `sonix-player/src/system/net/wifitransfer.c` |
+| 48 | 3 | `sonix-player/src/system/net/wifitransfer.c` |
+| 1 | 1 | `sonix-player/src/system/net/wifitransfer.h` |
 | 2 | 3 | `sonix-player/src/system/playback/sleeptimer.h` |
 | 1 | 1 | `sonix-player/src/system/remote/sonixlink.c` |
 | 10 | 2 | `sonix-player/src/system/streaming/podcastdl.c` |
@@ -217,7 +221,9 @@ From upstream `3f72a85` (2026-10-26).
 | 127 | 0 | `sonix-player/tools/bootlogo.py` |
 | 3 | 3 | `sonix-player/tools/svg_to_lvgl.py` |
 | 58 | 0 | `sonix-player/tools/sysinfo-test.c` |
-| 9 | 2 | `sonix-player/web/index.html` |
+| - | - | `sonix-player/web/img/favicon-web.png` |
+| - | - | `sonix-player/web/img/logo-web.png` |
+| 10 | 3 | `sonix-player/web/index.html` |
 
 ## `sonix-player-f28/`, as of `cd0025a`, last changed 2026-11-22
 

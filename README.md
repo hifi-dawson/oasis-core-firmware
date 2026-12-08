@@ -171,7 +171,7 @@ Once a player runs Oasis Core, a new version comes as an update file. There are 
 
 - **At a sync.** [Oasis Core Player](https://core.hifioasis.com/sync) for Mac and Windows brings the right file for the player.
 - **Over Wi-Fi.** The R1, R3 Pro II, AP80 Pro Max and M1 Plus check for a new version about once a day while they're on Wi-Fi. They never turn Wi-Fi on to check. Settings › Software update › Over Wi-Fi chooses whether they check and download, only check, or wait until you ask.
-- **By hand.** Download the file for your player's program from the [releases](https://github.com/hifi-dawson/oasis-core-firmware/releases). Copy it to the top of the card, renamed `oasis-update.bin`.
+- **By hand.** Download the file for your player's program from the [releases](https://github.com/hifi-dawson/oasis-core-firmware/releases) and copy it to the top of the card as it is. A player on 0.9 beta 1 or beta 2 finds it only when it is renamed `oasis-update.bin`; from the next release on, any name will do.
 
 Then open Settings › Software update and choose Install update. The new version is on trial for its first minute. If it fails to start three times, the one before it comes back. Go back, on the same page, returns to the version before.
 

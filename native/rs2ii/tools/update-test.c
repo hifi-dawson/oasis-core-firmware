@@ -693,6 +693,181 @@ static void delivered(void) {
     free(old.data);
 }
 
+/* What the player downloaded itself (D336): .oasis/firmware/<program>.bin, Oasis's own, beside the other two. */
+static const char *fetched(const char *which) {
+    run("mkdir -p '%s/card/.oasis/firmware'", dir);
+    return at("card/.oasis/firmware/%s.bin", which);
+}
+static void downloaded(void) {
+    OasisUpdateState u;
+    char news[120], build_c[12];
+    Program a = program("0.9.0-beta.1", "hiby", "hiby", 41, 0), b = program("0.9.0-beta.2", "hiby", "hiby", 42, 0),
+            c = program("0.9.0-beta.3", "hiby", "hiby", 43, 0), other_b = program("0.9.0-beta.2", "hiby", "hiby", 44, 0),
+            other_b2 = program("0.9.0-beta.2", "hiby", "hiby", 45, 0), m = program("0.9.0-beta.2", "m1plus", "m1plus", 46, 0),
+            old = program("0.8.0", "hiby", "hiby", 47, 0);
+    const char *top = "card/oasis-update.bin";
+    char mine[400];
+    program_file(at("a.ref"), a);
+    program_file(at("b.ref"), b);
+    program_file(at("c.ref"), c);
+    build_of(at("c.ref"), build_c);
+
+    /* downloaded-only: offered, told once, installed; the file is the player's, so it goes once installed. */
+    player("0.9.0-beta.1", "hiby", a);
+    snprintf(mine, sizeof(mine), "%s", fetched("hiby"));
+    update_file(mine, b, "0.9.0-beta.2", "hiby", 0, PLAIN);
+    CHECK(look(&u) == UPDATE_READY && u.where == UPDATE_FROM_DOWNLOAD && !u.delivered && !strcmp(u.version, "0.9.0-beta.2"),
+          "downloaded-only: %d %d", u.state, u.where);
+    update_news(&u, at("card"), news, sizeof(news));
+    CHECK(strstr(news, "An update is on the card"), "downloaded, told once: '%s'", news);
+    update_news(&u, at("card"), news, sizeof(news));
+    CHECK(!news[0], "downloaded, told once, the second time: '%s'", news);
+    CHECK(!strcmp(install(), "") && same_file(at("home/oasis-ui"), at("b.ref")) && same_file(at("home/oasis-ui.previous"), at("a.ref")),
+          "install-takes-downloaded");
+    CHECK(there(mine), "the downloaded file stays while the new build is on trial's first look");
+    env("OASIS_UPDATE_TEST_VERSION", "0.9.0-beta.2");
+    CHECK(look(&u) == UPDATE_NONE && !there(mine), "installed-tidies: the downloaded file goes once it is this build: %d", u.state);
+
+    /* The newest of three, and level, the top's, then the sync's, then the download. */
+    player("0.9.0-beta.1", "hiby", a);
+    update_file(at(top), b, "0.9.0-beta.2", "hiby", 0, PLAIN);
+    update_file(brought("hiby"), other_b, "0.9.0-beta.2", "hiby", 0, PLAIN);
+    update_file(fetched("hiby"), c, "0.9.0-beta.3", "hiby", 0, PLAIN);
+    CHECK(look(&u) == UPDATE_READY && u.where == UPDATE_FROM_DOWNLOAD && !strcmp(u.build, build_c), "downloaded-newer: %d", u.where);
+    CHECK(there(at("home/update-checked")) && there(at("home/update-checked-delivered")) && there(at("home/update-checked-downloaded")),
+          "note-each: three notes");
+    CHECK(!strcmp(install(), "") && same_file(at("home/oasis-ui"), at("c.ref")), "downloaded-newer is what is installed");
+    player("0.9.0-beta.1", "hiby", a);
+    update_file(brought("hiby"), c, "0.9.0-beta.3", "hiby", 0, PLAIN);
+    update_file(fetched("hiby"), b, "0.9.0-beta.2", "hiby", 0, PLAIN);
+    CHECK(look(&u) == UPDATE_READY && u.where == UPDATE_FROM_SYNC && u.delivered, "delivered-newer: %d", u.where);
+    CHECK(there(at("card/.oasis/firmware/hiby.bin")), "an older good download beside a newer one stays: the feed decides");
+    player("0.9.0-beta.1", "hiby", a);
+    update_file(at(top), b, "0.9.0-beta.2", "hiby", 0, PLAIN);
+    update_file(brought("hiby"), other_b, "0.9.0-beta.2", "hiby", 0, PLAIN);
+    update_file(fetched("hiby"), other_b2, "0.9.0-beta.2", "hiby", 0, PLAIN);
+    CHECK(look(&u) == UPDATE_READY && u.where == UPDATE_FROM_TOP, "level-three: the top's");
+    unlink(at(top));
+    CHECK(look(&u) == UPDATE_READY && u.where == UPDATE_FROM_SYNC, "level-two: the sync's");
+
+    /* same-as-delivered: one file in two places, the computer's offered and the player's own deleted. */
+    player("0.9.0-beta.1", "hiby", a);
+    update_file(brought("hiby"), b, "0.9.0-beta.2", "hiby", 0, PLAIN);
+    run("cp '%s' '%s'", brought("hiby"), fetched("hiby"));
+    CHECK(look(&u) == UPDATE_READY && u.where == UPDATE_FROM_SYNC && !there(at("card/.oasis/firmware/hiby.bin")), "same-as-delivered");
+    player("0.9.0-beta.1", "hiby", a);
+    update_file(at(top), b, "0.9.0-beta.2", "hiby", 0, PLAIN);
+    run("cp '%s' '%s'", at(top), fetched("hiby"));
+    CHECK(look(&u) == UPDATE_READY && u.where == UPDATE_FROM_TOP && !there(at("card/.oasis/firmware/hiby.bin")), "same-as-top");
+
+    /* downloaded-bad-is-quiet-and-goes: never spoken of, deleted, the others untouched. */
+    static const struct {
+        const char *what;
+        int key, how;
+        bool program_m, older;
+    } BAD[] = {{"cut short", 0, CUT_SHORT, false, false}, {"unsigned", 0, NO_SIGNATURE, false, false},
+               {"changed", 0, TAMPER_PROGRAM, false, false}, {"another key's", 1, PLAIN, false, false},
+               {"another program's", 0, PLAIN, true, false}, {"older", 0, PLAIN, false, true}};
+    for (size_t i = 0; i < sizeof(BAD) / sizeof(BAD[0]); i++) {
+        player("0.9.0-beta.1", "hiby", a);
+        snprintf(mine, sizeof(mine), "%s", fetched("hiby"));
+        if (BAD[i].program_m)
+            update_file(mine, m, "0.9.0-beta.2", "m1plus", 0, PLAIN);
+        else if (BAD[i].older)
+            update_file(mine, old, "0.8.0", "hiby", 0, PLAIN);
+        else
+            update_file(mine, c, "0.9.0-beta.3", "hiby", BAD[i].key, BAD[i].how);
+        CHECK(look(&u) == UPDATE_NONE && !u.version[0] && !there(mine), "downloaded %s: quiet and gone (%d)", BAD[i].what, u.state);
+        update_file(mine, c, "0.9.0-beta.3", "hiby", BAD[i].key, BAD[i].program_m || BAD[i].older ? CUT_SHORT : BAD[i].how);
+        update_file(at(top), b, "0.9.0-beta.2", "hiby", 0, PLAIN);
+        update_file(brought("hiby"), b, "0.9.0-beta.2", "hiby", 0, PLAIN);
+        CHECK(look(&u) == UPDATE_READY && u.where == UPDATE_FROM_TOP && there(at(top)) && there(brought("hiby")) && !there(mine),
+              "downloaded %s: the others untouched", BAD[i].what);
+    }
+    /* A card that stopped answering as it was read: not offered, and not deleted for it. */
+    player("0.9.0-beta.1", "hiby", a);
+    snprintf(mine, sizeof(mine), "%s", fetched("hiby"));
+    update_file(mine, b, "0.9.0-beta.2", "hiby", 0, PLAIN);
+    reads_fail = true;
+    CHECK(look(&u) != UPDATE_READY && there(mine), "unread: kept");
+    reads_fail = false;
+    CHECK(look(&u) == UPDATE_READY && u.where == UPDATE_FROM_DOWNLOAD, "unread, then read: offered");
+    /* One that would not start is passed over, as a sync's is, and kept unoffered, so the same file isn't fetched again. */
+    Program liar = program("0.9.0-beta.3", "hiby", "m1plus", 48, 0);
+    player("0.9.0-beta.1", "hiby", a);
+    snprintf(mine, sizeof(mine), "%s", fetched("hiby"));
+    update_file(mine, liar, "0.9.0-beta.3", "hiby", 0, PLAIN);
+    CHECK(look(&u) == UPDATE_READY && u.where == UPDATE_FROM_DOWNLOAD && !strcmp(install(), "This update isn't for this player"),
+          "a download that doesn't answer");
+    CHECK(look(&u) == UPDATE_NONE && there(mine), "passed over, and kept as its own mark: %d", u.state);
+    update_file(mine, c, "0.9.0-beta.3", "hiby", 0, PLAIN);
+    CHECK(look(&u) == UPDATE_READY && u.where == UPDATE_FROM_DOWNLOAD, "another build downloaded in its place is offered");
+    free(liar.data);
+    free(a.data);
+    free(b.data);
+    free(c.data);
+    free(other_b.data);
+    free(other_b2.data);
+    free(m.data);
+    free(old.data);
+}
+
+/* The file at the card's top as it came (D344): any name, found by what its own lines say. */
+static void named(void) {
+    OasisUpdateState u;
+    Program a = program("0.9.0-beta.1", "hiby", "hiby", 1, 0), b = program("0.9.0-beta.2", "hiby", "hiby", 2, 0),
+            c = program("0.9.0-beta.3", "hiby", "hiby", 3, 0), m = program("0.9.0-beta.3", "m1plus", "m1plus", 4, 0);
+    char build_b[12], build_c[12];
+    program_file(at("a.ref"), a);
+    program_file(at("b.ref"), b);
+    build_of(at("b.ref"), build_b);
+    program_file(at("c.ref"), c);
+    build_of(at("c.ref"), build_c);
+
+    /* As the Release names it, and nothing else on the card: offered and installed. */
+    player("0.9.0-beta.1", "hiby", a);
+    update_file(at("card/Oasis-Core-Firmware-0.9.0-beta.2-hiby.bin"), b, "0.9.0-beta.2", "hiby", 0, PLAIN);
+    CHECK(look(&u) == UPDATE_READY && !strcmp(u.version, "0.9.0-beta.2") && !strcmp(u.build, build_b) && u.where == UPDATE_FROM_TOP,
+          "the Release's own name: %d", u.state);
+    CHECK(!strcmp(install(), "") && same_file(at("home/oasis-ui"), at("b.ref")), "installed from the Release's own name");
+
+    /* A browser's second copy, a name of the listener's own, and Shanling's update.bin beside it, which is no update. */
+    player("0.9.0-beta.1", "hiby", a);
+    put(at("card/update.bin"), "ustar\0not an update at all\n", 27, 0644);
+    update_file(at("card/Oasis-Core-Firmware-0.9.0-beta.2-hiby (1).bin"), b, "0.9.0-beta.2", "hiby", 0, PLAIN);
+    CHECK(look(&u) == UPDATE_READY && !strcmp(u.build, build_b), "a browser's second copy: %d", u.state);
+    update_file(at("card/my update.BIN"), c, "0.9.0-beta.3", "hiby", 0, PLAIN);
+    CHECK(look(&u) == UPDATE_READY && !strcmp(u.build, build_c), "of two, the newer by its lines: %s", u.build);
+
+    /* An older oasis-update.bin left at the top does not hide a newer one beside it; level, oasis-update.bin is offered. */
+    player("0.9.0-beta.1", "hiby", a);
+    update_file(at("card/oasis-update.bin"), b, "0.9.0-beta.2", "hiby", 0, PLAIN);
+    update_file(at("card/Oasis-Core-Firmware-0.9.0-beta.3-hiby.bin"), c, "0.9.0-beta.3", "hiby", 0, PLAIN);
+    CHECK(look(&u) == UPDATE_READY && !strcmp(u.build, build_c), "the newer beside an older oasis-update.bin: %s", u.build);
+    CHECK(!strcmp(install(), "") && same_file(at("home/oasis-ui"), at("c.ref")), "the newer installed");
+    player("0.9.0-beta.1", "hiby", a);
+    update_file(at("card/oasis-update.bin"), b, "0.9.0-beta.2", "hiby", 0, PLAIN);
+    update_file(at("card/Another-0.9.0-beta.2-hiby.bin"), b, "0.9.0-beta.2", "hiby", 1, PLAIN); /* signed by a key not trusted */
+    CHECK(look(&u) == UPDATE_READY && !strcmp(u.build, build_b), "level, oasis-update.bin first: %d", u.state);
+
+    /* Only another player's file: said to be for another player, as oasis-update.bin was. */
+    player("0.9.0-beta.1", "hiby", a);
+    update_file(at("card/Oasis-Core-Firmware-0.9.0-beta.3-m1plus.bin"), m, "0.9.0-beta.3", "m1plus", 0, PLAIN);
+    CHECK(look(&u) == UPDATE_OTHER_PROGRAM, "another player's file under its own name: %d", u.state);
+    CHECK(strcmp(install(), "") && same_file(at("home/oasis-ui"), at("a.ref")), "and not installed");
+
+    /* A spoiled oasis-update.bin is still said to be damaged when nothing else is there; another .bin that is no update
+     * changes nothing. */
+    player("0.9.0-beta.1", "hiby", a);
+    update_file(at("card/oasis-update.bin"), b, "0.9.0-beta.2", "hiby", 0, CUT_SHORT);
+    put(at("card/update.bin"), "ustar\0not an update at all\n", 27, 0644);
+    CHECK(look(&u) == UPDATE_DAMAGED, "a spoiled oasis-update.bin as ever: %d", u.state);
+    free(a.data);
+    free(b.data);
+    free(c.data);
+    free(m.data);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: update-test DIR [update_file.py]\n");
@@ -724,6 +899,8 @@ int main(int argc, char **argv) {
     made_on_the_pc();
     m1plus();
     delivered();
+    downloaded();
+    named();
     if (failures) {
         printf("update-test: %d of %d checks failed\n", failures, checks);
         return 1;

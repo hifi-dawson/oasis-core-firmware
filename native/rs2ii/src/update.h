@@ -18,4 +18,7 @@ bool update_install(const char *card_root, char *why, size_t size);
 bool update_back(char *why, size_t size);
 /* Up a minute: this version has started, so it stays. */
 void update_proven(void);
+/* Any update file judged as the card's are (UPDATE_READY: signed by a key this build trusts, this program, not older,
+ * whole), keeping no note: a download, before it takes its name (D336). */
+int update_judge_file(const char *path);
 #endif

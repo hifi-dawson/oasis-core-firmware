@@ -158,6 +158,16 @@ $(VERSION_H): version-header
 	@printf '#define OASIS_VERSION "%s"\n#define OASIS_PROGRAM "%s"\n#define OASIS_RELEASE %s\n' \
 		'$(OASIS_VERSION)' '$(OASIS_PROGRAM)' '$(OASIS_RELEASE)' > $@.new
 	@if cmp -s $@.new $@; then rm -f $@.new; else mv -f $@.new $@; echo "version: $(OASIS_VERSION), program $(OASIS_PROGRAM)"; fi
+# The commit's time, which a player's clock must not be before for it to check for its update online (D337); the build's
+# own time where git can't say, as for a worktree read from WSL. Its own header, so that only update_online_sonix.c is
+# built again when it moves.
+BUILT_H = $(OUT)/gen/oasis_built.h
+OASIS_BUILT := $(shell git -C $(HERE) show -s --format=%ct HEAD 2> /dev/null || date +%s)
+$(OUT)/oasis/update_online_sonix.o: $(BUILT_H)
+$(BUILT_H): version-header
+	@mkdir -p $(dir $@)
+	@printf '#define OASIS_BUILT %sLL\n' '$(OASIS_BUILT)' > $@.new
+	@if cmp -s $@.new $@; then rm -f $@.new; else mv -f $@.new $@; fi
 # Ed25519 for the update file's signature (D315): Monocypher 4.0.3, as it comes (docs/THIRD-PARTY.md).
 $(OUT)/monocypher/%.o: $(MONOCYPHER)/%.c $(HERE)/Makefile.sonix
 	@mkdir -p $(dir $@)

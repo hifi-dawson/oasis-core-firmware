@@ -28,17 +28,20 @@
 #include "version.h"
 #include "monocypher.h"
 #include "monocypher-ed25519.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
 
-#define FILE_NAME "oasis-update.bin"
+#define FILE_NAME "oasis-update.bin" /* the name it always had; any name does since D344 (top_path) */
 #define DELIVERED ".oasis-sync/firmware" /* <program>.bin there: what a computer's sync brought, the computer's to take away */
+#define DOWNLOADED ".oasis/firmware"    /* <program>.bin there: what the player downloaded itself, its own (D336) */
 #define SHA_LENGTH 64
 #define ROOM_TO_SPARE (1024 * 1024)
 #define LINE_LONGEST 254 /* the signature's is 138 */
@@ -65,7 +68,7 @@ static const char *own_home(void) { return OASIS_DATA_ROOT "/oasis"; } /* /data/
 typedef struct {
     bool card;
     char program[200], incoming[200], previous[200], swapping[200];
-    char installed_note[200], previous_note[200], trial[200], failed[200], offered[200], checked[2][200], refused[200];
+    char installed_note[200], previous_note[200], trial[200], failed[200], offered[200], checked[UPDATE_PLACES][200], refused[200];
     char staged[200];  /* where a new one is tried: beside the program, or in /tmp on the M1 Plus */
     char restart[200]; /* on the M1 Plus, what tells run-oasis.sh to start the card's program again */
 } Places;
@@ -86,8 +89,9 @@ static const Places *places(void) {
     AT(failed, "update-failed"); /* what alone.sh turns it into, going back */
     AT(offered, "update-offered"); /* the file last told of, so as to tell of it once */
     AT(checked[0], "update-checked"); /* the last file's signature, judged, so as to judge it once: the card's top's, */
-    AT(checked[1], "update-checked-delivered"); /* and a computer's, so that the two there are not read in turn */
-    AT(refused, "update-refused"); /* one a computer brought that would not install or start: passed over (D330) */
+    AT(checked[1], "update-checked-delivered"); /* and a computer's, so that the two there are not read in turn, */
+    AT(checked[2], "update-checked-downloaded"); /* and the player's own download's (D336) */
+    AT(refused, "update-refused"); /* one brought or downloaded that would not install or start: passed over (D330, D336) */
 #undef AT
     if (p.card && run && run[0])
         snprintf(p.staged, sizeof(p.staged), "%s/oasis-ui.new", run);
@@ -236,16 +240,66 @@ static bool read_header(FILE *f, Header *h) {
     h->start = ftell(f);
     return sized && h->size > 0 && h->sha[0] && h->start > 0;
 }
-static void file_path(const char *card_root, bool delivered, char *out, size_t size) {
-    if (delivered)
+/* The file at the card's top (D344): whatever it is called. The listener copies it as it came, named as the Release
+ * names it ("Oasis-Core-Firmware-0.9.0-beta.3-hiby.bin"), as a browser's second copy of it, or as oasis-update.bin as
+ * before: any .bin at the top whose own lines say it is an update for this program. Of several, the newest by its lines,
+ * and of two the same, oasis-update.bin, then the first by name. With none for this program, oasis-update.bin as ever
+ * where it is there, else one for another program, so that what is wrong with it is said; else nothing. What it is
+ * worth (its signature, its program, its version) is judged after, as for any. */
+static int version_order(const char *a, const char *b) {
+    OasisVersion x, y;
+    bool ha = a[0] && oasis_version_parse(a, &x), hb = b[0] && oasis_version_parse(b, &y);
+    return ha && hb ? oasis_version_compare(&x, &y) : (int)ha - (int)hb;
+}
+static void top_path(const char *card_root, char *out, size_t size) {
+    char path[300], best[300] = "", best_version[68] = "", other[300] = "";
+    bool best_named = false;
+    snprintf(out, size, "%s/" FILE_NAME, card_root);
+    DIR *d = opendir(card_root);
+    for (struct dirent *e; d && (e = readdir(d));) {
+        const char *dot = strrchr(e->d_name, '.');
+        struct stat st;
+        if (e->d_name[0] == '.' || !dot || strcasecmp(dot, ".bin") ||
+            (size_t)snprintf(path, sizeof(path), "%s/%s", card_root, e->d_name) >= sizeof(path) || stat(path, &st) ||
+            !S_ISREG(st.st_mode))
+            continue;
+        FILE *f = fopen(path, "r");
+        Header h;
+        bool update = f && read_header(f, &h);
+        if (f)
+            fclose(f);
+        if (!update)
+            continue;
+        if (strcmp(h.program, this_program())) {
+            if (!other[0])
+                snprintf(other, sizeof(other), "%s", path);
+            continue;
+        }
+        bool named = !strcmp(e->d_name, FILE_NAME);
+        int order = best[0] ? version_order(h.version, best_version) : 1;
+        if (order > 0 || (order == 0 && (named || (!best_named && strcmp(path, best) < 0)))) {
+            snprintf(best, sizeof(best), "%s", path);
+            snprintf(best_version, sizeof(best_version), "%s", h.version);
+            best_named = named;
+        }
+    }
+    if (d)
+        closedir(d);
+    if (best[0])
+        snprintf(out, size, "%s", best);
+    else if (access(out, F_OK) && other[0])
+        snprintf(out, size, "%s", other);
+}
+static void file_path(const char *card_root, int where, char *out, size_t size) {
+    if (where == UPDATE_FROM_SYNC)
         snprintf(out, size, "%s/" DELIVERED "/%s.bin", card_root, this_program());
+    else if (where == UPDATE_FROM_DOWNLOAD)
+        snprintf(out, size, "%s/" DOWNLOADED "/%s.bin", card_root, this_program());
     else
-        snprintf(out, size, "%s/" FILE_NAME, card_root);
+        top_path(card_root, out, size);
 }
 /* Whole, by its own account: the program in it is as long as it says. */
-static bool open_update(const char *card_root, bool delivered, FILE **out, Header *h, struct stat *st) {
-    char path[300];
-    file_path(card_root, delivered, path, sizeof(path));
+static bool open_path(const char *path, FILE **out, Header *h, struct stat *st) {
     FILE *f = fopen(path, "r");
     if (!f)
         return false;
@@ -256,6 +310,11 @@ static bool open_update(const char *card_root, bool delivered, FILE **out, Heade
     }
     *out = f;
     return true;
+}
+static bool open_update(const char *card_root, int where, FILE **out, Header *h, struct stat *st) {
+    char path[300];
+    file_path(card_root, where, path, sizeof(path));
+    return open_path(path, out, h, st);
 }
 enum { NO_KEY = -1, NOT_READ = -2 };
 /* Which key trusted here signed it, NO_KEY, or NOT_READ where the card stopped answering: Ed25519 over the lines before the signature and then the program, a hash
@@ -347,8 +406,9 @@ static void note_judged(const char *checked, const Header *h, const struct stat 
     write_note(checked, note);
 }
 /* Its signature, judged once for a file as it stands: the reading takes a moment on a player. The install judges it
- * again as it copies, whatever this says. One that couldn't be read is not judged: the next look tries again. */
-static bool signature_good(const char *checked, FILE *f, const Header *h, const struct stat *st) {
+ * again as it copies, whatever this says. One that couldn't be read is not judged: the next look tries again. 1 good,
+ * 0 not, -1 not read. */
+static int signature_verdict(const char *checked, FILE *f, const Header *h, const struct stat *st) {
     char key[JUDGED_KEY], note[JUDGED_KEY + 8];
     judged_key(h, st, key, sizeof(key));
     if (read_note(checked, note, sizeof(note)) && !strncmp(note, key, strlen(key)) && note[strlen(key)] == ' ')
@@ -356,7 +416,22 @@ static bool signature_good(const char *checked, FILE *f, const Header *h, const 
     int by = signed_by(f, h, -1, NULL);
     if (by != NOT_READ)
         note_judged(checked, h, st, by >= 0);
-    return by >= 0;
+    return by >= 0 ? 1 : by == NOT_READ ? -1 : 0;
+}
+/* Any file, judged as the card's are, with no note kept: what a download is before it takes its name (D336). */
+int update_judge_file(const char *path) {
+    FILE *f = NULL;
+    Header h;
+    struct stat st;
+    if (access(path, R_OK))
+        return UPDATE_NONE;
+    if (!open_path(path, &f, &h, &st))
+        return UPDATE_DAMAGED;
+    int state = judged_by_its_lines(&h, "");
+    if (state == UPDATE_READY && signed_by(f, &h, -1, NULL) < 0)
+        state = UPDATE_BAD_SIGNATURE;
+    fclose(f);
+    return state;
 }
 /* This program's sum. The M1 Plus's card run has its program in /tmp, neither here nor in an image: its script says
  * which it is (D207). Elsewhere the program's own sum, written down once. */
@@ -376,45 +451,79 @@ static void running_sha(const Places *p, char *installed, size_t size) {
                file_sha(access(p->program, X_OK) ? image_program() : p->program, installed))
         write_note(p->installed_note, installed);
 }
-/* What can be said of one of the two files, UPDATE_NONE if it isn't there; its lines in h, its build's none if damaged. */
-static int judged(const Places *p, const char *card_root, bool delivered, const char *running, Header *h) {
+static bool refused_sha(const Places *p, const char *sha) {
+    char refused[SHA_LENGTH + 2];
+    return sha[0] && ((read_note(p->refused, refused, sizeof(refused)) && !strcmp(refused, sha)) ||
+                      (read_note(p->failed, refused, sizeof(refused)) && !strcmp(refused, sha)));
+}
+/* What can be said of one of the three files, UPDATE_NONE if it isn't there; its lines in h, its build's none if
+ * damaged; `unread` where the card stopped answering as it was read, so that nothing is concluded of it; `refused` where
+ * it is one that would not install or start. */
+static int judged(const Places *p, const char *card_root, int where, const char *running, Header *h, bool *unread,
+                  bool *refused) {
     char path[300];
     FILE *f = NULL;
     struct stat st;
     memset(h, 0, sizeof(*h));
-    file_path(card_root, delivered, path, sizeof(path));
+    *unread = *refused = false;
+    file_path(card_root, where, path, sizeof(path));
     if (access(path, R_OK))
         return UPDATE_NONE;
-    if (!open_update(card_root, delivered, &f, h, &st))
+    if (!open_update(card_root, where, &f, h, &st))
         return UPDATE_DAMAGED;
     int state = judged_by_its_lines(h, running);
-    char refused[SHA_LENGTH + 2];
-    if (state == UPDATE_READY && delivered && ((read_note(p->refused, refused, sizeof(refused)) && !strcmp(refused, h->sha)) ||
-                                               (read_note(p->failed, refused, sizeof(refused)) && !strcmp(refused, h->sha))))
+    if (state == UPDATE_READY && where != UPDATE_FROM_TOP && (*refused = refused_sha(p, h->sha)))
         state = UPDATE_DAMAGED; /* it would not install, or not start: never again by itself, and another build in its place is */
-    if (state == UPDATE_READY && !signature_good(p->checked[delivered], f, h, &st))
+    int verdict = state == UPDATE_READY ? signature_verdict(p->checked[where], f, h, &st) : 1;
+    if (verdict != 1)
         state = UPDATE_BAD_SIGNATURE;
+    *unread = verdict < 0;
     fclose(f);
     return state;
 }
-/* Which of the two is the one to offer (D330), and what can be said of it: of two that are good the newer, and level the
- * one at the card's top. One a computer brought that is no good is never spoken of, as the listener did not put it there:
- * the one at the top is said as ever. */
-static int choose(const Places *p, const char *card_root, const char *running, Header *h, bool *delivered) {
-    Header brought;
-    int top = judged(p, card_root, false, running, h), sync = judged(p, card_root, true, running, &brought);
-    OasisVersion a, b;
-    *delivered = sync == UPDATE_READY &&
-                 (top != UPDATE_READY || (oasis_version_parse(brought.version, &a) && oasis_version_parse(h->version, &b) &&
-                                          oasis_version_compare(&a, &b) > 0));
+/* Which of the three is the one to offer (D330, D336), and what can be said of it: of those that are good the newest, and
+ * level the one at the card's top, then the one a computer brought, then the player's own download. One a computer
+ * brought or the player downloaded that is no good is never spoken of, as the listener did not put it there: the one at
+ * the top is said as ever. The download is the player's own, so one that can't be offered, or is the same file as one
+ * of the others, is deleted; one the card couldn't read is left for the next look, and one that would not install or
+ * start is kept, never offered, so that the same file is not downloaded again (update_fetch finds it there). */
+static int choose(const Places *p, const char *card_root, const char *running, Header *h, int *where) {
+    Header got[UPDATE_PLACES];
+    int state[UPDATE_PLACES];
+    bool unread[UPDATE_PLACES], refused[UPDATE_PLACES];
+    for (int w = 0; w < UPDATE_PLACES; w++)
+        state[w] = judged(p, card_root, w, running, &got[w], &unread[w], &refused[w]);
+    const int own = UPDATE_FROM_DOWNLOAD;
+    bool twin = got[own].sha[0] && ((state[UPDATE_FROM_TOP] != UPDATE_NONE && !strcmp(got[own].sha, got[UPDATE_FROM_TOP].sha)) ||
+                                    (state[UPDATE_FROM_SYNC] != UPDATE_NONE && !strcmp(got[own].sha, got[UPDATE_FROM_SYNC].sha)));
+    if (state[own] != UPDATE_NONE && !unread[own] && !refused[own] && (state[own] != UPDATE_READY || twin)) {
+        char path[300];
+        file_path(card_root, own, path, sizeof(path));
+        printf("OASIS_UPDATE the download is deleted: %s%s%s\n", twin ? "the same as another" : "not offered", got[own].version[0] ? ", " : "",
+               got[own].version);
+        unlink(path);
+        state[own] = UPDATE_NONE;
+        memset(&got[own], 0, sizeof(got[own]));
+    }
+    int sync = state[UPDATE_FROM_SYNC];
     if (sync != UPDATE_NONE && sync != UPDATE_READY && sync != UPDATE_SAME)
-        printf("OASIS_UPDATE the sync's file is not offered: %d%s%s\n", sync, brought.version[0] ? ", " : "", brought.version);
-    if (*delivered)
-        *h = brought;
-    return *delivered ? sync : top;
+        printf("OASIS_UPDATE the sync's file is not offered: %d%s%s\n", sync, got[UPDATE_FROM_SYNC].version[0] ? ", " : "",
+               got[UPDATE_FROM_SYNC].version);
+    int best = -1;
+    for (int w = 0; w < UPDATE_PLACES; w++) {
+        OasisVersion a, b;
+        if (state[w] == UPDATE_READY &&
+            (best < 0 || (oasis_version_parse(got[w].version, &a) && oasis_version_parse(got[best].version, &b) &&
+                          oasis_version_compare(&a, &b) > 0)))
+            best = w;
+    }
+    *where = best < 0 ? UPDATE_FROM_TOP : best;
+    *h = got[*where];
+    return best < 0 ? state[UPDATE_FROM_TOP] : UPDATE_READY;
 }
 /* The file the last look offered, or said what it is of: what an install takes, or nothing. */
-static bool looked, looked_delivered;
+static bool looked;
+static int looked_where;
 static char looked_sha[SHA_LENGTH + 1];
 void update_look(const char *card_root, OasisUpdateState *out) {
     const Places *p = places();
@@ -426,9 +535,10 @@ void update_look(const char *card_root, OasisUpdateState *out) {
     if (previous_is(p, note, sizeof(note)) && strcmp(note, installed))
         short_build(note, out->previous, sizeof(out->previous));
     Header h;
-    out->state = choose(p, card_root, installed, &h, &out->delivered);
+    out->state = choose(p, card_root, installed, &h, &out->where);
+    out->delivered = out->where == UPDATE_FROM_SYNC;
     looked = true;
-    looked_delivered = out->delivered;
+    looked_where = out->where;
     snprintf(looked_sha, sizeof(looked_sha), "%s", h.sha);
     if (out->state == UPDATE_NONE || out->state == UPDATE_DAMAGED)
         return;
@@ -456,7 +566,7 @@ void update_news(const OasisUpdateState *state, const char *card_root, char *out
         FILE *f = NULL;
         Header h;
         struct stat st;
-        if (open_update(card_root, state->delivered, &f, &h, &st)) {
+        if (open_update(card_root, state->where, &f, &h, &st)) {
             fclose(f);
             if (!read_note(p->offered, note, sizeof(note)) || strcmp(note, h.sha)) {
                 write_note(p->offered, h.sha);
@@ -558,8 +668,9 @@ bool update_install(const char *card_root, char *why, size_t size) {
         OasisUpdateState now;
         update_look(card_root, &now);
     }
-    bool delivered = looked_delivered;
-    if (!open_update(card_root, delivered, &f, &h, &st)) {
+    int where = looked_where;
+    bool delivered = where != UPDATE_FROM_TOP; /* brought or downloaded: not the listener's own, so passed over if it fails */
+    if (!open_update(card_root, where, &f, &h, &st)) {
         snprintf(why, size, "The update file is damaged");
         return false;
     }
@@ -610,7 +721,7 @@ bool update_install(const char *card_root, char *why, size_t size) {
     if (out >= 0 && key < 0) {
         printf("OASIS_UPDATE refused: %s\n", key == NOT_READ ? "it could not be read" : "not signed by a key this build trusts");
         if (key == NO_KEY) /* its bytes changed under its note: the note says so now */
-            note_judged(p->checked[delivered], &h, &st, false);
+            note_judged(p->checked[where], &h, &st, false);
         unlink(p->staged);
         snprintf(why, size, "This update isn't signed by Oasis");
         return false;

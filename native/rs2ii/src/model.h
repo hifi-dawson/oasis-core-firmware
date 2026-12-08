@@ -158,6 +158,7 @@ typedef struct {
     bool scan_auto;      /* a session starts by looking for changes on the card (D60) */
     bool scan_retagged;  /* and that reads files whose time changed (retagged ones) */
     bool wifi_sync;      /* the card served to Oasis Core on a computer over Wi-Fi (D297): off at first */
+    int update_online;   /* Over Wi-Fi, the player's own update (D339): ONLINE_AUTO_*, Check and download at first */
     bool music_chosen;   /* the folders music is read from are the listener's (D111), not the music folder (D321) */
     int album_order; /* ORDER_YEAR_UP, ORDER_YEAR_DOWN, ORDER_AZ (lib.h) */
     int screen_off;  /* seconds without a touch or a key before the screen goes dark; 0 never */

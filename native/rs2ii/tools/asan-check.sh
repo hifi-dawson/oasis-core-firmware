@@ -100,6 +100,18 @@ gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HE
 gcc -g -O1 -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/status-light-test.c" \
   "$HERE/src/status_light.c" "$HERE/src/device.c" "$SONIX/src/system/device/led.c" -Wl,--wrap=fopen -Wl,--wrap=access \
   -o "$OUT/status-light-test" && "$OUT/status-light-test" "$OUT/status-light" || rc=1
+# The charge limit on the AXP2101 players (D341): Sonix's own axpcharge.c against a made-up PMIC and power_supply
+# node. Only where the Sonix checkout has the limit that never puts the target below the battery (the fork's
+# axp-charge-limit, from bdd0d60): an older one sets the cap over a full battery, which this test refuses.
+if grep -q CAP_SET_MV "$SONIX/src/system/device/axpcharge.c"; then
+  gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$SONIX" "$HERE/tools/axp-charge-test.c" \
+    "$SONIX/src/system/device/axpcharge.c" -Wl,--wrap=open -Wl,--wrap=ioctl -Wl,--wrap=close -Wl,--wrap=fopen \
+    -o "$OUT/axp-charge-test" && rm -rf "$OUT/axp-charge" &&
+    "$OUT/axp-charge-test" "$OUT/axp-charge" > "$OUT/axp-charge-test.log" 2>&1 || { cat "$OUT/axp-charge-test.log"; rc=1; }
+  tail -1 "$OUT/axp-charge-test.log"
+else
+  echo "axp-charge-test: skipped, $SONIX has no charge limit of D341"
+fi
 # Bluetooth's radio put down when nothing uses it (bt_radio.c, D296), against a made-up rfkill switch and /proc.
 gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/bt-radio-test.c" \
   "$HERE/src/bt_radio.c" -Wl,--wrap=fopen -o "$OUT/bt-radio-test" && "$OUT/bt-radio-test" "$OUT/bt-radio" || rc=1
@@ -130,6 +142,36 @@ rm -rf "$OUT/firmware-feed" &&
   python3 "$HERE/tools/firmware_feed_test.py" "$OUT/firmware-feed" > "$OUT/firmware-feed-test.log" 2>&1 ||
   { cat "$OUT/firmware-feed-test.log"; rc=1; }
 tail -1 "$OUT/firmware-feed-test.log"
+# The firmware's feed as the player reads it (D336, docs/FIRMWARE-UPDATES-ONLINE.md Task 1): signed by a key it trusts,
+# judged as Windows' reader judges it, never an older one again; and the feed firmware_feed.py --trial makes, taken.
+gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -DOASIS_UPDATE_TEST -I "$HERE/src" -I "$HERE/vendor/monocypher" \
+  "$HERE/tools/update-feed-test.c" "$HERE/src/update_feed.c" "$HERE/src/ws_json.c" "$HERE/vendor/monocypher/monocypher.c" \
+  "$HERE/vendor/monocypher/monocypher-ed25519.c" -o "$OUT/update-feed-test" && rm -rf "$OUT/update-feed" &&
+  "$OUT/update-feed-test" "$OUT/update-feed" "$HERE/tools" > "$OUT/update-feed-test.log" 2>&1 || { cat "$OUT/update-feed-test.log"; rc=1; }
+tail -1 "$OUT/update-feed-test.log"
+# The player's update downloaded by ranges into .oasis/firmware (D336, Task 2), from a stand-in that is cut off, stops,
+# refuses ranges and answers wrongly: never a file under its own name until whole and judged by update.c.
+gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -DOASIS_SONIX -DOASIS_UPDATE_TEST \
+  -I "$HERE/src" -I "$SONIX" -I "$HERE/vendor/monocypher" "$HERE/tools/update-fetch-test.c" "$HERE/src/update_fetch.c" "$HERE/src/update.c" \
+  "$SONIX/src/system/core/sha256.c" "$HERE/vendor/monocypher/monocypher.c" "$HERE/vendor/monocypher/monocypher-ed25519.c" \
+  -o "$OUT/update-fetch-test" && rm -rf "$OUT/update-fetch" &&
+  "$OUT/update-fetch-test" "$OUT/update-fetch" > "$OUT/update-fetch-test.log" 2>&1 || { cat "$OUT/update-fetch-test.log"; rc=1; }
+tail -1 "$OUT/update-fetch-test.log"
+# When the player checks and downloads by itself (D336 to D339, Task 4): once a day while Wi-Fi is joined, as the Over
+# Wi-Fi setting says; the clock, the battery, a feed that's gone or older; and the card taken back from the thread.
+gcc -std=gnu11 -g -O1 -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -DOASIS_SONIX -DOASIS_UPDATE_TEST \
+  -I "$HERE/src" -I "$SONIX" -I "$HERE/vendor/monocypher" "$HERE/tools/update-online-test.c" "$HERE/src/update_online.c" \
+  "$HERE/src/update_fetch.c" "$HERE/src/update_feed.c" "$HERE/src/update.c" "$HERE/src/ws_json.c" "$SONIX/src/system/core/sha256.c" \
+  "$HERE/vendor/monocypher/monocypher.c" "$HERE/vendor/monocypher/monocypher-ed25519.c" -o "$OUT/update-online-test" &&
+  rm -rf "$OUT/update-online" && "$OUT/update-online-test" "$OUT/update-online" > "$OUT/update-online-test.log" 2>&1 ||
+  { cat "$OUT/update-online-test.log"; rc=1; }
+tail -1 "$OUT/update-online-test.log"
+# The same through Sonix's own HTTP client against a stand-in on 127.0.0.1 (Task 5), and the certificate list compiled
+# in being Mozilla's file byte for byte (D337).
+bash "$HERE/tools/update-online-http-test.sh" "$SONIX" "$OUT" > "$OUT/update-online-http-test.log" 2>&1 ||
+  { cat "$OUT/update-online-http-test.log"; rc=1; }
+tail -1 "$OUT/update-online-http-test.log"
+python3 "$HERE/tools/cacert_gen.py" --check || rc=1
 bash "$HERE/tools/m1plus-run-test.sh" > "$OUT/m1plus-run-test.log" 2>&1 || { cat "$OUT/m1plus-run-test.log"; rc=1; }
 tail -1 "$OUT/m1plus-run-test.log"
 # The M1 Plus's launcher with Oasis in the image (D331): what each power-on starts.

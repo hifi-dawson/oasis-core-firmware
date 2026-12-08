@@ -26,6 +26,8 @@
   update-file    build/oasis-update.bin from this checked build (or --binary), for Settings,
                  Software update (D107), signed with the development key or --key (D315,
                  tools/update_file.py); no player needed
+  update-address [--address URL]  where a development build looks for its update over Wi-Fi (D338):
+                 a stand-in's address, or with none the plain one again; no access code is taken
 
 Nothing here flashes anything."""
 from pathlib import Path
@@ -162,8 +164,10 @@ class Device:
         return 'YES' in self.shell('[ -x /usr/bin/sonix_player ] && echo YES')
 
     def is_stock(self):
-        """A player on its maker's own HiBy OS, which this knows by its player's hash (the AP80 Pro Max)."""
-        return bool(PLAYERS[self.player()].get('stock_sha256')) and not self.has_sonix()
+        """A player on its maker's own HiBy OS, which this knows by its player's hash (the AP80 Pro Max), and whose
+        player is there: the AP80's image with no HiBy OS (D340) is Oasis alone, as the R1's is."""
+        return (bool(PLAYERS[self.player()].get('stock_sha256')) and not self.has_sonix()
+                and 'YES' in self.shell('[ -x /usr/bin/hiby_player ] && echo YES'))
 
     def boot_id(self):
         return self.shell('cat /proc/sys/kernel/random/boot_id').strip()
@@ -885,10 +889,27 @@ def remove_alone(dev):
     print('Removed ' + ALONE_HOME)
 
 
+def update_address(dev, address):
+    """Where a development build looks for its update over Wi-Fi (D338): a stand-in's address in
+    /usr/data/oasis/update-address.txt, or with none given the plain address again. Read as a session starts; a release
+    never reads it. No access code: one is refused, as no code goes on a player."""
+    path = f'{ALONE_HOME}/update-address.txt'
+    if not address:
+        dev.shell(f'rm -f {path}; sync')
+        print('The update over Wi-Fi reads https://updates.hifioasis.com/firmware/stable.json again, from the next start')
+        return
+    assert re.fullmatch(r'https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~%-]*)*', address), \
+        'An http:// or https:// address of letters, digits and . _ ~ - only'
+    assert '/a/' not in address and '@' not in address, 'No access code or sign-in goes on a player (D338)'
+    dev.shell(f"printf '%s\\n' {shlex.quote(address)} > {path}; sync")
+    print(f'The update over Wi-Fi reads {address} from the next start (a development build only)')
+
+
 def main():
     global BINARY  # per player: the F28 has its own (D275)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('action', choices=['update-file', 'check', 'start', 'status', 'stop', 'install', 'launch', 'alone', 'remove-alone', 'charge-test', 'boot'])
+    parser.add_argument('action', choices=['update-file', 'check', 'start', 'status', 'stop', 'install', 'launch', 'alone', 'remove-alone', 'charge-test', 'boot',
+                                           'update-address'])
     parser.add_argument('what', nargs='?', choices=['on', 'off', 'once', 'image', 'status'], help='for boot')
     parser.add_argument('--ready', action='store_true',
                         help='Device awake, Sonix playback stopped, user ready for a session')
@@ -896,6 +917,7 @@ def main():
     parser.add_argument('--serial')
     parser.add_argument('--binary', type=Path, help='for update-file: another checked build, such as the F28\'s')
     parser.add_argument('--key', help='for update-file: the key to sign with (else OASIS_FIRMWARE_KEY, else the development key)')
+    parser.add_argument('--address', help='for update-address: a stand-in for the update service; none puts the plain one back')
     args = parser.parse_args()
     if args.action == 'boot' and not args.what:
         parser.error('boot needs on, off, once, image or status')
@@ -956,6 +978,8 @@ def main():
         charge_test(dev, evidence, stamp)
     elif args.action == 'boot':
         boot(dev, args.what, evidence)
+    elif args.action == 'update-address':
+        update_address(dev, args.address)
     else:
         pids = dev.session_pid()
         print('Session running: ' + (', '.join(pids) if pids else 'no'))

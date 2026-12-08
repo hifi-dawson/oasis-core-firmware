@@ -150,6 +150,7 @@ int (*oasis_card_format)(int fs);
 /* The card looked at again for an update file (D240): one that came by Wi-Fi transfer, or any way but a share,
  * is found when Software update is opened, not only at the next start. */
 void (*oasis_update_relook)(void);
+bool oasis_update_news_seen;
 bool oasis_card_set_up, oasis_card_syncing; /* D224 */
 void (*oasis_card_sync)(void);
 void (*oasis_power_choice)(int how);
@@ -286,7 +287,7 @@ enum { NONE, CONTEXT, SHADE, PLAYLIST_PICKER, QUEUE_CONTEXT, ADD_PIN, CLEAR_QUEU
        LINEOUT_ASK, FILE_ASK, FILE_DELETE_ASK /* D229 */, NOW_SHEET /* Pocket's Now Playing controls, D257 */,
        HOME_MENU /* Home's rows over Pocket's wall, D257 */, PLAYLIST_COVER /* what a playlist shows, D267 */,
        FORMAT_ASK, FORMAT_SURE /* Format card's two steps, D292 */, WIFI_SYNC_PAIR /* a computer asks to pair, D297 */,
-       SHARED_PAIR /* pairing with a shared library, D327 */ };
+       SHARED_PAIR /* pairing with a shared library, D327 */, ONLINE_ASK /* Over Wi-Fi's three, D339 */ };
 enum {
     A_BACK = 1,
     A_HOME,
@@ -4053,8 +4054,29 @@ static int title_height(const char *text, int width) { return title_height_in(te
 /* The heading beside a page's cover (an album, a book, a show). On a screen narrower than 480 it has about 128 px,
  * eight or nine letters a line in the title's size, and "The Long Road North" was "The" and "Long R...": a name that
  * will not go on two lines of that size takes the size below, and is cut only if two lines of that are not enough
- * either (D253). At 480 the title's size, as it was. */
+ * either (D253). At 480 the title's size, as it was. A word wider than the width is broken by the label mid-word
+ * ("Audiosla" over "ve" at the AP80 Pro Max's 360), so a name with such a word takes the size below too, at any width
+ * (D342). */
+static bool words_fit(const char *text, int width, const lv_font_t *f) {
+    char word[128];
+    for (const char *p = text; *p;) {
+        while (*p == ' ')
+            p++;
+        size_t n = strcspn(p, " ");
+        if (!n)
+            break;
+        snprintf(word, sizeof(word), "%.*s", (int)(n < sizeof(word) - 1 ? n : sizeof(word) - 1), p);
+        lv_point_t size;
+        lv_text_get_size(&size, word, f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (size.x > width)
+            return false;
+        p += n;
+    }
+    return true;
+}
 static lv_font_t *beside_font(const char *text, int width) {
+    if (!words_fit(text, width, title_font))
+        return bold;
     if (!WD)
         return title_font;
     lv_point_t size;
@@ -5381,11 +5403,168 @@ static void this_oasis_words(char *out, size_t size) {
     else
         snprintf(out, size, T("Oasis Core %s"), version);
 }
+/* This one, said against another's: "beta 1" beside 0.9 beta 2, else in full (D315); a development build by its build. */
+static void have_words(const char *against, char *have, size_t size) {
+    OasisVersion a, b;
+    if (development_version(this_version()))
+        snprintf(have, size, T("a development build, %s"), oasis_update_state.running);
+    else
+        version_words(this_version(), have, size,
+                      oasis_version_parse(this_version(), &a) && oasis_version_parse(against, &b) && a.major == b.major &&
+                          a.minor == b.minor && a.patch == b.patch && a.pre[0] && b.pre[0]);
+}
+/* The player's own update over Wi-Fi (D336 to D339): what Software update says of it, only where oasis_online is (a
+ * player with Wi-Fi, Oasis alone). A_UPDATE_ASK's value says what its rows ask: the sheet itself, Check for updates,
+ * Download, Stop download, the Over Wi-Fi choices, and one of them (UPDATE_V_AUTO + ONLINE_AUTO_*). */
+enum { UPDATE_V_OPEN, UPDATE_V_CHECK, UPDATE_V_DOWNLOAD, UPDATE_V_STOP, UPDATE_V_OVER_WIFI, UPDATE_V_AUTO };
+static OasisOnline online_seen; /* as last drawn: a change draws the row and the sheet again (online_poll) */
+static bool online_joined(void) {
+    OasisWifi w;
+    if (!oasis_wifi)
+        return false;
+    oasis_wifi->get(&w);
+    return w.state == WIFI_CONNECTED;
+}
+static void online_get(OasisOnline *o) {
+    memset(o, 0, sizeof(*o));
+    if (oasis_online)
+        oasis_online->get(o);
+}
+static void online_megabytes(unsigned long bytes, char *out, size_t size) {
+    snprintf(out, size, "%lu.%lu MB", bytes / 1000000UL, bytes % 1000000UL / 100000UL);
+}
+/* When it last checked: "Dec 4, 6:37 PM", in the clock's own hours. */
+static void online_when(long long t, char *out, size_t size) {
+    static const char *const MONTHS[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    time_t at = (time_t)t;
+    struct tm tm;
+    out[0] = 0;
+    if (!t || !localtime_r(&at, &tm))
+        return;
+    bool use_24h = true;
+    if (oasis_clock_get) {
+        OasisClock now;
+        oasis_clock_get(&now);
+        use_24h = now.use_24h;
+    }
+    char hour[24];
+    time_of_day(tm.tm_hour, tm.tm_min, use_24h, hour, sizeof(hour));
+    snprintf(out, size, "%s %d, %s", T(MONTHS[tm.tm_mon]), tm.tm_mday, hour);
+}
+static const char *online_auto_words(int how) {
+    return how == ONLINE_AUTO_CHECK ? T("Check only") : how == ONLINE_AUTO_NONE ? T("Only when I ask") : T("Check and download");
+}
+/* The sheet's line for the update over Wi-Fi, under what it says of the card. */
+static void online_line(char *out, size_t size) {
+    OasisOnline o;
+    online_get(&o);
+    char version[48], when[64], have[80], of[24], got[24];
+    version_words(o.version, version, sizeof(version), false);
+    online_when(o.last_checked, when, sizeof(when));
+    online_megabytes(o.of, of, sizeof(of));
+    online_megabytes(o.got, got, sizeof(got));
+    have_words(o.version, have, sizeof(have));
+    bool joined = online_joined();
+    switch (o.state) {
+    case ONLINE_CHECKING:
+        snprintf(out, size, "%s", T("Checking for updates online…"));
+        return;
+    case ONLINE_DOWNLOADING:
+        snprintf(out, size, T("Downloading Oasis Core %s: %s of %s."), version, got, of);
+        return;
+    case ONLINE_FOUND:
+        snprintf(out, size, T("Oasis Core %s is online (%s). You have %s."), version, of, have);
+        return;
+    case ONLINE_NOTHING:
+        snprintf(out, size, T("No update online. Last checked: %s."), when);
+        return;
+    case ONLINE_FAILED:
+        snprintf(out, size, "%s", T("Couldn't reach the update service. Try again later."));
+        return;
+    case ONLINE_CLOCK:
+        snprintf(out, size, "%s", T("The player's date is wrong, so it can't check safely. Set it in Settings, Date and time."));
+        return;
+    case ONLINE_NO_ROOM:
+        snprintf(out, size, T("There isn't room on the card for the update (%s). Make some room, then check again."), of);
+        return;
+    case ONLINE_BATTERY:
+        snprintf(out, size, "%s", T("Charge the player to download the update."));
+        return;
+    case ONLINE_STOPPED:
+        snprintf(out, size, "%s", T("The download stopped. It goes on next time Wi-Fi is joined."));
+        return;
+    }
+    if (!joined)
+        snprintf(out, size, "%s", T("Join Wi-Fi to check for updates online."));
+    else if (oasis.update_online != ONLINE_AUTO_NONE && when[0])
+        snprintf(out, size, T("It checks for updates online once a day while Wi-Fi is joined. Last checked: %s."), when);
+    else if (oasis.update_online != ONLINE_AUTO_NONE)
+        snprintf(out, size, "%s", T("It checks for updates online once a day while Wi-Fi is joined. Not checked yet."));
+    else if (when[0])
+        snprintf(out, size, T("Last checked: %s."), when);
+    else
+        out[0] = 0;
+}
+/* The sheet's rows for it: Check for updates, Download or Stop download (or none while it checks), then Over Wi-Fi. */
+static int online_action(void) {
+    OasisOnline o;
+    if (!oasis_online)
+        return -1;
+    online_get(&o);
+    if (o.running)
+        return o.state == ONLINE_DOWNLOADING ? UPDATE_V_STOP : -1;
+    if (oasis_update_state.state == UPDATE_READY)
+        return -1;
+    if (o.state == ONLINE_FOUND)
+        return UPDATE_V_DOWNLOAD;
+    return online_joined() ? UPDATE_V_CHECK : -1;
+}
+static int online_sheet_rows(void) {
+    return oasis_online ? 1 + (online_action() >= 0) : 0;
+}
+/* Once a frame: the row and the sheet follow what it does. */
+static void online_poll(void) {
+    if (!oasis_online)
+        return;
+    OasisOnline o;
+    oasis_online->get(&o);
+    if (o.serial != online_seen.serial || o.state != online_seen.state || o.running != online_seen.running) {
+        /* A download come whole with Software update open and nothing ready on it: looked at now, so Install update
+         * is there at once (the user, December 5, 2026). One ready already is left as it is: Install takes what the
+         * sheet shows, and the sheet looks again when it is next opened. */
+        bool whole = o.state == ONLINE_DOWNLOADED && online_seen.state != ONLINE_DOWNLOADED;
+        online_seen = o;
+        if (whole && modal == UPDATE_ASK && oasis_update_state.state != UPDATE_READY && oasis_update_relook) {
+            oasis_update_relook();
+            oasis_update_news_seen = oasis_update_state.state == UPDATE_READY;
+        }
+        if (route.page == SETTINGS || modal == UPDATE_ASK || modal == ONLINE_ASK)
+            pending = true;
+    }
+}
 /* One row for both ways an update comes (D130). Oasis's own file first: the firmware's may
  * well stay on the card for good, and is only looked into when asked. */
 static void update_words(char *out, size_t size) {
     const OasisUpdateState *u = &oasis_update_state;
     int state = oasis_firmware_there ? firmware_now(NULL) : FIRMWARE_SAME;
+    if (oasis_online && u->state != UPDATE_READY) { /* D336: what it does over Wi-Fi, while it does it */
+        OasisOnline o;
+        online_get(&o);
+        char version[48];
+        version_words(o.version, version, sizeof(version), false);
+        if (o.state == ONLINE_CHECKING) {
+            snprintf(out, size, "%s", T("Checking…"));
+            return;
+        }
+        if (o.state == ONLINE_DOWNLOADING) {
+            snprintf(out, size, T("Downloading %d%%"), o.of ? (int)((unsigned long long)o.got * 100 / o.of) : 0);
+            return;
+        }
+        if (o.state == ONLINE_FOUND && u->state == UPDATE_NONE) {
+            snprintf(out, size, T("%s is online"), version);
+            return;
+        }
+    }
     if (u->state == UPDATE_READY && development_version(u->version))
         snprintf(out, size, T("Build %s is ready to install"), u->build);
     else if (u->state == UPDATE_READY) {
@@ -5774,7 +5953,8 @@ static int backup_sheet_items(void) {
     return 2 + b->library + !backup_offered; /* with the library; settings; delete; cancel */
 }
 /* What the sheet says of the backup chosen. One made on another player puts back Oasis's settings, and the library if
- * asked, but leaves this player's SonixOS settings as they are, and says so (D172). */
+ * asked, but leaves this player's SonixOS settings as they are, and says so (D172) where SonixOS is still on it: on a
+ * player with Oasis alone there are none to speak of (D343). */
 static void backup_sheet_words(char *words, size_t size) {
     const OasisBackup *b = &backups_shown[backup_chosen];
     char when[48];
@@ -5789,11 +5969,11 @@ static void backup_sheet_words(char *words, size_t size) {
         snprintf(words, size, T("Oasis started without its settings, and a backup from %s is on the card. Settings go back "
                                 "to how they were then, and the player starts again."),
                  when);
-    else if (b->library && other)
+    else if (b->library && other && oasis_sonixos_there)
         snprintf(words, size, T("From %s, made on the %s. Settings and the library go back to how they were then, and the "
                                 "player starts again. SonixOS's settings on this player stay as they are."),
                  when, device);
-    else if (other)
+    else if (other && oasis_sonixos_there)
         snprintf(words, size, T("From %s, made on the %s. Settings go back to how they were then, and the player starts "
                                 "again. SonixOS's settings on this player stay as they are."),
                  when, device);
@@ -10079,9 +10259,14 @@ static int firmware_sheet_top(int state) {
  * taller by the most of them: below 360 wide only, where they take a line or two more than at the AP80's (D201). At 480
  * and 360 they fit, and nothing moves. */
 static int sheet_grow;
+static int note_overrun_any(lv_obj_t *note, int room);
 static int note_overrun(lv_obj_t *note, int room) {
     if (SW < 120) /* at 360 too: Clear the library's words ran on into its first choice (D253) */
         return 0;
+    return note_overrun_any(note, room);
+}
+/* The same at every width: Software update's words on a player with Wi-Fi (D336), whose release notes may run long. */
+static int note_overrun_any(lv_obj_t *note, int room) {
     lv_point_t size;
     lv_text_get_size(&size, lv_label_get_text(note), lv_obj_get_style_text_font(note, 0), 0, 0,
                      lv_obj_get_style_width(note, 0), LV_TEXT_FLAG_NONE);
@@ -10288,7 +10473,9 @@ static void modal_ui(void) {
                  : modal == SCAN_ASK        ? 300
                  : modal == CLEAR_ASK       ? (oasis.large_text ? 470 : 444)
                  : modal == CARD_ASK        ? (card_sync_offered() ? 358 : 300) + card_ask_below()
-                 : modal == UPDATE_ASK      ? 244 + 58 * ((oasis_update_state.state == UPDATE_READY) + (oasis_update_state.previous[0] != 0) + oasis_firmware_there)
+                 : modal == UPDATE_ASK      ? 244 + 58 * ((oasis_update_state.state == UPDATE_READY) + (oasis_update_state.previous[0] != 0) + oasis_firmware_there +
+                                                          online_sheet_rows())
+                 : modal == ONLINE_ASK      ? 244 + 58 * 3
                  : modal == FIRMWARE_ASK    ? firmware_sheet_height()
                  : modal == RESET_ASK       ? 322
                  : modal == LINEOUT_ASK     ? lineout_sheet_top() + 120
@@ -10341,6 +10528,7 @@ static void modal_ui(void) {
                           : modal == CLEAR_ASK     ? T("Clear the library?")
                           : modal == CARD_ASK      ? T("Computer connected")
                           : modal == UPDATE_ASK    ? T("Software update")
+                          : modal == ONLINE_ASK    ? T("Over Wi-Fi")
                           : modal == FIRMWARE_ASK  ? T("Firmware update")
                           : modal == RESET_ASK     ? T("Reset all settings?")
                           : modal == FORMAT_ASK    ? (format_view.refused ? T("Format card") : T("Format this card?"))
@@ -10561,26 +10749,20 @@ static void modal_ui(void) {
         menu_item(T("Cancel"), IC_CLOSE, oasis_sonixos_there ? 264 : 206, A_CLOSE, 0);
     } else if (modal == UPDATE_ASK) { /* D107 */
         const OasisUpdateState *u = &oasis_update_state;
-        char words[400], this_one[120], file_version[48], have[80];
+        char words[1000], this_one[120], file_version[48], have[80];
         this_oasis_words(this_one, sizeof(this_one));
         version_words(u->version, file_version, sizeof(file_version), false);
-        { /* this one, said against the file's: "beta 1" beside 0.9 beta 2, else in full (D315) */
-            OasisVersion a, b;
-            if (development_version(this_version()))
-                snprintf(have, sizeof(have), T("a development build, %s"), u->running);
-            else
-                version_words(this_version(), have, sizeof(have),
-                              oasis_version_parse(this_version(), &a) && oasis_version_parse(u->version, &b) &&
-                                  a.major == b.major && a.minor == b.minor && a.patch == b.patch && a.pre[0] && b.pre[0]);
-        }
-        if (u->state == UPDATE_READY && development_version(u->version))
+        have_words(u->version, have, sizeof(have)); /* this one, said against the file's (D315) */
+        if (u->state == UPDATE_READY && u->where == UPDATE_FROM_DOWNLOAD && !development_version(u->version)) /* D336 */
+            snprintf(words, sizeof(words), T("Oasis Core %s was downloaded. You have %s. The player restarts to install it. If it won't start, Oasis goes back to this one by itself."), file_version, have);
+        else if (u->state == UPDATE_READY && development_version(u->version))
             snprintf(words, sizeof(words), T("Build %s is on the card, and this is %s. The player restarts to install it. If it won't start, Oasis goes back to this one by itself."), u->build, u->running);
         else if (u->state == UPDATE_READY)
             snprintf(words, sizeof(words), T("Oasis Core %s is on the card. You have %s. The player restarts to install it. If it won't start, Oasis goes back to this one by itself."), file_version, have);
         else if (u->state == UPDATE_DAMAGED)
-            snprintf(words, sizeof(words), "%s", T("The update on the card is incomplete or damaged. Copy oasis-update.bin to the card again."));
+            snprintf(words, sizeof(words), "%s", T("The update on the card is incomplete or damaged. Copy the update file to the card again."));
         else if (u->state == UPDATE_UNSIGNED)
-            snprintf(words, sizeof(words), "%s", T("The update on the card isn't signed, so it can't be installed. Copy a signed oasis-update.bin to the card."));
+            snprintf(words, sizeof(words), "%s", T("The update on the card isn't signed, so it can't be installed. Copy a signed update file to the card."));
         else if (u->state == UPDATE_BAD_SIGNATURE)
             snprintf(words, sizeof(words), "%s", T("The update on the card isn't signed by Oasis, or was changed after it was signed, so it can't be installed."));
         else if (u->state == UPDATE_OTHER_PROGRAM)
@@ -10589,14 +10771,43 @@ static void modal_ui(void) {
             snprintf(words, sizeof(words), T("Oasis Core %s is on the card, which is older than this one, %s, so it can't be installed."), file_version, have);
         else if (oasis_firmware_there)
             snprintf(words, sizeof(words), T("This is %s.\n%s is on the card, and can replace the whole system."), this_one, oasis_firmware_file);
+        else if (oasis_online)
+            snprintf(words, sizeof(words), T("This is %s."), this_one);
         else
-            snprintf(words, sizeof(words), T("This is %s.\nTo update, copy oasis-update.bin to the top of the card."), this_one);
+            snprintf(words, sizeof(words), T("This is %s.\nTo update, copy an Oasis Core update file to the top of the card."), this_one);
+        if (oasis_online) { /* D336: with one ready, its notes where the player downloaded it; else what it does online */
+            OasisOnline o;
+            online_get(&o);
+            char line[400];
+            size_t at = strlen(words);
+            if (u->state == UPDATE_READY && u->where == UPDATE_FROM_DOWNLOAD && o.notes[0] && !strcmp(o.version, u->version))
+                snprintf(words + at, sizeof(words) - at, "\n\n%s", o.notes);
+            else if (u->state != UPDATE_READY) {
+                online_line(line, sizeof(line));
+                if (line[0])
+                    snprintf(words + at, sizeof(words) - at, "\n%s", line);
+            }
+        }
         lv_obj_t *note = label(sheet, words, 24, 86, (416 - SW), small, muted);
         lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
         lv_obj_set_height(note, LV_SIZE_CONTENT);
-        int y = 186 + note_overrun(note, 100);
+        int y = 186 + (oasis_online ? note_overrun_any(note, 100) : note_overrun(note, 100));
         if (u->state == UPDATE_READY) {
             menu_item(T("Install update"), IC_SCAN, y, A_UPDATE_INSTALL, 0);
+            y += 58;
+        }
+        if (oasis_online) {
+            int ask = online_action();
+            if (ask >= 0) {
+                menu_item(ask == UPDATE_V_STOP ? T("Stop download") : ask == UPDATE_V_DOWNLOAD ? T("Download") : T("Check for updates"),
+                          ask == UPDATE_V_STOP ? IC_CLOSE : ask == UPDATE_V_DOWNLOAD ? IC_ARROW_DOWN : IC_SEARCH, y, A_UPDATE_ASK, ask);
+                y += 58;
+            }
+            char over[96];
+            snprintf(over, sizeof(over), T("Over Wi-Fi: %s"), online_auto_words(oasis.update_online));
+            if (SW <= 120 && !fitting(over, small, NULL, 370 - SW)) /* at 360, which keeps a row to one line: its name alone */
+                snprintf(over, sizeof(over), "%s", T("Over Wi-Fi"));
+            menu_item(over, IC_WIFI, y, A_UPDATE_ASK, UPDATE_V_OVER_WIFI);
             y += 58;
         }
         if (oasis_firmware_there) {
@@ -10610,6 +10821,17 @@ static void modal_ui(void) {
             y += 58;
         }
         menu_item(u->state == UPDATE_READY ? T("Not now") : T("Close"), IC_CLOSE, y, A_CLOSE, 0);
+    } else if (modal == ONLINE_ASK) { /* D339: how much it does by itself, the one chosen ticked */
+        lv_obj_t *note = label(sheet, T("What the player does by itself while Wi-Fi is joined. It never installs an update by itself: that waits for you, in Software update."),
+                               24, 86, (416 - SW), small, muted);
+        lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
+        lv_obj_set_height(note, LV_SIZE_CONTENT);
+        int y = 186 + note_overrun_any(note, 100);
+        for (int how = ONLINE_AUTO_DOWNLOAD; how <= ONLINE_AUTO_NONE; how++) {
+            menu_item(online_auto_words(how), how == oasis.update_online ? IC_BOX_CHECK : IC_BOX, y, A_UPDATE_ASK, UPDATE_V_AUTO + how);
+            y += 58;
+        }
+        menu_item(T("Back"), IC_BACK, y, A_UPDATE_ASK, UPDATE_V_OPEN);
     } else if (modal == BACKUP_ASK) { /* D153 */
         const OasisBackup *b = &backups_shown[backup_chosen];
         char words[400];
@@ -13426,6 +13648,30 @@ static void action(int a, int v) {
         modal = CLEAR_ASK;
         break;
     case A_UPDATE_ASK:
+        if (v == UPDATE_V_CHECK || v == UPDATE_V_DOWNLOAD || v == UPDATE_V_STOP) { /* D336: the sheet stays, and follows */
+            if (!oasis_online)
+                break;
+            if (v == UPDATE_V_STOP)
+                oasis_online->stop();
+            else if (!online_joined()) /* it never joins by itself: the listener is told to */
+                tell(T("Join Wi-Fi first"));
+            else if (v == UPDATE_V_CHECK)
+                oasis_online->check();
+            else
+                oasis_online->download();
+            break;
+        }
+        if (v == UPDATE_V_OVER_WIFI) { /* D339 */
+            modal = ONLINE_ASK;
+            break;
+        }
+        if (v >= UPDATE_V_AUTO && v <= UPDATE_V_AUTO + ONLINE_AUTO_NONE) {
+            oasis.update_online = v - UPDATE_V_AUTO;
+            if (oasis_online)
+                oasis_online->set_auto(oasis.update_online);
+            modal = UPDATE_ASK;
+            break;
+        }
         if (oasis_update_relook)
             oasis_update_relook();
         modal = UPDATE_ASK;
@@ -14690,6 +14936,7 @@ bool oasis_update(unsigned left) {
         redraw = true;
     }
     wifi_poll(); /* the radio's pages follow it (wireless_pages.inc) */
+    online_poll(); /* Software update follows the update over Wi-Fi (D336) */
     bt_poll(); /* and Bluetooth's (bluetooth_pages.inc) */
     services_poll(); /* and what runs over Wi-Fi (services_pages.inc) */
     wifisync_poll(); /* and Wi-Fi sync, its pairing sheet over any page (wifi_sync_pages.inc) */
@@ -17675,6 +17922,15 @@ static bool test_update_fails(char *why, size_t size) {
     snprintf(why, size, "%s", T("The update file is damaged"));
     return false;
 }
+/* The session's look again, as after a download that came whole (D336): the downloaded one ready. */
+static int relooked;
+static void relook_downloaded(void) {
+    relooked++;
+    oasis_update_state.state = UPDATE_READY;
+    oasis_update_state.where = UPDATE_FROM_DOWNLOAD;
+    snprintf(oasis_update_state.version, sizeof(oasis_update_state.version), "0.9.0-beta.2");
+    snprintf(oasis_update_state.build, sizeof(oasis_update_state.build), "bbbb2222");
+}
 static void finish_update_sheet(void) { /* a sheet goes with a slide */
     for (int i = 0; i < 20 && modal; i++) {
         lv_tick_inc(30);
@@ -17745,6 +18001,100 @@ static int low_overflow_in(lv_obj_t *o, const char *page, int depth_now) {
 static int low_overflow(const char *page) {
     lv_obj_update_layout(lv_screen_active());
     return low_overflow_in(lv_screen_active(), page, 0) + low_overflow_in(lv_layer_top(), page, 0);
+}
+/* Software update's sheets for the update over Wi-Fi (D336 to D339) on a screen of this size, on its stand-in: idle with
+ * Go back beside it (the tallest), downloading, what Check only found, one downloaded and ready with its notes, and Over
+ * Wi-Fi's three. Each is captured as <prefix>-online-<step>.ppm and measured for anything past an edge or cut short;
+ * what was found is added to over, low and cut. */
+/* How far a sheet's words run into its first row, 0 for none. */
+static int words_over_row(const char *words_part, const char *row) {
+    lv_obj_t *words = sheet ? find_part(sheet, words_part) : NULL, *first = sheet ? find_text(sheet, row) : NULL;
+    if (!words || !first)
+        return -1;
+    lv_obj_update_layout(sheet);
+    lv_area_t a, b;
+    lv_obj_get_coords(words, &a);
+    lv_obj_get_coords(lv_obj_get_parent(first), &b);
+    return a.y2 >= b.y1 ? a.y2 - b.y1 + 1 : 0;
+}
+static void online_sheets_here(void (*capture)(const char *), const char *prefix, const char *tag, int *over_all, int *low_all,
+                               int *cut_all) {
+    static const char *const SHOTS[] = {"idle", "downloading", "found", "ready", "over-wifi"};
+    __typeof__(oasis) kept = oasis;
+    OasisUpdateState kept_state = oasis_update_state;
+    bool kept_alone = oasis_alone;
+    const OasisWifiOps *kept_wifi = oasis_wifi;
+    char name[96], said[OASIS_SSID_MAX];
+    oasis_alone = true;
+    oasis_wifi = &oasis_wifi_demo;
+    oasis_wifi_demo_reset();
+    oasis_wifi->set_on(true);
+    oasis_wifi->join("Home", NULL);
+    oasis_wifi->done(said, sizeof(said));
+    oasis_online = &oasis_online_demo;
+    oasis_online_demo_reset();
+    for (int step = 0; step < 5; step++) {
+        OasisOnline o;
+        memset(&o, 0, sizeof(o));
+        memset(&oasis_update_state, 0, sizeof(oasis_update_state));
+        snprintf(oasis_update_state.this_version, sizeof(oasis_update_state.this_version), "0.9.0-beta.1");
+        snprintf(oasis_update_state.running, sizeof(oasis_update_state.running), "aaaa1111");
+        snprintf(oasis_update_state.previous, sizeof(oasis_update_state.previous), "cccc3333");
+        oasis.update_online = step == 2 ? ONLINE_AUTO_CHECK : ONLINE_AUTO_DOWNLOAD;
+        snprintf(o.version, sizeof(o.version), "0.9.0-beta.2");
+        o.of = 5900000;
+        o.last_checked = 1796400000LL;
+        if (step == 0)
+            o.state = ONLINE_NOTHING;
+        else if (step == 1) {
+            o.state = ONLINE_DOWNLOADING;
+            o.running = true;
+            o.got = 2100000;
+        } else if (step == 2)
+            o.state = ONLINE_FOUND;
+        else if (step == 3) {
+            o.state = ONLINE_DOWNLOADED;
+            o.got = o.of;
+            snprintf(o.notes, sizeof(o.notes), "Fixes for Wi-Fi on the R1, and a faster library scan.");
+            oasis_update_state.state = UPDATE_READY;
+            oasis_update_state.where = UPDATE_FROM_DOWNLOAD;
+            snprintf(oasis_update_state.version, sizeof(oasis_update_state.version), "0.9.0-beta.2");
+            snprintf(oasis_update_state.build, sizeof(oasis_update_state.build), "bbbb2222");
+        }
+        oasis_online_demo_set(&o);
+        depth = 1;
+        history[0] = (Route){HOME, -1, 0, 0, 0};
+        route = (Route){SETTINGS, -1, 0, 0, 0};
+        drop_open = DROP_NONE;
+        modal = step == 4 ? ONLINE_ASK : UPDATE_ASK;
+        render();
+        oasis_update(38);
+        lv_refr_now(NULL);
+        snprintf(name, sizeof(name), "%s-online-%s.ppm", prefix, SHOTS[step]);
+        capture(name);
+        lv_obj_update_layout(lv_screen_active());
+        int over = narrow_overflow_in(lv_screen_active(), name, 0) + narrow_overflow_in(lv_layer_top(), name, 0);
+        int low = low_overflow(name);
+        int cut = sheet ? cut_labels(sheet, name) : 0;
+        static const char *const WORDS[] = {"No update online", "Downloading Oasis Core", "is online (", "was downloaded",
+                                            "What the player does"};
+        static const char *const FIRST_ROW[] = {"Check for updates", "Stop download", "Download", "Install update",
+                                                "Check and download"};
+        int into = words_over_row(WORDS[step], FIRST_ROW[step]);
+        assert(into == 0); /* found, and clear of the first row */
+        printf("OASIS_%s online-%s over=%d low=%d cut=%d\n", tag, SHOTS[step], over, low, cut);
+        *over_all += over;
+        *low_all += low;
+        *cut_all += cut;
+    }
+    modal = NONE;
+    oasis_online = NULL;
+    oasis_update_state = kept_state;
+    oasis_alone = kept_alone;
+    oasis = kept;
+    oasis_wifi_demo_reset();
+    oasis_wifi = kept_wifi;
+    render();
 }
 /* A pass over a smaller screen (on the PC): every page that applies to the player and every sheet, the top of each and
  * its end where it runs on, with anything past the right edge or the foot and each label cut short; then the words
@@ -17995,6 +18345,8 @@ static void screen_pass(const char *env, const char *prefix, const char *tag, vo
         oasis_wifi_demo_reset();
         render();
     }
+    /* Software update's sheets for the update over Wi-Fi (D336), the same way. */
+    online_sheets_here(capture, prefix, tag, &over_all, &low_all, &cut_all);
     int words = words_in_full();
     printf("OASIS_%s_DONE pages=%d over=%d low=%d cut=%d words_cut=%d\n", tag, shot, over_all, low_all, cut_all,
            words);
@@ -19688,10 +20040,20 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             route = (Route){BACKUP_PAGE, -1, 0, 0, 0};
             render();
             oasis_update(38);
+            bool kept_sonixos = oasis_sonixos_there;
+            oasis_sonixos_there = true; /* SonixOS's settings are named only where SonixOS is still on the player (D343) */
             action(A_BACKUP_OPEN, 2);
             oasis_update(38);
             assert(modal == BACKUP_ASK && find_part(sheet, "made on the R1") &&
                    strstr(lv_label_get_text(find_part(sheet, "made on the R1")), "SonixOS's settings on this player stay as they are."));
+            action(A_CLOSE, 0);
+            oasis_update(38);
+            oasis_sonixos_there = false;
+            action(A_BACKUP_OPEN, 2);
+            oasis_update(38);
+            assert(modal == BACKUP_ASK && find_part(sheet, "made on the R1") &&
+                   !strstr(lv_label_get_text(find_part(sheet, "made on the R1")), "SonixOS"));
+            oasis_sonixos_there = kept_sonixos;
             {
                 lv_obj_t *words = find_part(sheet, "made on the R1"), *first = find_text(sheet, "Restore settings and library");
                 lv_obj_update_layout(sheet);
@@ -20407,9 +20769,202 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_update_state.version[0] = 0;
         action(A_UPDATE_ASK, 0);
         oasis_update(38);
-        assert(find_part(sheet, "This is Oasis Core 0.9 beta 1, build aaaa1111.\nTo update, copy oasis-update.bin"));
+        assert(find_part(sheet, "This is Oasis Core 0.9 beta 1, build aaaa1111.\nTo update, copy an Oasis Core update file"));
         action(A_CLOSE, 0);
         finish_update_sheet();
+        { /* The player's own update over Wi-Fi (D336 to D339): a player with Wi-Fi, Oasis alone. */
+            const OasisWifiOps *kept_wifi = oasis_wifi;
+            int kept_how = oasis.update_online;
+            char said[64];
+            oasis_wifi = &oasis_wifi_demo;
+            oasis_wifi_demo_reset();
+            oasis_online = &oasis_online_demo;
+            oasis_online_demo_reset();
+            oasis.update_online = ONLINE_AUTO_DOWNLOAD;
+            /* Wi-Fi not joined: said, and nothing to check with; no word of copying a file by hand. */
+            action(A_UPDATE_ASK, 0);
+            oasis_update(38);
+            assert(find_part(sheet, "This is Oasis Core 0.9 beta 1, build aaaa1111.\nJoin Wi-Fi to check for updates online.") &&
+                   !find_text(sheet, "Check for updates") && find_text(sheet, "Over Wi-Fi: Check and download") &&
+                   !find_part(sheet, "To update, copy") && find_text(sheet, "Close"));
+            capture("update-online-no-wifi.ppm");
+            action(A_UPDATE_ASK, UPDATE_V_CHECK);
+            assert(oasis_online_demo_asked(0) == 0 && modal == UPDATE_ASK && !strcmp(notice, "Join Wi-Fi first"));
+            notice[0] = 0;
+            action(A_CLOSE, 0);
+            finish_update_sheet();
+            oasis_wifi->set_on(true);
+            oasis_wifi->join("Home", NULL);
+            oasis_wifi->done(said, sizeof(said));
+            /* Joined, never checked: Check for updates, which starts one and stays on the sheet. */
+            OasisOnline o;
+            memset(&o, 0, sizeof(o));
+            oasis_online_demo_set(&o);
+            action(A_UPDATE_ASK, 0);
+            oasis_update(38);
+            assert(find_part(sheet, "It checks for updates online once a day while Wi-Fi is joined. Not checked yet.") &&
+                   find_text(sheet, "Check for updates"));
+            capture("update-online-idle.ppm");
+            action(A_UPDATE_ASK, UPDATE_V_CHECK);
+            oasis_update(38);
+            render();
+            oasis_update(38);
+            assert(oasis_online_demo_asked(0) == 1 && modal == UPDATE_ASK && find_part(sheet, "Checking for updates online") &&
+                   !find_text(sheet, "Check for updates"));
+            capture("update-online-checking.ppm");
+            action(A_CLOSE, 0);
+            finish_update_sheet();
+            render();
+            oasis_update(38);
+            assert(find_text(root, "Checking…"));
+            /* Downloading: how far, on the row and the sheet, and Stop download. */
+            memset(&o, 0, sizeof(o));
+            o.state = ONLINE_DOWNLOADING;
+            o.running = true;
+            o.got = 2100000;
+            o.of = 5900000;
+            snprintf(o.version, sizeof(o.version), "0.9.0-beta.2");
+            oasis_online_demo_set(&o);
+            render();
+            oasis_update(38);
+            assert(find_text(root, "Downloading 35%"));
+            action(A_UPDATE_ASK, 0);
+            oasis_update(38);
+            assert(find_part(sheet, "Downloading Oasis Core 0.9 beta 2: 2.1 MB of 5.9 MB.") && find_text(sheet, "Stop download"));
+            capture("update-online-downloading.ppm");
+            action(A_UPDATE_ASK, UPDATE_V_STOP);
+            assert(oasis_online_demo_asked(2) == 1 && modal == UPDATE_ASK);
+            /* The download whole with the sheet still open: Install update there at once, no closing and opening it
+             * again, and the notice of it not said after, as it was seen (the user, December 5, 2026). */
+            {
+                void (*kept_relook)(void) = oasis_update_relook;
+                oasis_update_relook = relook_downloaded;
+                relooked = 0;
+                oasis_update_news_seen = false;
+                o.state = ONLINE_DOWNLOADED;
+                o.running = false;
+                o.got = o.of;
+                oasis_online_demo_set(&o);
+                oasis_update(38);
+                oasis_update(38);
+                assert(relooked == 1 && modal == UPDATE_ASK && find_text(sheet, "Install update") &&
+                       find_part(sheet, "was downloaded") && oasis_update_news_seen);
+                capture("update-online-ready-at-once.ppm");
+                oasis_update(38); /* nothing more to look at: once */
+                assert(relooked == 1);
+                /* With one already ready on the sheet, a download coming whole doesn't change what Install takes
+                 * under the listener's finger: the sheet is looked at again when it is next opened. */
+                oasis_update_news_seen = false;
+                o.state = ONLINE_DOWNLOADING;
+                o.running = true;
+                oasis_online_demo_set(&o);
+                oasis_update(38);
+                o.state = ONLINE_DOWNLOADED;
+                o.running = false;
+                oasis_online_demo_set(&o);
+                oasis_update(38);
+                assert(relooked == 1 && !oasis_update_news_seen);
+                oasis_update_relook = kept_relook;
+                oasis_update_state.state = UPDATE_NONE;
+                oasis_update_state.where = UPDATE_FROM_TOP;
+                oasis_update_state.version[0] = 0;
+            }
+            action(A_CLOSE, 0);
+            finish_update_sheet();
+            /* Check only: what was found, and Download. */
+            oasis.update_online = ONLINE_AUTO_CHECK;
+            memset(&o, 0, sizeof(o));
+            o.state = ONLINE_FOUND;
+            o.of = 5900000;
+            snprintf(o.version, sizeof(o.version), "0.9.0-beta.2");
+            oasis_online_demo_set(&o);
+            render();
+            oasis_update(38);
+            assert(find_text(root, "0.9 beta 2 is online"));
+            action(A_UPDATE_ASK, 0);
+            oasis_update(38);
+            assert(find_part(sheet, "Oasis Core 0.9 beta 2 is online (5.9 MB). You have beta 1.") && find_text(sheet, "Download") &&
+                   find_text(sheet, "Over Wi-Fi: Check only"));
+            capture("update-online-found.ppm");
+            action(A_UPDATE_ASK, UPDATE_V_DOWNLOAD);
+            assert(oasis_online_demo_asked(1) == 1 && modal == UPDATE_ASK);
+            action(A_CLOSE, 0);
+            finish_update_sheet();
+            /* What came of a check, each said on the sheet. */
+            static const struct {
+                int state;
+                const char *part, *shot;
+            } SAID[] = {
+                {ONLINE_NOTHING, "No update online. Last checked: ", "update-online-nothing.ppm"},
+                {ONLINE_FAILED, "Couldn't reach the update service. Try again later.", NULL},
+                {ONLINE_CLOCK, "The player's date is wrong, so it can't check safely. Set it in Settings, Date and time.", "update-online-clock.ppm"},
+                {ONLINE_NO_ROOM, "There isn't room on the card for the update (5.9 MB). Make some room, then check again.", NULL},
+                {ONLINE_BATTERY, "Charge the player to download the update.", NULL},
+                {ONLINE_STOPPED, "The download stopped. It goes on next time Wi-Fi is joined.", NULL},
+            };
+            oasis.update_online = ONLINE_AUTO_DOWNLOAD;
+            for (int i = 0; i < (int)(sizeof(SAID) / sizeof(SAID[0])); i++) {
+                memset(&o, 0, sizeof(o));
+                o.state = SAID[i].state;
+                o.of = 5900000;
+                o.last_checked = 1796400000LL;
+                snprintf(o.version, sizeof(o.version), "0.9.0-beta.2");
+                oasis_online_demo_set(&o);
+                action(A_UPDATE_ASK, 0);
+                oasis_update(38);
+                assert(find_part(sheet, SAID[i].part) && find_text(sheet, "Check for updates"));
+                if (SAID[i].shot)
+                    capture(SAID[i].shot);
+                action(A_CLOSE, 0);
+                finish_update_sheet();
+            }
+            /* Downloaded and ready: its own words, and the release's notes. */
+            memset(&o, 0, sizeof(o));
+            o.state = ONLINE_DOWNLOADED;
+            o.got = o.of = 5900000;
+            snprintf(o.version, sizeof(o.version), "0.9.0-beta.2");
+            snprintf(o.notes, sizeof(o.notes), "Fixes for Wi-Fi on the R1, and a faster library scan.");
+            oasis_online_demo_set(&o);
+            oasis_update_state.state = UPDATE_READY;
+            oasis_update_state.where = UPDATE_FROM_DOWNLOAD;
+            snprintf(oasis_update_state.version, sizeof(oasis_update_state.version), "0.9.0-beta.2");
+            snprintf(oasis_update_state.build, sizeof(oasis_update_state.build), "bbbb2222");
+            render();
+            oasis_update(38);
+            assert(find_text(root, "0.9 beta 2 is ready to install"));
+            action(A_UPDATE_ASK, 0);
+            oasis_update(38);
+            assert(find_part(sheet, "Oasis Core 0.9 beta 2 was downloaded. You have beta 1. The player restarts") &&
+                   find_part(sheet, "Fixes for Wi-Fi on the R1, and a faster library scan.") && find_text(sheet, "Install update") &&
+                   !find_text(sheet, "Check for updates") && find_text(sheet, "Not now"));
+            assert(words_over_row("was downloaded", "Install update") == 0); /* the notes clear of the rows */
+            capture("update-online-ready.ppm");
+            action(A_CLOSE, 0);
+            finish_update_sheet();
+            oasis_update_state.state = UPDATE_NONE;
+            oasis_update_state.where = UPDATE_FROM_TOP;
+            oasis_update_state.version[0] = 0;
+            /* Over Wi-Fi's three, the one chosen ticked; a choice goes back to the sheet, said there and kept. */
+            memset(&o, 0, sizeof(o));
+            oasis_online_demo_set(&o);
+            action(A_UPDATE_ASK, 0);
+            oasis_update(38);
+            action(A_UPDATE_ASK, UPDATE_V_OVER_WIFI);
+            oasis_update(38);
+            assert(modal == ONLINE_ASK && find_text(sheet, "Check and download") && find_text(sheet, "Check only") &&
+                   find_text(sheet, "Only when I ask") && find_part(sheet, "It never installs an update by itself"));
+            capture("update-online-choices.ppm");
+            action(A_UPDATE_ASK, UPDATE_V_AUTO + ONLINE_AUTO_NONE);
+            oasis_update(38);
+            assert(modal == UPDATE_ASK && oasis.update_online == ONLINE_AUTO_NONE && oasis_online->automatic() == ONLINE_AUTO_NONE &&
+                   find_text(sheet, "Over Wi-Fi: Only when I ask") && !find_part(sheet, "once a day"));
+            action(A_CLOSE, 0);
+            finish_update_sheet();
+            oasis.update_online = kept_how;
+            oasis_online = NULL;
+            oasis_wifi = kept_wifi;
+            oasis_wifi_demo_reset();
+        }
         oasis_update_state = kept_state;
         oasis_alone = kept_alone;
         route = kept_route;
@@ -25125,6 +25680,11 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(sheet_top_now >= 32);
         capture("r3p2-power.ppm");
         list_changes_here(capture, "r3p2"); /* D266, D267 */
+        { /* Software update's sheets for the update over Wi-Fi (D336): nothing past an edge at 480x720 */
+            int over = 0, low = 0, cut = 0;
+            online_sheets_here(capture, "r3p2", "R3P2", &over, &low, &cut);
+            assert(over == 0 && low == 0);
+        }
         episodes_and_covers_here(capture, "r3p2"); /* D280, D281 */
         modal = NONE;
         oasis.large_controls = kept_large;
@@ -25157,6 +25717,12 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             chip_words(chip, sizeof(chip), "MP3 \xC2\xB7 44.1 kHz", 112);
             assert(!strcmp(chip, "MP3 \xC2\xB7 44.1 kHz"));
         }
+        /* The heading beside a cover has 128 px here: a one-word name wider than that in the title's size was broken
+         * mid-word ("Audiosla" over "ve") and takes the size below, where it fits whole; names of shorter words keep
+         * the title's size (D342). */
+        assert(!words_fit("Audioslave", 128, title_font) && words_fit("Audioslave", 128, bold));
+        assert(beside_font("Audioslave", 128) == bold && beside_font("Abbey Road", 128) == title_font);
+        assert(beside_font("Audioslave", 248) == title_font);
         static const struct {
             int page, id;
             const char *name;

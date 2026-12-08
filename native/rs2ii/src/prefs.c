@@ -1,6 +1,7 @@
 /* Oasis's preferences on the card. See prefs.h. */
 #include "prefs.h"
 #include "lib.h"
+#include "update_online.h"
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -106,6 +107,7 @@ int prefs_write(const Model *m, char *out, size_t size) {
     at = put(out, size, at, "battery_view=%d\n", m->battery_view);
     at = put(out, size, at, "wall_menu=%d\n", m->wall_menu);
     at = put(out, size, at, "wall_every=%d\n", m->wall_every);
+    at = put(out, size, at, "update_online=%d\n", m->update_online);
     at = put(out, size, at, "book_speed=%d\nbook_back=%d\nbook_ahead=%d\n", m->book_speed, m->book_back,
              m->book_ahead);
     at = put(out, size, at, "episode_speed=%d\nepisode_back=%d\nepisode_ahead=%d\n", m->episode_speed,
@@ -218,6 +220,8 @@ static void read_line(Model *m, char *line, bool *pins_cleared) {
         m->wall_menu = x;
     else if (!strcmp(name, "wall_every") && number && x >= 0 && x <= 60) /* D284 */
         m->wall_every = x;
+    else if (!strcmp(name, "update_online") && number && x >= ONLINE_AUTO_DOWNLOAD && x <= ONLINE_AUTO_NONE) /* D339 */
+        m->update_online = x;
     else if (!strcmp(name, "book_speed") && number && x >= 500 && x <= 3000)
         m->book_speed = x;
     else if ((!strcmp(name, "book_back") || !strcmp(name, "book_ahead")) && number && x >= 5 && x <= 120)

@@ -21,5 +21,8 @@ typedef struct {
     char version[68];    /* the file's version, "" where it says none */
     char this_version[68]; /* this one's: OASIS_VERSION */
     bool delivered;        /* the file is the one a computer's sync brought (D330), not the one at the card's top */
+    int where;             /* UPDATE_FROM_*: which of the three it is (D336) */
 } OasisUpdateState;
+/* Where the file offered is: at the card's top, brought by a computer's sync (D330), or downloaded by the player (D336). */
+enum { UPDATE_FROM_TOP, UPDATE_FROM_SYNC, UPDATE_FROM_DOWNLOAD, UPDATE_PLACES };
 #endif

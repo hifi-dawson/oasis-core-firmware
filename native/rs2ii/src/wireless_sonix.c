@@ -2,6 +2,7 @@
  * compiled in unchanged, the way SonixOS drives the R1's radio. Sonix build only. */
 #ifdef OASIS_SONIX
 #include "wireless.h"
+#include "update_online_sonix.h"
 #include "bt_radio.h"
 #include "fds.h"
 #include "device.h"
@@ -484,6 +485,7 @@ void oasis_wireless_start(void) {
      * held it and with it the card (D160). */
     fds_kept_from_children();
     if (!oasis_device()->no_wifi && wifi_available()) { /* the F28: Bluetooth only (D271) */
+        oasis_online_certificates(); /* before Wi-Fi first comes up: Sonix's TLS loads its list once (D337) */
         wifi_init();
         oasis_wifi = &sonix_wifi;
         oasis_services = &sonix_services; /* AirPlay and the rest ride on the Wi-Fi */

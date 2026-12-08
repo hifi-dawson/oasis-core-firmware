@@ -6,13 +6,27 @@
 # one it came from. Oasis is not in it: there is no room beside HiBy in the system partition (6.7 MB free; Oasis and
 # its two fonts take 18 MB), so session.py install puts it in the player's own storage, where the boot script looks.
 #
-#   image-ap80/make-image.sh SOURCE.upt OUT.upt
+#   image-ap80/make-image.sh [--oasis-only] SOURCE.upt OUT.upt
+#
+# --oasis-only (D340) makes the AP80's image with no HiBy OS, as the R1's and the R3 Pro II's (D294, D295): HiBy's
+# player, its interface (usr/resource/litegui) and its fonts (usr/resource/fonts), which nothing else reads, go, and
+# Oasis goes in /usr/oasis: the program that passed session.py check on the AP80 (build/sonix/oasis-ui), its two fonts
+# (package/fonts), and Sonix's words in /usr/resource/sonix/language (OASIS_SONIX_LANGUAGE, the folder of .ini files the
+# build's Sonix checkout carries for the R1, which is what the AP80 has run them from). hiby_player-oasis-only.sh is
+# the boot script. Everything below HiBy's player stays: the kernel, the init scripts, the system server, the radios'
+# firmware and HiBy's config.json, which says what player this is.
 #
 # Run in WSL, as root, with 7z, squashfs-tools and genisoimage.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-SRC="${1:?usage: $0 SOURCE.upt OUT.upt}"
-OUT="${2:?usage: $0 SOURCE.upt OUT.upt}"
+ONLY=0
+if [ "${1:-}" = --oasis-only ]; then
+	ONLY=1
+	shift
+fi
+SRC="${1:?usage: $0 [--oasis-only] SOURCE.upt OUT.upt}"
+OUT="${2:?usage: $0 [--oasis-only] SOURCE.upt OUT.upt}"
+BIN="$HERE/build/sonix/oasis-ui"
 CROSS="${CROSS:-/root/sonix-rs2ii/sonix-player/rockbox-toolchain/bin/mipsel-rockbox-linux-gnu-}"
 PARTITION=47185920 # mtd2, the AP80's system partition, as the R1's
 STOCK_MD5=c863aa7210a16d52369e2d225f6019d2 # Hidizs' ap80max.upt, HiBy OS 1.2, the one the user's AP80 runs
@@ -20,8 +34,22 @@ die() { echo "make-image: $*" >&2; exit 1; }
 
 [ -f "$SRC" ] || die "no $SRC"
 [ "$(md5sum < "$SRC" | cut -d' ' -f1)" = "$STOCK_MD5" ] || die "$SRC is not Hidizs' ap80max.upt 1.2"
-if grep -l $'\r' "$HERE"/image-ap80/{hiby_player.sh,ap80-boot.sh,oasis_boot_key.c}; then
+if grep -l $'\r' "$HERE"/image-ap80/{hiby_player.sh,hiby_player-oasis-only.sh,ap80-boot.sh,oasis_boot_key.c}; then
 	die "a script has carriage returns"
+fi
+if [ $ONLY = 1 ]; then
+	[ -f "$BIN" ] || die "build Oasis first: $BIN"
+	DIGEST="$(sha256sum "$BIN" | cut -d' ' -f1)"
+	python3 - "$HERE/evidence" "$DIGEST" <<'EOF' || die "this build has not passed session.py check on the AP80 Pro Max"
+import glob, json, sys
+ok = any((r := json.load(open(p))).get('passed') and r.get('cleanup_confirmed') and r.get('sha256') == sys.argv[2]
+         and r.get('player') == 'AP80 PRO MAX' for p in glob.glob(sys.argv[1] + '/sonix-check-*.json'))
+sys.exit(0 if ok else 1)
+EOF
+	LANGUAGE="${OASIS_SONIX_LANGUAGE:-}"
+	[ -n "$LANGUAGE" ] || die "name the folder of the language files of Sonix: OASIS_SONIX_LANGUAGE"
+	[ -f "$LANGUAGE/English.ini" ] || die "no English.ini in $LANGUAGE"
+	[ -f "$HERE/package/fonts/default.otf" ] && [ -f "$HERE/package/fonts/bold.otf" ] || die "Oasis's fonts are not in package/fonts"
 fi
 
 W="$(mktemp -d /root/oasis-build/ap80-image.XXXXXX)"
@@ -49,8 +77,28 @@ grep -q '"device":"AP80 PRO MAX"' "$R/usr/resource/config.json" || grep -q '"dev
 	-Wl,-e,__start -o "$R/usr/bin/oasis_boot_key" "$HERE/image-ap80/oasis_boot_key.c"
 "${CROSS}strip" "$R/usr/bin/oasis_boot_key"
 chmod 755 "$R/usr/bin/oasis_boot_key"
-# The boot choice.
-cp -f "$HERE/image-ap80/hiby_player.sh" "$R/usr/bin/hiby_player.sh"
+if [ $ONLY = 1 ]; then
+	# HiBy OS out (D340): its player, its interface and its fonts, which nothing but its player reads.
+	rm -f "$R/usr/bin/hiby_player"
+	rm -rf "$R/usr/resource/litegui" "$R/usr/resource/fonts"
+	[ ! -e "$R/usr/bin/hiby_player" ] && [ ! -e "$R/usr/resource/litegui" ] && [ ! -e "$R/usr/resource/fonts" ] ||
+		die "HiBy OS did not all come out"
+	[ -f "$R/usr/resource/config.json" ] && [ -x "$R/etc/init.d/S50sys_server" ] && [ -x "$R/etc/init.d/S80_bt_init" ] ||
+		die "what Oasis and the system under it read went too"
+	# Oasis: its program, its fonts beside it (it opens fonts/ from where it starts), and Sonix's words where Sonix's
+	# layer looks first (LANG_DIR), so that an update in /usr/data/oasis finds them as well.
+	mkdir -p "$R/usr/oasis/fonts" "$R/usr/resource/sonix/language"
+	cp -f "$BIN" "$R/usr/oasis/oasis-ui"
+	cp -f "$HERE/package/fonts/default.otf" "$HERE/package/fonts/bold.otf" "$R/usr/oasis/fonts/"
+	cp -f "$LANGUAGE"/*.ini "$R/usr/resource/sonix/language/"
+	chmod 755 "$R/usr/oasis" "$R/usr/oasis/fonts" "$R/usr/oasis/oasis-ui" "$R/usr/resource/sonix" "$R/usr/resource/sonix/language"
+	chmod 644 "$R/usr/oasis/fonts/"* "$R/usr/resource/sonix/language/"*
+	# Oasis alone, the boot script where HiBy's was.
+	cp -f "$HERE/image-ap80/hiby_player-oasis-only.sh" "$R/usr/bin/hiby_player.sh"
+else
+	# The boot choice.
+	cp -f "$HERE/image-ap80/hiby_player.sh" "$R/usr/bin/hiby_player.sh"
+fi
 chmod 775 "$R/usr/bin/hiby_player.sh"
 # The boot screen (D270), for each of the three logos HiBy's S11jpeg_display_shell can show by its theme marker.
 python3 "$HERE/tools/boot-screen.py" image "$R" 360x640 etc/logo.jpeg etc/logo1.jpeg etc/logo2.jpeg
@@ -84,5 +132,5 @@ grep -q "img_md5=$SUM" "$OTA/ota_update.in" && grep -q "img_size=$SIZE" "$OTA/ot
 rm -f "$OUT"
 genisoimage -o "$OUT" -J -r "$W/iso" > /dev/null 2>&1
 [ -f "$OUT" ] || die "the image was not written"
-echo "system image $SIZE bytes of $PARTITION, $count chunks, md5 $SUM"
+echo "$([ $ONLY = 1 ] && echo "oasis-ui ${DIGEST:0:8}, no HiBy OS; ")system image $SIZE bytes of $PARTITION, $count chunks, md5 $SUM"
 echo "$(stat -c %s "$OUT") bytes, md5 $(md5sum < "$OUT" | cut -d' ' -f1): $OUT"

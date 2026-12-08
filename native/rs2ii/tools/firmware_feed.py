@@ -5,6 +5,7 @@
                         UPDATE.bin…
   firmware_feed.py withdraw FEED VERSION --key PRIVATE --out DIR
   firmware_feed.py check FEED --public KEY
+  firmware_feed.py notes FILE
 
 `make` writes `<channel>.json`, `<channel>.json.sig` and a named copy of each file given, into DIR. The files are the
 `oasis-update.bin`s of one release, one for each program (`update_file.py make`), and they are read as a player reads
@@ -33,7 +34,11 @@ carry the tag `v<version>` of the version its files say, as D315 has it — an u
 version, is refused, since a feed that claims a version built from some other commit is worse than no feed.
 
 `--earlier FEED` carries the last releases over: the feed given must be signed by this key, this release's `build` must
-be above every build in it, and the ten newest releases are kept, newest first. `--notes FILE` is the release's notes.
+be above every build in it, and the ten newest releases are kept, newest first.
+
+`--notes FILE` is the release's note, which listeners read in the apps and on the site: a headline, a blank line, then
+`- New: …`, `- Improved: …` or `- Fixed: …` lines, as docs/RELEASE-NOTES.md has it. A release without one, or with one of
+another form, is refused; `notes FILE` says whether a file is one. A `--trial` feed may have any note or none.
 
 `--trial`, for Part E's first three steps, is the one way to make a feed without a release: it takes an untagged HEAD
 and `+development` files, and refuses any key but the development key, whose public half is `src/update_keys.h`'s (the
@@ -61,6 +66,56 @@ FILE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,199}')  # Windows' own rule
 HEX64 = re.compile(r'[0-9a-f]{64}')
 KEYS_H = Path(__file__).resolve().parent.parent / 'src' / 'update_keys.h'
 DEVELOPMENT = re.compile(r'\{\s*"development"\s*,\s*\{([^}]*)\}', re.S)
+
+
+CHANGE = re.compile(r'- (New|Improved|Fixed): (\S.*)')
+KINDS = ('New', 'Improved', 'Fixed')
+
+
+def note_problems(text):
+    """What is wrong with a release's note, in plain words; nothing when it has the form of docs/RELEASE-NOTES.md:
+    a headline, a blank line, then one to five lines of `- New: …`, `- Improved: …` or `- Fixed: …`, in that order.
+    Listeners read it in the apps and on the site, so reasons, pull-request numbers and Markdown stay out of it."""
+    lines = text.replace('\r\n', '\n').strip().split('\n')
+    wrong = []
+    head = lines[0].strip()
+    if not head or CHANGE.fullmatch(head) or head.startswith('-'):
+        return ['it has no headline: the first line says what the release brings, in a few words']
+    if len(head) > 60:
+        wrong.append(f'its headline is {len(head)} characters, over 60')
+    if head.endswith('.'):
+        wrong.append('its headline ends in a full stop')
+    if len(lines) > 1 and lines[1].strip():
+        wrong.append('no blank line follows the headline')
+    changes = []
+    for line in (l.strip() for l in lines[1:]):
+        if not line:
+            continue
+        m = CHANGE.fullmatch(line)
+        if not m:
+            wrong.append(f'"{line[:40]}" is not a change: each begins "- New: ", "- Improved: " or "- Fixed: "')
+            continue
+        changes.append(m.group(1))
+        if len(m.group(2)) > 240:
+            wrong.append(f'a change is {len(m.group(2))} characters, over 240: "{line[:40]}…"')
+    if not changes:
+        wrong.append('it has no changes')
+    if len(changes) > 5:
+        wrong.append(f'it has {len(changes)} changes, over five')
+    if changes != sorted(changes, key=KINDS.index):
+        wrong.append('its changes are out of order: every New, then every Improved, then every Fixed')
+    if re.search(r'#\d', text):
+        wrong.append('it names a pull request or issue by number')
+    if '**' in text or '`' in text:
+        wrong.append('it has Markdown in it (** or `)')
+    return wrong
+
+
+def notes(args):
+    wrong = note_problems(Path(args.file).read_text(encoding='utf-8'))
+    if wrong:
+        raise Refused(f'{args.file} is not a release note as docs/RELEASE-NOTES.md has it: ' + '; '.join(wrong))
+    print(f'{args.file}: a release note')
 
 
 class Refused(Exception):
@@ -205,7 +260,12 @@ def make(args):
 
     release = {'version': version, 'build': build, 'date': date}
     if args.notes:
-        release['notes'] = Path(args.notes).read_text(encoding='utf-8').strip()
+        release['notes'] = Path(args.notes).read_text(encoding='utf-8').replace('\r\n', '\n').strip()
+        wrong = note_problems(release['notes'])
+        if wrong and not args.trial:
+            raise Refused(f'{args.notes} is not a release note as docs/RELEASE-NOTES.md has it: ' + '; '.join(wrong))
+    elif not args.trial:
+        raise Refused('a release needs its note: --notes FILE, written as docs/RELEASE-NOTES.md has it')
     release['files'] = []
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -272,9 +332,11 @@ def main():
     p = sub.add_parser('check')
     p.add_argument('feed')
     p.add_argument('--public', required=True)
+    p = sub.add_parser('notes')
+    p.add_argument('file')
     args = parser.parse_args()
     try:
-        {'make': make, 'withdraw': withdraw, 'check': check}[args.action](args)
+        {'make': make, 'withdraw': withdraw, 'check': check, 'notes': notes}[args.action](args)
     except (Refused, ValueError, OSError, json.JSONDecodeError) as e:
         sys.exit(f'firmware_feed.py: {e}')
 

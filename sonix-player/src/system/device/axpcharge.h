@@ -11,7 +11,11 @@
 //
 //   * the charge limit: target voltage 4.20 V instead of the stock 4.40 V
 //     (REG64h). The charge tapers off and ends on its own at the lower
-//     ceiling, around 80%; the charger itself is never switched off.
+//     ceiling, around 80%. The target is never put below the battery: with
+//     the battery above about 4.15 V the stock target stays and charging is
+//     switched off (REG18h bit 1) until it has come down, since under a lower
+//     target the PMIC opens its battery switch and the player goes off when
+//     the cable comes out (the R1, 2026-12-06).
 //   * the current limit: charge current at most 500 mA (REG62h). Never raises
 //     a current that is already lower.
 //
@@ -31,8 +35,9 @@ void axpcharge_set(bool limit_voltage, bool limit_current);
 // tick.
 void axpcharge_tick(void);
 
-// True while the voltage cap is on and the PMIC reports the charge as done:
-// the cable is in and nothing more goes into the battery. As of the last tick.
+// True while the voltage cap is on and the PMIC reports the charge as done, or
+// the limit has switched charging off with the cable in: nothing more goes
+// into the battery. As of the last tick.
 bool axpcharge_holding(void);
 
 // One register of the PMIC, read or written over the same bus. Both players

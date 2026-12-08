@@ -21,6 +21,9 @@ extern int oasis_card_problem;
 #include "update_state.h"
 extern OasisUpdateState oasis_update_state;
 extern void (*oasis_update_relook)(void);
+/* A download the update over Wi-Fi brought was looked at while Software update was open, and seen there: its notice is
+ * not said after (D336). The session clears it once it has noted the file as told. */
+extern bool oasis_update_news_seen;
 extern bool (*oasis_update_install)(char *why, size_t size);
 extern bool (*oasis_update_back)(char *why, size_t size);
 /* Firmware from the card (D109). The name it goes by, and whether it is there; the check, asked

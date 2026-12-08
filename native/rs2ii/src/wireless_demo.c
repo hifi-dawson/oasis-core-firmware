@@ -12,6 +12,7 @@ const OasisBtOps *oasis_bt;
 const OasisServicesOps *oasis_services;
 const OasisWifiSyncOps *oasis_wifisync;
 const OasisSharedOps *oasis_shared;
+const OasisOnlineOps *oasis_online;
 void oasis_wireless_start(void) {}
 void oasis_wireless_park(bool parked) { (void)parked; }
 void oasis_bluetooth_rest(const char *when) { (void)when; }
@@ -708,3 +709,37 @@ static int sd_send(void) {
 const OasisSharedOps oasis_shared_demo = {sd_state, sd_awake, sd_find, sd_libraries, sd_pair_found, sd_pair_address, sd_pair_cancel,
                                           sd_forget, sd_open, sd_leave, sd_info_again, sd_view, sd_total, sd_row, sd_again, sd_collect,
                                           sd_collect_take, sd_estimate, sd_estimate_clear, sd_picks_want, sd_picks_get, sd_picks_drop, sd_send};
+
+/* The player's own update over Wi-Fi (D336): a stand-in that says what a test tells it to, and counts what was asked. */
+static OasisOnline od_now;
+static int od_how, od_asked[3];
+void oasis_online_demo_reset(void) {
+    memset(&od_now, 0, sizeof(od_now));
+    od_how = ONLINE_AUTO_DOWNLOAD;
+    memset(od_asked, 0, sizeof(od_asked));
+}
+void oasis_online_demo_set(const OasisOnline *o) {
+    od_now = *o;
+    od_now.serial++;
+}
+int oasis_online_demo_asked(int what) { return what >= 0 && what < 3 ? od_asked[what] : 0; }
+static void od_get(OasisOnline *out) { *out = od_now; }
+static bool od_check(void) {
+    od_asked[0]++;
+    od_now.state = ONLINE_CHECKING;
+    od_now.running = true;
+    od_now.serial++;
+    return true;
+}
+static bool od_download(void) {
+    od_asked[1]++;
+    od_now.state = ONLINE_DOWNLOADING;
+    od_now.running = true;
+    od_now.got = 0;
+    od_now.serial++;
+    return true;
+}
+static void od_stop(void) { od_asked[2]++; }
+static void od_set_auto(int how) { od_how = how; }
+static int od_auto(void) { return od_how; }
+const OasisOnlineOps oasis_online_demo = {od_get, od_check, od_download, od_stop, od_set_auto, od_auto};
