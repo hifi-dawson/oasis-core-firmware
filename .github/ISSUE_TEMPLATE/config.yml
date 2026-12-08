@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: Installing, updating and going back
-    url: https://github.com/hifi-dawson/oasis-core-firmware#installing-player-by-player
+    url: https://core.hifioasis.com/guide
     about: The steps for each player, its recovery key, and the way back to the maker's firmware.
   - name: The apps, and anything else
     url: https://core.hifioasis.com/support
