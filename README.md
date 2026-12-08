@@ -162,7 +162,9 @@ Oasis Core starts from the player's own memory, with or without a card in.
 
 **For one start of Shanling's player.** Hold Play/Pause as it powers on.
 
-**Going back, or if it won't start.** See [Going back](#going-back-to-the-makers-firmware-sonixos-or-another-image): Previous held at power-on, with a way-back kit made from Shanling's own firmware.
+**Going back to Shanling's firmware.** Start Shanling's player (Play/Pause held at power-on) and use its System update › TF card update with Shanling's own V2.1 `update.bin` at the top of the card: [way 3](#3-the-shanling-m1-plus-shanlings-system-update-or-previous-at-power-on).
+
+**If it won't start.** Previous held at power-on, with a way-back kit made from Shanling's own firmware, on a spare card: also [way 3](#3-the-shanling-m1-plus-shanlings-system-update-or-previous-at-power-on).
 
 **Never hold at power-on** Previous with a folder named `recovery-update` on the card. That starts a recovery which writes whatever is in that folder, with no checks of any kind.
 
@@ -222,9 +224,22 @@ The player's own recovery, started by a key held at power-on, installs the image
 
 The recovery key installs whatever is at the top of the card under that name, so **never leave a wrong or damaged image there**. On the R1, R3 Pro II and AP80 Pro Max the recovery also reads `update.upt`, so keep any other player's `update.upt` off the top of the card.
 
-### 3. The Shanling M1 Plus: Previous at power-on, with a way-back kit
+### 3. The Shanling M1 Plus: Shanling's System update, or Previous at power-on
 
-The M1 Plus's recovery writes a folder named `recovery-update` from the top of the card: the kernel and the system inside it. Shanling's own firmware package has that folder in it.
+Oasis Core's image keeps Shanling's own player, so the way back is the one you came in by: Shanling's System update, with Shanling's firmware. We have gone back this way on our M1 Plus.
+
+**Going back with Shanling's System update:**
+
+1. Download Shanling's firmware V2.1 for the M1 Plus. It's a file named `update.bin`.
+2. On a computer, rename any `update.bin` already at the top of the card, for example Oasis Core's to `update-oasis.bin`. Then copy Shanling's `update.bin` to the top of the card. Your music can stay on it.
+3. Charge the player to at least half. Take the cable out, and put the card in.
+4. Turn the player off. Hold **Play/Pause**, press power as usual, and keep Play/Pause held until Shanling's player starts.
+5. In Shanling's player, open System update and choose TF card update. It checks the file first, then restarts to install it.
+6. Leave it alone until it starts again, into Shanling's firmware. Then you can delete `update.bin` from the card.
+
+Coming back to Oasis Core later is the same, with Oasis Core's `update.bin`, as in [installing](#shanling-m1-plus).
+
+**If it won't start: Previous at power-on, with a way-back kit.** The M1 Plus's recovery, started by Previous held at power-on, writes a folder named `recovery-update` from the top of the card: the kernel and the system inside it. It works whether or not the player starts, but it asks nothing and checks nothing, so keep it for a player that won't start. Shanling's own firmware package has that folder in it.
 
 **Make the kit, on a computer:**
 
