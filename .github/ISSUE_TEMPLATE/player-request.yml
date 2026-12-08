@@ -1,0 +1,38 @@
+name: Ask for a player
+description: A player you'd like Oasis Core firmware to run on.
+title: "Player: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Each player needs its own work, so the list grows one at a time, and the order depends on who asks. If someone has already asked for yours, add a 👍 to their request instead of opening a new one.
+
+        An Android player doesn't need the firmware: [Oasis Core: Player & Launcher](https://core.hifioasis.com/android) is the app for those.
+  - type: input
+    id: player
+    attributes:
+      label: Player
+      description: The maker and the model, as on the box.
+      placeholder: HiBy R3 II
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Its firmware now
+      description: The version its own settings show, if you know it.
+  - type: dropdown
+    id: test
+    attributes:
+      label: Would you help test it
+      description: Trying an early build carries more risk than the beta does.
+      options:
+        - "Yes"
+        - "No"
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else

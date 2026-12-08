@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Installing, updating and going back
+    url: https://github.com/hifi-dawson/oasis-core-firmware#installing-player-by-player
+    about: The steps for each player, its recovery key, and the way back to the maker's firmware.
+  - name: The apps, and anything else
+    url: https://core.hifioasis.com/support
+    about: Oasis Core Player for Mac and Windows, the Android app, and questions that aren't about the firmware.

@@ -1,0 +1,29 @@
+name: Suggest something
+description: A feature you'd like, or something that could work better.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like
+      description: What it would do, and when you'd use it.
+    validations:
+      required: true
+  - type: dropdown
+    id: player
+    attributes:
+      label: Your player
+      options:
+        - HiBy RS2 II
+        - HiBy R1
+        - HiBy R3 Pro II
+        - Hidizs AP80 Pro Max
+        - Shanling M1 Plus
+        - None of these yet
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: How your player's own firmware or another player does it, a picture, a link.

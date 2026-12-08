@@ -1,0 +1,81 @@
+name: Report a problem
+description: Something in Oasis Core firmware doesn't work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying the beta. One problem per report, please.
+
+        This is for the **firmware** on a player. For Oasis Core Player on Mac or Windows, or the Android app, write to us through [Support](https://core.hifioasis.com/support).
+
+        **If your player won't start,** read [Going back](https://github.com/hifi-dawson/oasis-core-firmware#going-back-to-the-makers-firmware-sonixos-or-another-image) first: its recovery key puts the maker's firmware back.
+  - type: dropdown
+    id: player
+    attributes:
+      label: Player
+      options:
+        - HiBy RS2 II
+        - HiBy R1
+        - HiBy R3 Pro II
+        - Hidizs AP80 Pro Max
+        - Shanling M1 Plus
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Oasis Core version
+      description: Settings › About shows it.
+      placeholder: 0.9.0 beta 3
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw or heard, and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen
+      description: What you tapped or pressed, in order, starting from Home if you can.
+      placeholder: |
+        1. Open Music › Albums
+        2. …
+    validations:
+      required: true
+  - type: dropdown
+    id: often
+    attributes:
+      label: How often
+      options:
+        - Every time
+        - Sometimes
+        - Once so far
+    validations:
+      required: true
+  - type: input
+    id: file
+    attributes:
+      label: The file, if it's about playback
+      description: Its format, sample rate and bit depth. Now Playing shows them under the track.
+      placeholder: FLAC, 96 kHz, 24-bit
+  - type: input
+    id: output
+    attributes:
+      label: Listening through
+      placeholder: 3.5 mm headphones, 4.4 mm, line out, Bluetooth (which codec), USB DAC
+  - type: input
+    id: card
+    attributes:
+      label: Memory card
+      description: Its size and format, and roughly how many tracks are on it.
+      placeholder: 512 GB, exFAT, about 11,000 tracks
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: A photo of the screen helps. Drag it in here. Please leave out your player's serial number.
