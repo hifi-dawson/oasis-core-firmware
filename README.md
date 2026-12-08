@@ -119,7 +119,9 @@ The RS2 II has no Wi-Fi, so its updates come from Oasis Core Player at a sync, o
 
 **For one start without the installed update.** Hold Volume down as you power it on. The image's own Oasis Core starts, passing over any update installed since.
 
-**Going back, or if it won't start.** See [Going back](#going-back-to-the-makers-firmware-sonixos-or-another-image). Its recovery key is Volume up, held at power-on.
+**Going back to HiBy's own firmware.** Use the recovery key: [way 2](#2-the-recovery-key-at-power-on-hiby-rs2-ii-r1-r3-pro-ii-hidizs-ap80-pro-max), Volume up held at power-on. Oasis Core's Software update can't install HiBy's firmware on this player, as it has a kernel of its own; Software update goes back to SonixOS only ([way 1](#1-from-oasis-core-software-update-same-kernel-only)).
+
+**If it won't start.** The recovery key too: Volume up, held at power-on.
 
 **Never hold at power-on** the Next button. Don't hold power for more than a second: at six seconds it cuts the power. And keep any other player's `update.upt` off the top of the card, because the R1's recovery reads that name too.
 
@@ -131,7 +133,9 @@ The RS2 II has no Wi-Fi, so its updates come from Oasis Core Player at a sync, o
 
 **For one start without the installed update.** Hold Volume down as you power it on.
 
-**Going back, or if it won't start.** See [Going back](#going-back-to-the-makers-firmware-sonixos-or-another-image). Its recovery key is Volume up, held at power-on.
+**Going back to HiBy's own firmware.** Use the recovery key: [way 2](#2-the-recovery-key-at-power-on-hiby-rs2-ii-r1-r3-pro-ii-hidizs-ap80-pro-max), Volume up held at power-on. Oasis Core's Software update can't install HiBy's firmware on this player, as it has a kernel of its own; Software update goes back to SonixOS only ([way 1](#1-from-oasis-core-software-update-same-kernel-only)).
+
+**If it won't start.** The recovery key too: Volume up, held at power-on.
 
 **Never hold at power-on** the lower skip button. Power alone, for about a second, is all a start needs.
 
@@ -176,9 +180,20 @@ Then open Settings › Software update and choose Install update. The new versio
 
 You can leave Oasis Core whenever you like. There are three ways, below. None of them touches your music, and Oasis Core's own files on the card stay there in case you come back.
 
-### 1. From Oasis Core: Software update (HiBy RS2 II, R1, R3 Pro II, Hidizs AP80 Pro Max)
+### 1. From Oasis Core: Software update (same kernel only)
 
-1. Download the firmware you want for your player, from its maker's website or from SonixOS.
+Software update installs only an image whose kernel is the same as the one the player runs now, because the kernel is what says which hardware an image is for. So check this table first: it says what each player can go back to this way.
+
+| Player | The kernel Oasis Core's image runs | Goes back this way to |
+| --- | --- | --- |
+| HiBy RS2 II | HiBy's own | HiBy's firmware, and SonixOS for the RS2 II, while their kernel is the same. Going back to HiBy's firmware has been tried on our RS2 II |
+| HiBy R1 | SonixOS 1.3.0's | **SonixOS only.** For HiBy's own firmware, use way 2 |
+| HiBy R3 Pro II | SonixOS 1.3.0's | **SonixOS only.** For HiBy's own firmware, use way 2 |
+| Hidizs AP80 Pro Max | Hidizs' own, from firmware 1.2 | Hidizs' firmware 1.2 |
+
+Then:
+
+1. Download the firmware the table says this way reaches, from its maker's website or from SonixOS.
 2. On a computer, rename any file at the top of the card that already has your player's firmware name, for example `rs2ii.upt` to `rs2ii-oasis.upt`.
 3. Copy the new firmware to the top of the card under your player's name: `rs2ii.upt`, `r1.upt`, `r3proii.upt` or `ap80max.upt`.
 4. Charge the player to at least half and put the card in.
@@ -186,14 +201,7 @@ You can leave Oasis Core whenever you like. There are three ways, below. None of
 6. Oasis Core reads the whole file first, which takes a few seconds. When it says the firmware is whole and made for this player, choose **Install firmware**.
 7. The player restarts and installs it, which takes about a minute. Don't turn it off. It starts into the firmware you chose.
 
-Oasis Core installs only an image whose kernel is the same as the one the player runs now, because the kernel is what says which hardware an image is for. If it isn't the same, the page says the file isn't for this player, so it can't be installed, and nothing is written. Use way 2 then.
-
-| Player | The kernel Oasis Core's image runs | Goes back this way to |
-| --- | --- | --- |
-| HiBy RS2 II | HiBy's own | HiBy's firmware, and SonixOS for the RS2 II, while their kernel is the same. Going back to HiBy's firmware has been tried on our RS2 II |
-| HiBy R1 | SonixOS 1.3.0's | SonixOS. For HiBy's own firmware, use way 2 |
-| HiBy R3 Pro II | SonixOS 1.3.0's | SonixOS. For HiBy's own firmware, use way 2 |
-| Hidizs AP80 Pro Max | Hidizs' own, from firmware 1.2 | Hidizs' firmware 1.2 |
+If the kernel isn't the same, the page says the file isn't for this player, so it can't be installed, and nothing is written. Use way 2 then.
 
 ### 2. The recovery key at power-on (HiBy RS2 II, R1, R3 Pro II, Hidizs AP80 Pro Max)
 
