@@ -154,7 +154,7 @@ The RS2 II has no Wi-Fi, so its updates come from Oasis Core Player at a sync, o
 ### Shanling M1 Plus
 
 1. Bring the player to Shanling's firmware V2.1 first. The image is built from that version.
-2. Rename the download from `m1plus-update.bin` to `update.bin`. Copy it to the top of the microSD card.
+2. Download the M1 Plus's image, `update.bin`, and copy it to the top of the microSD card. Keep the name `update.bin`: Shanling's System update finds no other. If the card already has an `update.bin` at its top, rename that one first, for example to `update-old.bin`.
 3. On the player, use Shanling's System update › TF card update.
 4. Wait. It restarts into Oasis Core.
 
@@ -176,11 +176,11 @@ Once a player runs Oasis Core, a new version comes as an update file. There are 
 - **Over Wi-Fi.** The R1, R3 Pro II, AP80 Pro Max and M1 Plus check for a new version about once a day while they're on Wi-Fi. They never turn Wi-Fi on to check. Settings › Software update › Over Wi-Fi chooses whether they check and download, only check, or wait until you ask.
 - **By hand.** Download the file for your player's program from the [releases](https://github.com/hifi-dawson/oasis-core-firmware/releases) and copy it to the top of the card as it is. A player on 0.9 beta 1 or beta 2 finds it only when it is renamed `oasis-update.bin`; from the next release on, any name will do.
 
-Then open Settings › Software update and choose Install update. The new version is on trial for its first minute. If it fails to start three times, the one before it comes back. Go back, on the same page, returns to the version before.
+Then open Settings › Software update and choose Install update. We have updated this way, from the card, on every player in the beta. The new version is on trial for its first minute. If it fails to start three times, the one before it comes back. Go back, on the same page, returns to the version before.
 
 ## Going back to the maker's firmware, SonixOS or another image
 
-You can leave Oasis Core whenever you like. There are three ways, below. None of them touches your music, and Oasis Core's own files on the card stay there in case you come back.
+You can leave Oasis Core whenever you like. There are three ways, below. None of them touches your music, and Oasis Core's own files on the card stay there in case you come back. We have gone back to the maker's own firmware, and then installed Oasis Core again, on every player in the beta.
 
 ### 1. From Oasis Core: Software update (same kernel only)
 
