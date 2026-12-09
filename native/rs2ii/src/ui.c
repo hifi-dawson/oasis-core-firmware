@@ -11363,8 +11363,22 @@ static const char *heading(void) {
 #define BATTERY_LOW 15
 #define BATTERY_X (350 - SW) /* the case: 30 by 16, then its nub */
 #define BATTERY_MOVE (oasis_by_itself ? 84 : 0) /* to the edge, with no Exit beside it (D97) */
-#define BATTERY_FILL 22
+#define BATTERY_W 30 /* the case; the level fills it edge to edge, so a full battery is solid (D349) */
+#define BATTERY_TRACK LV_OPA_40 /* the case's empty part, the muted colour at this strength */
 static lv_obj_t *battery_text, *battery_body, *battery_fill, *battery_bolt, *battery_nub;
+/* The level, and its colour: the ink, red at 15 % or under, the accent while a charge goes in. Full, the nub takes the
+ * level's colour too, so the whole battery is one solid shape; below full it stays the case's. Users read the old
+ * outlined case, its level 2 px inside a grey rim, as not quite full when it was (D349). */
+static void battery_level(bool low) {
+    int percent = battery_percent > 100 ? 100 : battery_percent;
+    int w = percent * BATTERY_W / 100;
+    lv_obj_set_width(battery_fill, w < 3 ? 3 : w);
+    uint32_t colour = low ? danger : battery_charge == 2 ? accent : ink;
+    lv_obj_set_style_bg_color(battery_fill, lv_color_hex(colour), 0);
+    bool full = percent >= 100;
+    lv_obj_set_style_bg_color(battery_nub, lv_color_hex(full ? colour : muted), 0);
+    lv_obj_set_style_bg_opa(battery_nub, full ? LV_OPA_COVER : BATTERY_TRACK, 0);
+}
 static void battery_show(void) {
     if (!battery_body)
         return;
@@ -11374,12 +11388,8 @@ static void battery_show(void) {
         lv_obj_set_hidden(battery_nub, !known);
         lv_obj_set_hidden(battery_text, true);
         lv_obj_set_hidden(battery_bolt, true);
-        if (known) {
-            int w = (battery_percent > 100 ? 100 : battery_percent) * BATTERY_FILL / 100;
-            lv_obj_set_width(battery_fill, w < 3 ? 3 : w);
-            bool low = battery_percent <= BATTERY_LOW && battery_charge != 2;
-            lv_obj_set_style_bg_color(battery_fill, lv_color_hex(low ? danger : battery_charge == 2 ? accent : ink), 0);
-        }
+        if (known)
+            battery_level(battery_percent <= BATTERY_LOW && battery_charge != 2);
         return;
     }
     int view = oasis.battery_view;
@@ -11394,9 +11404,7 @@ static void battery_show(void) {
         return;
     lv_label_set_text_fmt(battery_text, "%d%%", battery_percent);
     bool low = battery_percent <= BATTERY_LOW && battery_charge != 2;
-    int w = (battery_percent > 100 ? 100 : battery_percent) * BATTERY_FILL / 100;
-    lv_obj_set_width(battery_fill, w < 3 ? 3 : w);
-    lv_obj_set_style_bg_color(battery_fill, lv_color_hex(low ? danger : battery_charge == 2 ? accent : ink), 0);
+    battery_level(low);
     lv_obj_set_style_text_color(battery_text, lv_color_hex(low ? danger : muted), 0);
     /* From the right: the case, the percent before it, the bolt before both. */
     int right = icon ? BATTERY_X + BATTERY_MOVE - 6 : 388 - SW + BATTERY_MOVE, left = icon ? BATTERY_X + BATTERY_MOVE : right;
@@ -11560,16 +11568,17 @@ static void build_screen(bool activate) {
     battery_text = label(status, "", (294 - SW), 7, 56, small, muted);
     lv_obj_set_style_text_align(battery_text, LV_TEXT_ALIGN_RIGHT, 0);
     int battery_x = POCKET ? POCKET_BATTERY_X : BATTERY_X + BATTERY_MOVE, battery_y = POCKET ? (HEAD_H - 16) / 2 : 9;
-    battery_body = box(status, battery_x, battery_y, 30, 16, bg);
-    lv_obj_set_style_bg_opa(battery_body, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(battery_body, 2, 0);
-    lv_obj_set_style_border_color(battery_body, lv_color_hex(muted), 0);
+    /* A solid case, its empty part dim, the level filling it from the left with a straight edge; no outline (D349) */
+    battery_body = box(status, battery_x, battery_y, BATTERY_W, 16, muted);
+    lv_obj_set_style_bg_opa(battery_body, BATTERY_TRACK, 0);
+    lv_obj_set_style_border_width(battery_body, 0, 0);
     lv_obj_set_style_radius(battery_body, 5, 0);
+    lv_obj_set_style_clip_corner(battery_body, true, 0);
     lv_obj_set_clickable(battery_body, false);
-    battery_fill = box(battery_body, 4, 4, BATTERY_FILL, 8, ink); /* two pixels inside the case */
-    lv_obj_set_style_radius(battery_fill, 2, 0);
+    battery_fill = box(battery_body, 0, 0, BATTERY_W, 16, ink);
+    lv_obj_set_style_radius(battery_fill, 0, 0);
     lv_obj_set_clickable(battery_fill, false);
-    battery_nub = box(status, battery_x + 31, battery_y + 5, 3, 6, muted);
+    battery_nub = box(status, battery_x + BATTERY_W + 1, battery_y + 5, 3, 6, muted);
     lv_obj_set_style_radius(battery_nub, 1, 0);
     lv_obj_set_clickable(battery_nub, false);
     battery_show();
@@ -19092,6 +19101,21 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     action(A_HOME, 0); /* a page built anew keeps it */
     oasis_update(38);
     assert(!strcmp(lv_label_get_text(battery_text), "12%") && !lv_obj_is_hidden(battery_body));
+    { /* D349: the level fills the case edge to edge, and a full battery's nub takes its colour */
+        oasis_battery(100, 0);
+        lv_obj_update_layout(battery_body);
+        assert(lv_obj_get_width(battery_fill) == lv_obj_get_width(battery_body) && lv_obj_get_x(battery_fill) == 0 &&
+               lv_obj_get_height(battery_fill) == lv_obj_get_height(battery_body) &&
+               lv_obj_get_style_border_width(battery_body, 0) == 0 &&
+               lv_obj_get_style_bg_opa(battery_nub, 0) == LV_OPA_COVER &&
+               lv_color_to_u32(lv_obj_get_style_bg_color(battery_nub, 0)) == lv_color_to_u32(lv_color_hex(ink)));
+        capture("battery-full.ppm");
+        oasis_battery(50, 0);
+        lv_obj_update_layout(battery_body);
+        assert(lv_obj_get_width(battery_fill) == BATTERY_W / 2 && lv_obj_get_style_bg_opa(battery_nub, 0) == BATTERY_TRACK);
+        capture("battery-half.ppm");
+        oasis_battery(12, 0);
+    }
     capture("battery-low.ppm");
     /* What the status line shows of it (D66): both, the case, the percent, or
      * nothing; a charge's bolt with whichever is shown, before it. */
