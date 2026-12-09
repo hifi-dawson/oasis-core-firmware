@@ -1479,3 +1479,9 @@
 1547=Indietro
 1548=Prima connettiti al Wi-Fi
 1549=C'è un aggiornamento online: Impostazioni, Aggiornamento software
+1550=Il file sulla scheda richiede il tasto di ripristino
+1551=%s ha un sistema suo, diverso da quello di questo lettore, quindi l'Aggiornamento software non può installarlo.
+1552=Per installarlo, spegni il lettore, poi tieni premuto il tasto sotto la manopola del volume mentre lo accendi.
+1553=Per installarlo, spegni il lettore, poi tieni premuto volume su mentre lo accendi.
+1554=Per installarlo, spegni il lettore, poi tieni premuto il tasto Successivo mentre lo accendi.
+1555=Per installarlo, spegni il lettore, poi tieni premuto il suo tasto di ripristino mentre lo accendi.

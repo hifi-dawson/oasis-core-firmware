@@ -70,4 +70,4 @@ Afterwards, at the user's word, `update.bin` was taken off the music card and th
 
 A card with no `oasis` folder was tried the same evening, as Format card left it (D333): the player's own Oasis, with an update in its storage.
 
-**Not tried.** Software update of the player's own copy; the recovery writing anything by the key; L3's or stock's kit put back.
+**Tried by the user on 2026-12-08:** Software update of the player's own copy, from an update file at the top of the card, and the image installed again after going back to Shanling's firmware. **Not tried.** The recovery writing anything by the key; L3's kit put back. **Tried by the user on 2026-12-08:** from the I1 image, Shanling's own V2.1 `update.bin` at the top of the card, Play/Pause held at power-on for the stock player, then its System update, TF card update: back to Shanling's firmware, "it worked". No way-back folder was needed. The public guide leads with this way since then.

@@ -1484,3 +1484,9 @@
 1547=Atrás
 1548=Conéctate a una Wi-Fi primero
 1549=Hay una actualización en línea: Ajustes, Actualización de software
+1550=El archivo de la tarjeta necesita la tecla de recuperación
+1551=%s tiene un sistema propio, distinto del que usa este reproductor, así que la Actualización de software no puede instalarlo.
+1552=Para instalarlo, apaga el reproductor y mantén pulsado el botón bajo la rueda de volumen al encenderlo.
+1553=Para instalarlo, apaga el reproductor y mantén pulsado subir volumen al encenderlo.
+1554=Para instalarlo, apaga el reproductor y mantén pulsado el botón marcado Siguiente al encenderlo.
+1555=Para instalarlo, apaga el reproductor y mantén pulsada su tecla de recuperación al encenderlo.

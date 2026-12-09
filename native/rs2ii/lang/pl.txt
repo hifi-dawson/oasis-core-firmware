@@ -1477,3 +1477,9 @@
 1547=Wstecz
 1548=Najpierw połącz się z Wi-Fi
 1549=Aktualizacja jest online: Ustawienia, Aktualizacja oprogramowania
+1550=Plik na karcie wymaga klawisza odzyskiwania
+1551=%s ma własny system, inny niż ten w tym odtwarzaczu, więc Aktualizacja oprogramowania nie może go zainstalować.
+1552=Aby go zainstalować, wyłącz odtwarzacz, a potem przytrzymaj przycisk pod pokrętłem głośności przy włączaniu.
+1553=Aby go zainstalować, wyłącz odtwarzacz, a potem przytrzymaj przycisk głośniej przy włączaniu.
+1554=Aby go zainstalować, wyłącz odtwarzacz, a potem przytrzymaj przycisk Następny przy włączaniu.
+1555=Aby go zainstalować, wyłącz odtwarzacz, a potem przytrzymaj jego klawisz odzyskiwania przy włączaniu.

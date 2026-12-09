@@ -1476,3 +1476,9 @@
 1547=Zpět
 1548=Nejdřív se připojte k Wi-Fi
 1549=Online je aktualizace: Nastavení, Aktualizace softwaru
+1550=Soubor na kartě vyžaduje klávesu obnovy
+1551=%s má vlastní systém, jiný než ten, který běží v tomto přehrávači, takže ho Aktualizace softwaru nenainstaluje.
+1552=Chcete-li ho nainstalovat, vypněte přehrávač a při zapínání držte tlačítko pod knoflíkem hlasitosti.
+1553=Chcete-li ho nainstalovat, vypněte přehrávač a při zapínání držte tlačítko zesílení hlasitosti.
+1554=Chcete-li ho nainstalovat, vypněte přehrávač a při zapínání držte tlačítko označené Další.
+1555=Chcete-li ho nainstalovat, vypněte přehrávač a při zapínání držte jeho klávesu obnovy.

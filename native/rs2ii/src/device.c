@@ -11,7 +11,7 @@
 static const OasisDevice DEVICES[] = {
     /* Its panel reports exactly the screen (TEST-HISTORY). */
     {"HiBy RS2 II", "RS2 II", "sitronix_ts_i2c", 479, 799, 0, 0, true, true, false, true, true, false, true, 800, "settings",
-     480, 480, 0, NULL, .balanced_lineout = true, .pd_driver = "typec_fusb302/0-0022"},
+     480, 480, 0, NULL, .balanced_lineout = true, .pd_driver = "typec_fusb302/0-0022", .hiby_os = true},
     /* Read on the user's unit, November 5, 2026: Hynitron's CST8xx driver, event1. It says 720x1280,
      * but its positions are screen pixels: scaled from 720x1280, every touch landed short of the
      * finger, toward the top left, and SonixOS calibrates it to the screen (its main.c). */
@@ -26,7 +26,7 @@ static const OasisDevice DEVICES[] = {
     /* Its USB controller is the AP80 Pro Max's dwc2 13500000.otg_new, host only with no gadget bound, so ADB's comes off
      * while the port is quiet, for a USB DAC (D319, as D317). */
     {"HiBy R1", "R1", "hyn_ts", 720, 1280, 479, 799, false, false, true, true, true, true, false, 800, "settings-r1",
-     480, 480, 0, NULL, .status_light = STATUS_LIGHT_RED_BLUE, .usb_out_frees_gadget = true},
+     480, 480, 0, NULL, .status_light = STATUS_LIGHT_RED_BLUE, .usb_out_frees_gadget = true, .hiby_os = true},
     /* Read on the user's unit, November 9, 2026 (D171): a 480x720 screen, the same 16-bit framebuffer with
      * its second page below; Goodix's gt9xx, "goodix-ts", reporting positions only as multi-touch. Keys:
      * power 116 and the lower skip key 165 on GPIOs, play 164, volume down 114, volume up 115 and the
@@ -35,7 +35,7 @@ static const OasisDevice DEVICES[] = {
      * Dual CS43198, Broadcom Wi-Fi and Bluetooth. Its backlight is the R1's pwm_backlight at 101 levels,
      * kept off its top level the same way until it is known not to need it. */
     {"HiBy R3 Pro II", "R3 Pro II", "goodix-ts", 480, 720, 479, 719, false, true, true, true, true, true, true, 720, "settings-r3proii",
-     480, 480, 0, NULL},
+     480, 480, 0, NULL, .hiby_os = true},
     /* Read from Hidizs' stock image 1.2 (ap80max.upt), November 9, 2026 (D175, docs/AP80-PORT.md), and on the user's
      * unit, November 10 (D177): a 360x640 screen on an ST7701S whose driver sets 480x640, 16 bits, two pages; HiBy draws
      * its 360 at columns 60..419 of each 480 line, so that is where the glass is. Hynitron's cst8xx_touch, "hyn_ts" as
@@ -46,7 +46,8 @@ static const OasisDevice DEVICES[] = {
      * Broadcom Wi-Fi and Bluetooth (CYW43438). The R1's pwm_backlight at 101 levels, kept off its top the same way until
      * known not to need it. */
     {"Hidizs AP80 Pro Max", "AP80 Pro Max", "hyn_ts", 720, 1280, 359, 639, false, true, false, true, true, true, true, 640,
-     "settings-ap80max", 360, 480, 60, "AP80 PRO MAX", .no_boot_logo = true, .usb_out_frees_gadget = true},
+     "settings-ap80max", 360, 480, 60, "AP80 PRO MAX", .no_boot_logo = true, .usb_out_frees_gadget = true,
+     .hiby_os = true},
     /* Read on the user's unit, October 27 and 28, 2026, under the L1 and L2 launcher images (Sonix's M1PLUS.md), D200:
      * a 3.2" 320x480 panel on jzfb at 32 bits (XRGB8888), two pages. Goodix's gt9xx as "Goodix-CTP", which sends
      * positions as ABS_X and ABS_Y and the finger as ABS_PRESSURE alone, no BTN_TOUCH (session.c reads it so); its range
@@ -79,7 +80,8 @@ static const OasisDevice DEVICES[] = {
      .output_closed = false, .backlight = "pwm-backlight.0", .key_device = "gpio-keys", .fb_565_in_32 = true,
      .lcd_restart_on_wake = true, .no_wifi = true, .no_charge_controls = true, .dac_output_ms = 150,
      .status_light = STATUS_LIGHT_PLAIN,
-     .card_options = "fmask=0022,dmask=0022,iocharset=utf8,namecase=1,errors=remount-ro", .bt_output_only = true},
+     .card_options = "fmask=0022,dmask=0022,iocharset=utf8,namecase=1,errors=remount-ro", .bt_output_only = true,
+     .hiby_os = true},
     /* Read from TempoTec's stock image 1.2 (v1.upt), November 17, 2026 (docs/V1-PORT.md), and on the user's unit the same
      * day (D260). A 2" 240x320 ST7789 on an 8-bit 8080 bus: jzfb 240x320 at 60 Hz, 240x640 virtual, 16 bits, stride 480,
      * the glass from column 0. HiBy's config.json names it "V1". Hynitron's cst8xx_touch, "hyn_ts" as on the R1 and AP80,
@@ -89,7 +91,7 @@ static const OasisDevice DEVICES[] = {
      * R3 Pro II's way round. One CS43198 at I2C 3-0030 behind HiBy's HBC3000 (the R3 Pro II's path), 3.5 and 4.4 mm;
      * Broadcom CYW43438 (AP6212A) Wi-Fi and Bluetooth on BlueZ; the R1's pwm_backlight at 101 levels. Pocket (D257). */
     {"TempoTec Variations V1", "V1", "hyn_ts", 720, 1280, 239, 319, false, true, true, false, true, true, true, 320,
-     "settings-v1", 240, 240, 0, "V1", NULL, NULL, 0, true, false, .no_boot_logo = true, .pocket = true},
+     "settings-v1", 240, 240, 0, "V1", NULL, NULL, 0, true, false, .no_boot_logo = true, .pocket = true, .hiby_os = true},
 };
 
 const char *oasis_card_root(void) { return oasis_device()->card ? oasis_device()->card : "/mnt/sd_0"; }

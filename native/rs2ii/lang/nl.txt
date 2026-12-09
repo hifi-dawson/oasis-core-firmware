@@ -1469,3 +1469,9 @@
 1547=Terug
 1548=Maak eerst verbinding met wifi
 1549=Er staat een update online: Instellingen, Software-update
+1550=Het bestand op de kaart heeft de herstelknop nodig
+1551=%s heeft een eigen systeem, niet dat van deze speler, dus Software-update kan het niet installeren.
+1552=Zet de speler uit om het te installeren en houd bij het aanzetten de knop onder de volumeknop ingedrukt.
+1553=Zet de speler uit om het te installeren en houd bij het aanzetten volume omhoog ingedrukt.
+1554=Zet de speler uit om het te installeren en houd bij het aanzetten de knop Volgende ingedrukt.
+1555=Zet de speler uit om het te installeren en houd bij het aanzetten de herstelknop ingedrukt.

@@ -104,10 +104,11 @@ int main(int argc, char **argv) {
     assert(firmware_file_check(UPT, NULL) == FIRMWARE_SAME);
     run("head -c 500 /dev/zero | tr '\\0' Z > " BASE "/kernel.tail");
 
-    /* Another player's kernel: not for this one, before anything else is read. */
+    /* Another kernel, as HiBy's own firmware on a player running Sonix's: the recovery key's, before anything else is
+     * read (D345). */
     run("mv " BASE "/kernel " BASE "/kernel.good && head -c 4000 /dev/zero | tr '\\0' X > " BASE "/kernel");
     percent = -1;
-    assert(firmware_file_check(UPT, &percent) == FIRMWARE_WRONG);
+    assert(firmware_file_check(UPT, &percent) == FIRMWARE_OTHER_KERNEL);
     assert(percent >= 0 && percent < 25);
     run("mv " BASE "/kernel.good " BASE "/kernel");
 

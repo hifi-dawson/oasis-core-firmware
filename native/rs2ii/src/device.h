@@ -61,6 +61,11 @@ typedef struct {
      * gadget with HiBy's uac_sa function; the M1 Plus's kernel takes one gadget at a time and has the standard UAC2
      * instead. Set by name. */
     bool no_dac_mode;
+    /* The player's own system is HiBy OS, whoever makes it: HiBy's, Hidizs' AP80 Pro Max, Surfans' F28 (the older HiBy
+     * OS), TempoTec's V1. Only these offer MSEB, HiBy's own sound shaping (D346, D347): on a row without it, none of its
+     * row, tile, Home entry or page, and off where an older build had it on. Off unless a row says so, so a new player
+     * of another system has no MSEB until someone says otherwise. Set by name. */
+    bool hiby_os;
     /* No boot logo of the user's own: none of its row or page (D252). Sonix writes the picture and a marker that
      * Sonix's own boot script reads; a player whose image has its maker's boot script shows only that maker's
      * pictures, and Sonix leaves its flash alone there (no boot_marker in its model row). Set by name. */

@@ -1484,3 +1484,9 @@
 1547=Voltar
 1548=Conecte-se ao Wi-Fi primeiro
 1549=Há uma atualização online: Ajustes, Atualização de software
+1550=O arquivo no cartão precisa da tecla de recuperação
+1551=%s tem um sistema próprio, diferente do que este player usa, então a Atualização de software não pode instalá-lo.
+1552=Para instalá-lo, desligue o player e mantenha pressionado o botão abaixo do botão de volume ao ligá-lo.
+1553=Para instalá-lo, desligue o player e mantenha pressionado aumentar volume ao ligá-lo.
+1554=Para instalá-lo, desligue o player e mantenha pressionado o botão Próxima ao ligá-lo.
+1555=Para instalá-lo, desligue o player e mantenha pressionada a tecla de recuperação ao ligá-lo.

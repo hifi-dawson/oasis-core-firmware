@@ -643,6 +643,8 @@ static bool quick_works(int id) {
         return oasis_alone && oasis_power_choice;
     case QUICK_DARWIN: /* the board, or none: the R1 has its converter's page under Music settings */
         return darwin_board();
+    case QUICK_MSEB: /* HiBy's, so only on a player running HiBy OS (D346, D347) */
+        return oasis_device()->hiby_os;
     case QUICK_WIFI: /* the radios, where Oasis has them (D167) */
         return oasis_wifi != NULL;
     case QUICK_BLUETOOTH:
@@ -5585,6 +5587,8 @@ static void update_words(char *out, size_t size) {
         snprintf(out, size, "%s", T("Ready to install"));
     else if (state == FIRMWARE_WRONG)
         snprintf(out, size, "%s", T("The file on the card can't be used"));
+    else if (state == FIRMWARE_OTHER_KERNEL) /* D345 */
+        snprintf(out, size, "%s", T("The file on the card needs the recovery key"));
     else if (state != FIRMWARE_SAME)
         snprintf(out, size, T("%s is on the card"), oasis_firmware_file);
     else
@@ -6144,8 +6148,10 @@ static void music_settings(void) {
     grow(&g, IC_EQ, T("Equalizer"), sound_state, END_CHEVRON, false, NULL, A_SOUND_PAGE, SOUND_EQ);
     sound_words(SOUND_PARAM, sound_state, sizeof(sound_state));
     grow(&g, IC_PEQ, T("Parametric EQ"), sound_state, END_CHEVRON, false, NULL, A_SOUND_PAGE, SOUND_PARAM);
-    sound_words(SOUND_MSEB, sound_state, sizeof(sound_state));
-    grow(&g, IC_MSEB, T("MSEB"), sound_state, END_CHEVRON, false, NULL, A_SOUND_PAGE, SOUND_MSEB);
+    if (oasis_device()->hiby_os) { /* HiBy's, so only on a player running HiBy OS (D346, D347) */
+        sound_words(SOUND_MSEB, sound_state, sizeof(sound_state));
+        grow(&g, IC_MSEB, T("MSEB"), sound_state, END_CHEVRON, false, NULL, A_SOUND_PAGE, SOUND_MSEB);
+    }
     /* DSD to the wired outputs (D170): DoP, the converter's own DSD, or PCM; Bluetooth always has PCM. The F28's
      * card has no DoP switch, so Sonix always sends its DSD as PCM (D277): said, with nothing to choose (D262). */
     if (dsd_as_pcm)
@@ -7358,6 +7364,7 @@ static char files_place[1024]; /* the folders below the top, as "Music/Lossless"
 static FileList files_list;
 static Group files_group;
 static int files_built, files_picture_state = -1;
+static lv_obj_t *files_more; /* "N more in this folder are not listed.", under the card */
 static char files_open_path[1600]; /* the file a page has open */
 /* Deleting and moving (D229): what a hold is about, and what is being moved while its new folder is found. */
 static char file_held[1600], file_moving[1600];
@@ -7451,12 +7458,29 @@ static void files_row(int i) {
     lv_obj_t *row = grow(&files_group, icon, e->name, e->dir ? NULL : sub, e->dir ? END_CHEVRON : END_NONE, false, NULL, A_FILE_OPEN, i);
     lv_obj_add_event_cb(row, files_hold, LV_EVENT_LONG_PRESSED, (void *)(uintptr_t)i); /* D229 */
 }
+/* The rows not built yet, at the height each has on one line: 64 for a folder, 76 for a file with its size under it. */
+static int files_rest(void) {
+    int rest = 0;
+    for (int i = files_built; i < files_list.count; i++)
+        rest += files_list.entries[i].dir ? 64 : 76;
+    return rest;
+}
+/* The card as tall as the rows built and the room the rest will want. A name too long for one line wraps and its row
+ * grows (grow, D184), so a card sized at the start cut a wrapped row at its foot, the folder "2018-04-20 - Eat the
+ * Elephant" on the RS2 II with Larger text (D348). Once every row is built the card fits them exactly. */
+static void files_card_fit(void) {
+    int height = files_group.y + 4 + files_rest();
+    lv_obj_set_height(files_group.card, height);
+    if (files_more)
+        lv_obj_set_y(files_more, height + 16);
+}
 static void files_fill(void) {
     if (route.page != FILES || !files_group.card)
         return;
     int reach = lv_obj_get_scroll_y(body) + lv_obj_get_height(body) * 2;
     while (files_built < files_list.count && files_group.y < reach)
         files_row(files_built++);
+    files_card_fit();
 }
 static void files_scrolled(lv_event_t *e) {
     (void)e;
@@ -7467,6 +7491,7 @@ static void files_page(void) {
     files_folder(route.id, folder, sizeof(folder));
     files_free(&files_list);
     files_group.card = NULL;
+    files_more = NULL;
     files_built = 0;
     bool read = files_read(folder, &files_list);
     if (!files_list.count) {
@@ -7482,6 +7507,7 @@ static void files_page(void) {
         char words[80];
         say(words, sizeof(words), T("%d more in this folder are not listed."), files_list.skipped);
         note(words, height + 16);
+        files_more = lv_obj_get_child(body, -1);
     }
     lv_obj_update_layout(body);
     lv_obj_add_event_cb(body, files_scrolled, LV_EVENT_SCROLL, NULL);
@@ -9791,7 +9817,8 @@ static void customize(void) {
         y = note(n > 1 ? T("Tap to hide. Drag to move.") : T("Tap to hide."), y) + 8;
     bool hidden = false;
     for (int j = 0; j < NAV_COUNT; j++) {
-        if ((j == NAV_DARWIN && !darwin_board()) || (j == NAV_USB_DAC && oasis_device()->no_dac_mode)) /* D226 */
+        if ((j == NAV_DARWIN && !darwin_board()) || (j == NAV_USB_DAC && oasis_device()->no_dac_mode) || /* D226 */
+            (j == NAV_MSEB && !oasis_device()->hiby_os)) /* D346, D347 */
             continue;
         if (!home_page &&
             (j == NAV_MUSIC || j == NAV_SETTINGS || j == NAV_DARWIN || j == NAV_MUSIC_SETTINGS || j == NAV_USB_DAC ||
@@ -10229,6 +10256,18 @@ static void quick_controls(void) {
     lv_obj_set_clickable(handle, false);
 }
 
+/* How this player's recovery installs an image with another kernel: its own key held at power-on, by the name on it
+ * (D345), as docs/PLAYERS.md and the public README give them. */
+static const char *recovery_key_words(void) {
+    const char *p = oasis_device()->product;
+    if (!strcmp(p, "RS2 II"))
+        return T("To install it, turn the player off, then hold the button under the volume knob as you power it on.");
+    if (!strcmp(p, "R1") || !strcmp(p, "R3 Pro II"))
+        return T("To install it, turn the player off, then hold Volume up as you power it on.");
+    if (!strcmp(p, "AP80 Pro Max"))
+        return T("To install it, turn the player off, then hold the button marked Next as you power it on.");
+    return T("To install it, turn the player off, then hold its recovery key as you power it on.");
+}
 static void firmware_sheet_words(char *out, size_t size, int state) {
     if (!oasis_firmware_there)
         snprintf(out, size, T("To update the firmware, copy %s to the top of the card."), oasis_firmware_file);
@@ -10241,6 +10280,12 @@ static void firmware_sheet_words(char *out, size_t size, int state) {
         snprintf(out, size, T("%s is incomplete or damaged. Copy it to the card again."), oasis_firmware_file);
     else if (state == FIRMWARE_WRONG)
         snprintf(out, size, T("%s isn't for this player, so it can't be installed."), oasis_firmware_file);
+    else if (state == FIRMWARE_OTHER_KERNEL) { /* D345 */
+        int n = snprintf(out, size, T("%s has a system of its own, not the one this player runs, so Software update can't install it."),
+                         oasis_firmware_file);
+        if (n > 0 && (size_t)n < size)
+            snprintf(out + n, size - (size_t)n, " %s", recovery_key_words());
+    }
     else
         snprintf(out, size, T("Checking %s\nThis takes a few seconds."), oasis_firmware_file);
 }
@@ -15934,6 +15979,24 @@ static void music_folder_start(int read_version) {
     if (lib->music_default_set)
         lib->music_default_set(!oasis.music_chosen);
 }
+/* What this player has not, at start. No Darwin on it (the R1): its row off Home, where SonixOS's first settings may
+ * have put it. No DAC mode on it (the M1 Plus, D226): that row off too. No MSEB where it is not HiBy OS (the M1 Plus, D346, D347): its
+ * row off Home, and the effect itself off, as an older build offered it there and it would go on shaping the sound with no
+ * page left to turn it off from. */
+static void features_tidy(void) {
+    const OasisDevice *dev = oasis_device();
+    int kept = 0;
+    for (int i = 0; i < oasis.home_count; i++)
+        if (!(oasis.home[i] == NAV_DARWIN && !darwin_board()) && !(oasis.home[i] == NAV_USB_DAC && dev->no_dac_mode) &&
+            !(oasis.home[i] == NAV_MSEB && !dev->hiby_os))
+            oasis.home[kept++] = oasis.home[i];
+    oasis.home_count = kept;
+    SoundState mseb;
+    if (!dev->hiby_os && lib->sound && lib->sound_enable && lib->sound(SOUND_MSEB, &mseb) && mseb.enabled) {
+        lib->sound_enable(SOUND_MSEB, false);
+        puts("OASIS_MSEB off: not offered on this player (D346)");
+    }
+}
 bool oasis_init(void) {
     model_init(&oasis);
     oasis.large_controls = oasis_device()->large_controls;
@@ -15967,16 +16030,7 @@ bool oasis_init(void) {
     lib->playlist_order(oasis.playlist_order);
     if (lib->playlist_files_set) /* D154: the first look at the Playlist folder, if kept in step */
         lib->playlist_files_set(oasis.playlist_files);
-    /* No Darwin on this player (the R1): its row off Home, where SonixOS's first settings may have put it. No DAC mode
-     * on it (the M1 Plus, D226): that row off too. */
-    if (!darwin_board() || oasis_device()->no_dac_mode) {
-        int kept = 0;
-        for (int i = 0; i < oasis.home_count; i++)
-            if (!(oasis.home[i] == NAV_DARWIN && !darwin_board()) &&
-                !(oasis.home[i] == NAV_USB_DAC && oasis_device()->no_dac_mode))
-                oasis.home[kept++] = oasis.home[i];
-        oasis.home_count = kept;
-    }
+    features_tidy();
     if (oasis_flip_hook)
         oasis_flip_hook(oasis.flipped);
     lv_timer_set_period(lv_anim_get_timer(), 16);
@@ -20653,13 +20707,15 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             assert(find_text(root, up));
         }
         /* Damaged or wrong: no way on. */
-        static const int BAD[] = {FIRMWARE_DAMAGED, FIRMWARE_WRONG};
-        for (int i = 0; i < 2; i++) {
+        static const int BAD[] = {FIRMWARE_DAMAGED, FIRMWARE_WRONG, FIRMWARE_OTHER_KERNEL};
+        for (int i = 0; i < 3; i++) {
             test_firmware = BAD[i];
             action(A_FIRMWARE_ASK, 0);
             oasis_update(38);
             assert(!find_text(sheet, "Install firmware") && !find_text(sheet, "Install again") && find_text(sheet, "Close"));
-            capture(i ? "firmware-wrong.ppm" : "firmware-damaged.ppm");
+            if (BAD[i] == FIRMWARE_OTHER_KERNEL) /* the RS2 II's own key, named (D345) */
+                assert(find_part(sheet, "has a system of its own") && find_part(sheet, "the button under the volume knob"));
+            capture(i == 2 ? "firmware-other-kernel.ppm" : i ? "firmware-wrong.ppm" : "firmware-damaged.ppm");
             action(A_CLOSE, 0);
             oasis_update(38);
         }
@@ -22681,6 +22737,55 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             finish_test_slide();
             oasis_update(38);
             assert(route.id == 0 && files_list.count == 8);
+            { /* A name that wraps, the last row, inside its card (D348): the card was sized for one line a row. */
+                char made2[300];
+                snprintf(made2, sizeof(made2), "%s/Wrapped", demo_files_root);
+                mkdir(made2, 0755);
+                snprintf(made2, sizeof(made2), "%s/Wrapped/2003 - Short", demo_files_root);
+                mkdir(made2, 0755);
+                snprintf(made2, sizeof(made2), "%s/Wrapped/2018-04-20 - Eat the Elephant, the deluxe edition remastered",
+                         demo_files_root);
+                mkdir(made2, 0755);
+                action(A_BACK, 0); /* to the page before Files, and in again: the list read afresh */
+                finish_test_slide();
+                oasis_update(38);
+                action(A_NAV, NAV_FILES);
+                oasis_update(38);
+                finish_test_slide();
+                oasis_update(38);
+                int wrapped = -1;
+                for (int f = 0; f < files_list.count; f++)
+                    if (!strcmp(files_list.entries[f].name, "Wrapped"))
+                        wrapped = f;
+                assert(wrapped >= 0);
+                action(A_FILE_OPEN, wrapped);
+                oasis_update(38);
+                finish_test_slide();
+                oasis_update(38);
+                assert(route.page == FILES && files_list.count == 2 && files_built == 2);
+                lv_obj_update_layout(files_group.card);
+                int card_h = lv_obj_get_height(files_group.card), deepest = 0, tallest = 0;
+                for (uint32_t c = 0; c < lv_obj_get_child_count(files_group.card); c++) {
+                    lv_obj_t *o = lv_obj_get_child(files_group.card, (int32_t)c);
+                    deepest = LV_MAX(deepest, lv_obj_get_y(o) + lv_obj_get_height(o));
+                    tallest = LV_MAX(tallest, lv_obj_get_height(o));
+                }
+                assert(tallest > 64 && deepest <= card_h && card_h == files_group.y + 4);
+                capture("files-wrapped.ppm");
+                action(A_BACK, 0);
+                finish_test_slide();
+                oasis_update(38);
+                snprintf(made2, sizeof(made2), "%s/Wrapped", demo_files_root);
+                files_delete(made2);
+                action(A_BACK, 0);
+                finish_test_slide();
+                oasis_update(38);
+                action(A_NAV, NAV_FILES);
+                oasis_update(38);
+                finish_test_slide();
+                oasis_update(38);
+                assert(route.page == FILES && route.id == 0 && files_list.count == 8);
+            }
             { /* A playlist's picture, chosen through Files (D267). */
                 int one = lib->at(LIST_PLAYLISTS, -1, 0), plays = demo_file_plays;
                 Item list = {ITEM_PLAYLIST, one};
@@ -25895,6 +26000,33 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         /* The compact size (D204): its type and frame; the format pill's short form where even its smaller size cuts. */
         assert(COMPACT && HEAD_H == 88 && ROW_H == 70 && NAV_ROW_H == 52 && oasis_device()->panel_keeps_picture); /* D204, D211 */
         demo_as_m1plus = true; /* its converter, the ES9069Q, in place of the demo's Darwin (D208) */
+        { /* No MSEB, HiBy's, off HiBy OS (D346, D347): not in Music settings, the pull-down or Home's sections, off Home,
+             * and off. Every other player runs HiBy OS and offers it. */
+            assert(!oasis_device()->hiby_os && !quick_works(QUICK_MSEB));
+            static const char *hiby_os_players[] = {"RS2 II", "R1", "R3 Pro II", "AP80 Pro Max", "F28", "V1"};
+            for (size_t i = 0; i < sizeof(hiby_os_players) / sizeof(*hiby_os_players); i++) {
+                oasis_device_choose(hiby_os_players[i]);
+                assert(!strcmp(oasis_device()->product, hiby_os_players[i]) && oasis_device()->hiby_os &&
+                       quick_works(QUICK_MSEB));
+            }
+            oasis_device_choose("M1 Plus");
+            lib->sound_enable(SOUND_MSEB, true);
+            int kept_home[NAV_COUNT], kept_count = oasis.home_count;
+            memcpy(kept_home, oasis.home, sizeof(kept_home));
+            if (oasis.home_count < NAV_COUNT)
+                oasis.home[oasis.home_count++] = NAV_MSEB;
+            features_tidy();
+            SoundState mseb;
+            assert(lib->sound(SOUND_MSEB, &mseb) && !mseb.enabled);
+            for (int i = 0; i < oasis.home_count; i++)
+                assert(oasis.home[i] != NAV_MSEB);
+            route = (Route){SET_MUSIC, -1, 0, 0, 0};
+            render();
+            oasis_update(38);
+            assert(!find_text(root, "MSEB") && find_text(root, "Equalizer"));
+            memcpy(oasis.home, kept_home, sizeof(kept_home));
+            oasis.home_count = kept_count;
+        }
         {
             char chip[48];
             chip_words(chip, sizeof(chip), "FLAC \xC2\xB7 24-bit \xC2\xB7 96 kHz", 60);

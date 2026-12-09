@@ -1,5 +1,7 @@
 # Shanling M1 Plus: the way back
 
+**To go back on purpose, with a player that starts, these kits aren't needed:** Play/Pause held at power-on starts Shanling's player, and its System update, TF card update, installs Shanling's own V2.1 `update.bin` from the top of the card, checked by Shanling's updater first. Tried by the user on 2026-12-08, from the I1 image: it worked. The kits below are for a player that won't start, as the recovery key works whatever the system does.
+
 The image was flashed on 2026-12-03 and starts; this is how to go back from it. Each kit is one folder, `recovery-update`, holding a kernel and a system. Checked on the PC; **no kit has been written to the player this way yet**. The key itself has been tried (2026-12-03): Previous held at power-on starts the recovery.
 
 | Kit | What the player is afterwards |

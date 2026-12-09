@@ -1547,3 +1547,9 @@ What the player does by itself while Wi-Fi is joined. It never installs an updat
 Back
 Join Wi-Fi first
 An update is online: Settings, Software update
+The file on the card needs the recovery key
+%s has a system of its own, not the one this player runs, so Software update can't install it.
+To install it, turn the player off, then hold the button under the volume knob as you power it on.
+To install it, turn the player off, then hold Volume up as you power it on.
+To install it, turn the player off, then hold the button marked Next as you power it on.
+To install it, turn the player off, then hold its recovery key as you power it on.

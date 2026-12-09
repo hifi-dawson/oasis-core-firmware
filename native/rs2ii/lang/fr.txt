@@ -1483,3 +1483,9 @@
 1547=Retour
 1548=Connectez-vous d'abord au Wi-Fi
 1549=Une mise à jour est en ligne : Réglages, Mise à jour logicielle
+1550=Le fichier sur la carte demande la touche de récupération
+1551=%s a son propre système, différent de celui de ce lecteur, donc la Mise à jour logicielle ne peut pas l'installer.
+1552=Pour l'installer, éteignez le lecteur, puis maintenez le bouton sous la molette de volume en l'allumant.
+1553=Pour l'installer, éteignez le lecteur, puis maintenez le bouton volume plus en l'allumant.
+1554=Pour l'installer, éteignez le lecteur, puis maintenez le bouton marqué Suivant en l'allumant.
+1555=Pour l'installer, éteignez le lecteur, puis maintenez sa touche de récupération en l'allumant.

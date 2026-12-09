@@ -1481,3 +1481,9 @@
 1547=Zurück
 1548=Verbinde zuerst ein WLAN
 1549=Ein Update ist online: Einstellungen, Software-Update
+1550=Die Datei auf der Karte braucht die Wiederherstellungstaste
+1551=%s hat ein eigenes System, nicht das, mit dem dieser Player läuft, daher kann das Software-Update es nicht installieren.
+1552=Zum Installieren schalte den Player aus und halte beim Einschalten die Taste unter dem Lautstärkeregler gedrückt.
+1553=Zum Installieren schalte den Player aus und halte beim Einschalten die Lauter-Taste gedrückt.
+1554=Zum Installieren schalte den Player aus und halte beim Einschalten die mit Weiter beschriftete Taste gedrückt.
+1555=Zum Installieren schalte den Player aus und halte beim Einschalten seine Wiederherstellungstaste gedrückt.

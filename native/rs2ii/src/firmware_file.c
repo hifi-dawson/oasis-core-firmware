@@ -241,11 +241,11 @@ static void progress(volatile int *percent, size_t bytes) {
     if (percent && progress_total)
         *percent = (int)(progress_done * 100 / progress_total);
 }
-/* The first `size` bytes of a partition against a sum. False if it differs or cannot be read. */
-static bool partition_is(const char *device, uint64_t size, const char *md5, unsigned char *chunk, volatile int *percent) {
+/* The first `size` bytes of a partition against a sum: 1 the same, 0 different, -1 where it cannot be read (D345). */
+static int partition_match(const char *device, uint64_t size, const char *md5, unsigned char *chunk, volatile int *percent) {
     int fd = open(device, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
-        return false;
+        return -1;
     Md5 m;
     char hex[33];
     md5_start(&m);
@@ -260,7 +260,7 @@ static bool partition_is(const char *device, uint64_t size, const char *md5, uns
     }
     close(fd);
     if (left)
-        return false;
+        return -1;
     md5_hex(&m, hex);
     return !strcmp(hex, md5);
 }
@@ -369,14 +369,15 @@ int firmware_file_check(const char *path, volatile int *percent) {
         goto done;
     }
     progress_total = (kernel->size + rootfs->size) * 2;
-    if (!partition_is(FIRMWARE_KERNEL_DEV, kernel->size, kernel->md5, chunk, percent)) {
-        result = FIRMWARE_WRONG;
+    int same_kernel = partition_match(FIRMWARE_KERNEL_DEV, kernel->size, kernel->md5, chunk, percent);
+    if (same_kernel != 1) { /* another kernel is the recovery key's to install; one not read, no answer to go on */
+        result = same_kernel ? FIRMWARE_WRONG : FIRMWARE_OTHER_KERNEL;
         goto done;
     }
     if (!pieces_make(fd, kernel, entries, count, (uint64_t)st.st_size, chunk, percent) ||
         !pieces_make(fd, rootfs, entries, count, (uint64_t)st.st_size, chunk, percent))
         goto done;
-    result = partition_is(FIRMWARE_ROOTFS_DEV, rootfs->size, rootfs->md5, chunk, percent) ? FIRMWARE_SAME : FIRMWARE_READY;
+    result = partition_match(FIRMWARE_ROOTFS_DEV, rootfs->size, rootfs->md5, chunk, percent) == 1 ? FIRMWARE_SAME : FIRMWARE_READY;
 done:
     if (fd >= 0)
         close(fd);
