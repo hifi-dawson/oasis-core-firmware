@@ -16329,13 +16329,16 @@ void oasis_lock_notice(bool locked) {
 void oasis_prefs_path(const char *path) {
     snprintf(prefs_file, sizeof(prefs_file), "%s", path ? path : "");
 }
+static void saver_dismiss(void); /* D118, below */
+/* The power sheet (D76) over whatever is up (D360): the screensaver taken away, as it is a layer over every sheet and
+ * hid this one under it, and another sheet closed and this one opened at the same hold, not at the next look. */
 bool oasis_offer_power_menu(void) {
+    if (saver)
+        saver_dismiss();
     if (modal == POWER_ASK)
         return true;
-    if (modal) {
+    if (modal)
         action(A_CLOSE, 0);
-        return false;
-    }
     action(A_ASK_POWER, 0);
     return modal == POWER_ASK;
 }
@@ -16375,8 +16378,11 @@ void oasis_prefs_flush(void) {
 }
 /* The screensaver (D118): what the screen wakes to, the album or a picture from the card, with the
  * time and what is playing. A layer of its own over the page, which waits under it unchanged. */
-static lv_obj_t *saver_image, *saver_clock;
+static lv_obj_t *saver_image, *saver_clock, *saver_title, *saver_artist;
 static int saver_album = -1;
+/* What it shows (D360): the track it was raised or last brought up to date for, and the album whose cover is on it,
+ * which stays until the next one's has come, then is let go. */
+static int saver_track = -1, saver_album_shown = -1;
 static const lv_image_dsc_t *saver_shown;
 static bool saver_picture;
 static char saver_picture_path[700];
@@ -16411,12 +16417,14 @@ static void saver_dismiss(void) {
         return;
     lv_obj_t *leaving = saver;
     saver = NULL;
-    saver_clock = saver_image = NULL;
+    saver_clock = saver_image = saver_title = saver_artist = NULL;
     if (saver_album >= 0 && !saver_picture)
         lib->cover_release(saver_album, SCREEN_W);
+    if (saver_album_shown >= 0 && saver_album_shown != saver_album && !saver_picture)
+        lib->cover_release(saver_album_shown, SCREEN_W);
     if (saver_picture)
         lib->file_picture_release();
-    saver_album = -1;
+    saver_album = saver_album_shown = saver_track = -1;
     saver_shown = NULL;
     lv_anim_t a;
     lv_anim_init(&a);
@@ -16435,9 +16443,35 @@ static void saver_touched(lv_event_t *e) {
     else if (saver_press_y - at.y > 40 || abs(at.y - saver_press_y) < 24) /* up, or a tap */
         saver_dismiss();
 }
+/* Another track while it is up (D360): its title and artist, and over an album, its cover once it has come. A
+ * picture from the card stays as it is. */
+static void saver_follow(void) {
+    const char *title;
+    char artist[160];
+    int album = now_playing(&title, artist, sizeof(artist));
+    saver_track = lib->now_track();
+    if (saver_title)
+        lv_label_set_text(saver_title, saver_track >= 0 ? title : "");
+    if (saver_artist)
+        lv_label_set_text(saver_artist, artist);
+    if (saver_picture || album == saver_album)
+        return;
+    if (saver_album >= 0 && saver_album != saver_album_shown) /* asked for, never shown: let go now */
+        lib->cover_release(saver_album, SCREEN_W);
+    saver_album = album;
+    saver_shown = NULL; /* the next pass asks for this one's cover */
+    if (album < 0 && saver_image) { /* nothing to show: the last one off, and let go */
+        lv_image_set_src(saver_image, NULL);
+        if (saver_album_shown >= 0)
+            lib->cover_release(saver_album_shown, SCREEN_W);
+        saver_album_shown = -1;
+    }
+}
 /* The picture, once there is one, and the time: looked at on each pass while it is up. */
 static void saver_tick(void) {
     saver_clock_words();
+    if (lib->now_track() != saver_track)
+        saver_follow();
     if (saver_shown)
         return;
     const lv_image_dsc_t *image = NULL;
@@ -16449,6 +16483,10 @@ static void saver_tick(void) {
         return;
     saver_shown = image;
     lv_image_set_src(saver_image, image);
+    if (!saver_picture && saver_album_shown >= 0 && saver_album_shown != saver_album) /* the last cover, off now */
+        lib->cover_release(saver_album_shown, SCREEN_W);
+    if (!saver_picture)
+        saver_album_shown = saver_album;
     lv_obj_set_pos(saver_image, (SCREEN_W - (int)image->header.w) / 2, saver_picture ? (SCREEN_H - (int)image->header.h) / 2 : 0);
     lv_obj_set_size(saver_image, image->header.w, image->header.h);
     uint32_t color;
@@ -16472,6 +16510,8 @@ void oasis_saver_raise(void) {
     }
     if (!saver_picture)
         saver_album = album;
+    saver_album_shown = -1;
+    saver_track = lib->now_track();
     saver = box(lv_layer_top(), 0, 0, SCREEN_W, SCREEN_H, 0x000000);
     lv_obj_add_flag(saver, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(saver, saver_touched, LV_EVENT_PRESSED, NULL);
@@ -16502,6 +16542,8 @@ void oasis_saver_raise(void) {
     lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
     lv_obj_t *who = label(saver, artist, 32, y + 130, (416 - WD), normal, 0xd8dee8);
     lv_label_set_long_mode(who, LV_LABEL_LONG_DOT);
+    saver_title = name;
+    saver_artist = who;
     lv_obj_t *hint = label(saver, T("Swipe up"), 0, SCREEN_H - 44, SCREEN_W, small, 0xb8c0cc);
     lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
     saver_shown = NULL;
@@ -20471,6 +20513,35 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         for (int i = 0; i < 40 && !saver_shown; i++)
             oasis_update(38);
         capture("saver.ppm");
+        { /* D360: another track while it is up, its title and cover there; then the power sheet takes it away */
+            int was = lib->now_track(), was_album = saver_album;
+            char before[200];
+            snprintf(before, sizeof(before), "%s", lv_label_get_text(saver_title));
+            int to = -1;
+            for (int t = 0; t < lib->count(LIST_TRACKS, -1) && to < 0; t++) {
+                int id = lib->at(LIST_TRACKS, -1, t);
+                if (id != was && lib->album_of((Item){ITEM_TRACK, id}) != was_album)
+                    to = id;
+            }
+            assert(to >= 0);
+            lib->play((Item){ITEM_TRACK, to}, 0);
+            for (int i = 0; i < 40 && (lib->now_track() != saver_track || !saver_shown); i++)
+                oasis_update(38);
+            const char *title;
+            char artist[160];
+            int album = now_playing(&title, artist, sizeof(artist));
+            assert(saver_track == to && !strcmp(lv_label_get_text(saver_title), title) && strcmp(before, title) &&
+                   !strcmp(lv_label_get_text(saver_artist), artist) && saver_album == album && saver_album_shown == album);
+            capture("saver-next.ppm");
+            modal = NONE;
+            assert(oasis_offer_power_menu() && modal == POWER_ASK && !saver);
+            oasis_update(38);
+            oasis_close_power_menu();
+            oasis_update(38);
+            oasis_saver_raise(); /* raised again for what follows, as it was */
+            for (int i = 0; i < 40 && !saver_shown; i++)
+                oasis_update(38);
+        }
         saver_dismiss();
         assert(!saver);
         capture("saver-gone.ppm"); /* its 2 s let the slide finish */
@@ -24388,9 +24459,8 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_power_choice = test_power_choice;
         action(A_ASK_SCAN, 0);
         oasis_update(38);
-        assert(modal == SCAN_ASK && !oasis_offer_power_menu() && modal == NONE);
-        oasis_update(38);
-        assert(oasis_offer_power_menu() && modal == POWER_ASK);
+        /* D360: another sheet closed and the power sheet opened at the same hold */
+        assert(modal == SCAN_ASK && oasis_offer_power_menu() && modal == POWER_ASK);
         oasis_update(38);
         assert(find_text(sheet, "Power off") && find_text(sheet, "Restart") && find_text(sheet, "Cancel"));
         assert(!find_text(sheet, "Restart in SonixOS")); /* with SonixOS gone from the image, no such row */
