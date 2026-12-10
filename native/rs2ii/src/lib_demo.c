@@ -1309,9 +1309,9 @@ static void scan_tick(void) {
     }
     lib_library_changed = true;
 }
-/* Playlists and .m3u files (D154), for the test: two files to read in, and what was asked. */
+/* Playlists and .m3u files (D154), for the test: three files to read in, and what was asked. */
 bool demo_playlist_files, demo_cleared_playlists;
-int demo_exports;
+int demo_exports, demo_imports_many; /* the files the last Import read in together (D356) */
 char demo_imported[400];
 void demo_playlist_back(int p) {
     if (p >= 0 && p < PLAYLIST_COUNT)
@@ -1320,15 +1320,22 @@ void demo_playlist_back(int p) {
 static void playlist_files_set(bool on) { demo_playlist_files = on; }
 static int playlist_importable(LibImportable *out, int max) {
     static const LibImportable FILES[] = {{"Road Trip", "/mnt/sd_0/Road Trip.m3u", LIB_M3U_CARD, false},
-                                          {"Night Drive", "/mnt/sd_0/playlist_data/Night Drive.m3u", LIB_M3U_STOCK, true}};
+                                          {"Night Drive", "/mnt/sd_0/playlist_data/Night Drive.m3u", LIB_M3U_STOCK, true},
+                                          {"Morning Run", "/mnt/sd_0/Playlist/Morning Run.m3u", LIB_M3U_PLAYLIST_FOLDER, false}};
     int n = 0;
-    for (; n < 2 && n < max; n++)
+    for (; n < 3 && n < max; n++)
         out[n] = FILES[n];
     return n;
 }
 static bool playlist_import(const char *path) {
     snprintf(demo_imported, sizeof(demo_imported), "%s", path);
     return true;
+}
+static bool playlist_import_many(const char *const *paths, int n) {
+    demo_imports_many = n;
+    if (n > 0)
+        snprintf(demo_imported, sizeof(demo_imported), "%s", paths[n - 1]);
+    return n > 0;
 }
 static void playlists_export(void) { demo_exports++; }
 static bool clear(bool covers, bool playlists) {
@@ -1807,5 +1814,6 @@ const LibBackend lib_demo = {
     .playlist_files_set = playlist_files_set,
     .playlist_importable = playlist_importable,
     .playlist_import = playlist_import,
+    .playlist_import_many = playlist_import_many,
     .playlists_export = playlists_export,
 };

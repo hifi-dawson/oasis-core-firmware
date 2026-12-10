@@ -1553,3 +1553,26 @@ To install it, turn the player off, then hold the button under the volume knob a
 To install it, turn the player off, then hold Volume up as you power it on.
 To install it, turn the player off, then hold the button marked Next as you power it on.
 To install it, turn the player off, then hold its recovery key as you power it on.
+ALREADY IN YOUR PLAYLISTS
+Import all
+Leaves those already in your playlists as they are
+Importing the playlists
+Those playlists couldn't be imported
+Tap a value to type it exactly.
+From %s to %s
+Range
+Import 1 playlist
+Import %d playlists
+Select all
+Already imported
+Import playlists
+Tick the playlists to import
+Move
+%d moved, %d couldn't be moved
+Moved %d here
+Moved %d to %s
+Delete these %d files and folders, and everything in the folders? They are taken off the card for good.
+Delete these %d files? They are taken off the card for good.
+Moving %d files and folders
+Moving %d files
+%s and %d more

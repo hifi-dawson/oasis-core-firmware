@@ -478,7 +478,7 @@ static void m3u_replayed(void);             /* D162, below */
 static bool m3u_on;
 /* The playlist log being put back on a library copied in (D162): its playlists come and go as it runs. */
 static bool m3u_replaying;
-enum { M3U_CHANGED, M3U_RENAMED, M3U_DELETED, M3U_LOOK, M3U_WRITE_ALL, M3U_EXPORT, M3U_IMPORT, M3U_CLEAR, M3U_CLEAR_DB };
+enum { M3U_CHANGED, M3U_RENAMED, M3U_DELETED, M3U_LOOK, M3U_WRITE_ALL, M3U_EXPORT, M3U_IMPORT, M3U_CLEAR, M3U_CLEAR_DB, M3U_IMPORT_MANY };
 static void playlist_touched(const char *name, bool made) {
     playlists_changed(); /* its count and cover read again (D309) */
     if (m3u_on)
@@ -3254,7 +3254,7 @@ static void scan_poll(void) {
         reset_keeps_covers = false;
     }
     scan_quiet = false;
-    if (m3u_on) /* what a computer did to the Playlist folder, brought in with the rest (D154) */
+    if (m3u_on) /* what a computer did to the Playlist folder (D154) and playlist_data (D351), brought in */
         m3u_ask(M3U_LOOK, NULL);
 }
 static volatile int art_done, art_total;
@@ -3692,6 +3692,9 @@ static struct {
 static int m3u_head, m3u_tail;
 static pthread_mutex_t m3u_job_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t m3u_job_cond = PTHREAD_COND_INITIALIZER;
+/* The files ticked on the Import page (D356), one path a line, waiting for the worker; a job's string has room
+ * for one path, not sixty. Taken whole by the first M3U_IMPORT_MANY to reach it, under the job lock. */
+static char *m3u_import_list;
 static bool m3u_worker_started, m3u_set_once;
 static unsigned m3u_held; /* looks asked for while the log was put back, done after it (D162) */
 static M3uSync m3u;
@@ -3831,6 +3834,36 @@ static void *m3u_worker(void *arg) {
                 changed = true;
             } else
                 snprintf(text, sizeof(text), "That playlist couldn't be read");
+        } else if (op == M3U_IMPORT_MANY) {
+            /* The ticked files (D356), each replacing the playlist of its name, as one alone does; told once. */
+            pthread_mutex_lock(&m3u_job_lock);
+            char *list = m3u_import_list;
+            m3u_import_list = NULL;
+            pthread_mutex_unlock(&m3u_job_lock);
+            int read = 0, failed = 0;
+            for (char *path = list, *next; path && *path; path = next) {
+                next = strchr(path, '\n');
+                if (next)
+                    *next++ = 0;
+                else
+                    next = path + strlen(path);
+                char name[M3U_NAME];
+                int found = 0, total = 0;
+                if (m3u_read_in(path, name, sizeof(name), &found, &total)) {
+                    read++;
+                    if (m3u_on)
+                        m3u_changed(&m3u, name);
+                } else
+                    failed++;
+            }
+            if (list) {
+                changed = read > 0;
+                if (failed)
+                    snprintf(text, sizeof(text), "%d read in, %d couldn't be read", read, failed);
+                else
+                    snprintf(text, sizeof(text), read == 1 ? "1 playlist read in" : "%d playlists read in", read);
+            }
+            free(list);
         } else if (op == M3U_CLEAR) {
             printf("OASIS_M3U cleared: %d playlists and their files\n", m3u_clear(&m3u));
             changed = true;
@@ -3898,8 +3931,18 @@ static void m3u_replayed(void) {
         m3u_ask(M3U_LOOK, NULL);
 }
 static void m3u_setup(const char *data_dir) {
+    static char source[600], source_record[600];
     snprintf(m3u_record, sizeof(m3u_record), "%s/playlist-files.txt", data_dir);
-    m3u = (M3uSync){playlists_dir(), m3u_record, m3u_names, m3u_write, m3u_import, m3u_remove, NULL};
+    /* The stock player's playlist_data beside the Playlist folder, read from only (D351). */
+    snprintf(source, sizeof(source), "%s", playlists_dir());
+    char *slash = strrchr(source, '/');
+    if (slash && (size_t)(slash + 1 - source) + sizeof("playlist_data") <= sizeof(source))
+        snprintf(slash + 1, sizeof(source) - (size_t)(slash + 1 - source), "playlist_data");
+    else
+        source[0] = 0;
+    snprintf(source_record, sizeof(source_record), "%s/playlist-data-files.txt", data_dir);
+    m3u = (M3uSync){playlists_dir(), m3u_record, m3u_names, m3u_write, m3u_import, m3u_remove, NULL,
+                    source[0] ? source : NULL, source[0] ? source_record : NULL};
 }
 /* Turned on: what Oasis has first, then what the card has; the first time, at the start, the card's only. */
 static void playlist_files_set(bool on) {
@@ -3929,6 +3972,29 @@ static int playlist_importable(LibImportable *out, int max) {
 static bool playlist_import(const char *path) {
     m3u_ask(M3U_IMPORT, path);
     return m3u.folder != NULL;
+}
+static bool playlist_import_many(const char *const *paths, int n) {
+    if (!m3u.folder || n <= 0)
+        return false;
+    size_t size = 1;
+    for (int i = 0; i < n; i++)
+        size += strlen(paths[i]) + 1;
+    pthread_mutex_lock(&m3u_job_lock);
+    size_t had = m3u_import_list ? strlen(m3u_import_list) : 0; /* asked again before the worker took the last */
+    char *list = realloc(m3u_import_list, had + size + 1);
+    if (list) {
+        char *at = list + had;
+        if (had)
+            *at++ = '\n';
+        for (int i = 0; i < n; i++)
+            at += sprintf(at, i ? "\n%s" : "%s", paths[i]);
+        m3u_import_list = list;
+    }
+    pthread_mutex_unlock(&m3u_job_lock);
+    if (!list)
+        return false;
+    m3u_ask(M3U_IMPORT_MANY, NULL);
+    return true;
 }
 static void playlists_export(void) { m3u_ask(M3U_EXPORT, NULL); }
 
@@ -6846,6 +6912,7 @@ const LibBackend lib_sonix = {
     .playlist_files_set = playlist_files_set,
     .playlist_importable = playlist_importable,
     .playlist_import = playlist_import,
+    .playlist_import_many = playlist_import_many,
     .playlists_export = playlists_export,
 };
 

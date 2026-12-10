@@ -8,6 +8,8 @@
 #include "src/system/audio/speed.h"
 #include "src/system/audio/swvolume.h"
 #include "src/system/audio/darwin.h"
+#include "src/system/audio/darwinvol.h"
+#include "src/system/audio/usbaudio.h"
 #include "src/system/audio/es9069q.h"
 #include "src/system/audio/eq.h"
 #include "src/system/audio/decimate.h"
@@ -453,6 +455,13 @@ static long paused_device_close_ms(void) { return output_is_bluetooth() ? 0 : PA
 static volatile bool paused_release_wanted;
 
 bool audio_output_is_bluetooth(void) { return output_is_bluetooth(); }
+
+// The trim HiBy 1.3's law takes off the samples (darwinvol.c): only on the RS2
+// II's jacks, where the chip is the rest of the level. Over USB-C or Bluetooth
+// the chip is not in the path.
+static bool darwin_trim_applies(void) {
+	return alsa_board_is_darwin() && darwin_volume_fine() && !output_is_bluetooth() && !usbaudio_active();
+}
 
 // DRE: the codec powers up with it on, so only "off" needs writing, after each
 // open or prepare of the wired output and before the stream starts on its full
@@ -3101,6 +3110,16 @@ static void play_wav_file(const char *filepath) {
 			}
 		}
 
+		// The RS2 II's trim between the chip's steps, on its jacks (darwinvol.c).
+		if (darwin_trim_applies()) {
+			int samples = (int)frames_to_write * info.channels;
+			if (info.out_bits == 16) {
+				darwin_trim_apply_s16((short *)buffer, samples, info.channels, info.sample_rate);
+			} else {
+				darwin_trim_apply_s32((int32_t *)buffer, samples, info.channels, info.sample_rate);
+			}
+		}
+
 		if (harmonic_applies(pcm_handle)) {
 			int samples = (int)frames_to_write * info.channels;
 			if (info.out_bits == 16) {
@@ -3885,6 +3904,17 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			}
 		}
 
+		// The RS2 II's trim between the chip's steps, under the same rule: a DoP
+		// stream plays at the chip's step, and the level shown says so.
+		if (!passthrough && darwin_trim_applies()) {
+			int samples = (int)frames_read * channels;
+			if (out_bits == 32) {
+				darwin_trim_apply_s32((int32_t *)buffer, samples, channels, sample_rate);
+			} else {
+				darwin_trim_apply_s16((short *)buffer, samples, channels, sample_rate);
+			}
+		}
+
 		// The Darwin harmonics, under the same rule again: a DoP word with its
 		// negative half scaled is not DSD any more.
 		if (!passthrough && harmonic_applies(pcm_handle)) {
@@ -4163,6 +4193,11 @@ int audio_init(void) {
 	growfile_set_reader_abort_cb(playback_reader_should_abort);
 	playback_wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
 
+	// The RS2 II's saved levels moved to the volume law its card has, by
+	// level, before the first one is used (darwinvol.h).
+	if (alsa_board_is_darwin()) {
+		darwin_volume_settle();
+	}
 	set_volume_percent(40); // a sane, audible default on the new dB taper
 	auto_set_output();
 

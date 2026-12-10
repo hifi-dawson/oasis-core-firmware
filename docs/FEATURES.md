@@ -59,6 +59,7 @@ How to read it:
 
 - Oasis's own playlists: add to, make new, rename, delete, remove and move tracks (D30, D41). Seven orders, Manual arranged by dragging (D32, D157). Play in order or shuffled (D128).
 - **Kept in step with `.m3u` files** in the card's Playlist folder both ways, on unless changed (D154): a change on the player is written to the file; a file added, changed or removed on a computer is read in at the next look.
+- **The stock player's `playlist_data` read too**, one way, with that setting (D351): a file new or changed there is read in at the next look; Oasis never writes or deletes anything in it.
 - **Playlist cover**, in each playlist's menu: no cover, the first track's album cover (the default), or a JPEG or PNG chosen through Files and cut to its centre square; shown in the Playlists list and on a pin on Home (D267; tried on the RS2 II).
 - Playlists, favourites, plays, history and star ratings follow a song or folder moved with Files (D229, D290).
 - **Star ratings** (D290; PC only): five stars in a track's menu, kept by Oasis and carried both ways by DAP sync.
@@ -83,7 +84,7 @@ How to read it:
 ## Files
 
 - The card as folders, from Home (D82): audio plays with its folder queued; text and pictures open.
-- **Delete and move** files and folders, from a hold on a row (D229): Delete always asks first, saying what goes; Move walks the same pages to the folder it goes to. Oasis's own folders are never offered. Afterwards the library reads only what changed, quietly. Tried on the RS2 II. Since D280 a delete also takes its files out of the queue, and a change in the Podcast folder goes to the episodes' own index rather than a music scan (built and tested on the PC, not yet tried on a player). Move to Music, Audiobooks or Podcasts puts a file or folder in the card's own folder for it in one step, making it if needed (D321; built and tested on the PC, not yet tried on a player).
+- **Delete and move** files and folders, several at once: a hold on a row ticks it and shows a tick box on every row, a tap ticks more, and the bar at the foot moves or deletes those ticked (D358). From D229: Delete always asks first, saying what goes; Move walks the same pages to the folder it goes to. Oasis's own folders are never offered. Afterwards the library reads only what changed, quietly. Tried on the RS2 II. Since D280 a delete also takes its files out of the queue, and a change in the Podcast folder goes to the episodes' own index rather than a music scan (built and tested on the PC, not yet tried on a player). Move to Music, Audiobooks or Podcasts puts a file or folder in the card's own folder for it in one step, making it if needed (D321; built and tested on the PC, not yet tried on a player).
 
 ## Settings, the pull-down and the look
 
@@ -116,7 +117,7 @@ How to read it:
 - **DSD output**: DoP or PCM (D170).
 - **Line out** (D193): a switch in Music settings and a pull-down tile. It asks first, holds the volume at the line level, ends by itself when the jack changes, and is refused with nothing in the jack or on Bluetooth. The 4.4 mm socket only on the RS2 II, as stock has it. On the AP80 Pro Max it was tried from the old `feature/ap80-line-out`; the unit runs `main`'s code since 2026-11-14, and its own line out has not been tried there yet. The tile and the refusal over Bluetooth are not yet tried on a player.
 - **Replay gain**: off, track, album, or track when shuffled (D114); a page of its own (D149), with a pre-amp of -12 to +12 dB (D287; PC only). Tracks without it are measured on the player while it charges, by ReplayGain 2.0's rules, and kept in Oasis's database or written into FLAC and MP3 tags as chosen (D148, D149, D152, D161).
-- **Equalizer, parametric EQ and MSEB** on Sonix's engines, with presets kept by Oasis; parametric presets in Equalizer APO's format, so AutoEq's files load as they are (D78, D79, D84). AutoEq's online search is left out.
+- **Equalizer, parametric EQ and MSEB** on Sonix's engines, with presets kept by Oasis; parametric presets in Equalizer APO's format, so AutoEq's files load as they are (D78, D79, D84). Every band and value (the Equalizer's and MSEB's bands, the parametric frequency, gain, Q and pre-gain) is typed on a keypad, with no slider (D353 to D355). AutoEq's online search is left out.
 - **Channel balance** and a **volume limit** for each output (D114).
 - **Playback**: gapless, crossfade 1 to 12 s, resume where you left off, volume at start (D168).
 

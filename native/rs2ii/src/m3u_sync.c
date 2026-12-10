@@ -200,6 +200,73 @@ static bool has(char (*names)[M3U_NAME], int n, const char *name) {
             return true;
     return false;
 }
+/* The source folder, read from only (D351). Its record is kept by file, as two files there may give one
+ * name (a .m3u and a .m3u8): one changed is read in, the other left as read. The first look at a card
+ * whose folder has files takes a file named for a playlist that is already there as read: the playlist
+ * may be that file's, imported and changed in Oasis since, and is not to go back to the file. */
+static void note_read(const M3uSync *src, Record *seen, const char *name, const char *file) {
+    long long size, mtime;
+    Kept *k = by_file(seen, file);
+    if (!stamp(src, file, &size, &mtime)) {
+        if (k)
+            drop(seen, k);
+        return;
+    }
+    if (!k && seen->n < ITEMS_MAX)
+        k = &seen->k[seen->n++];
+    if (!k)
+        return;
+    snprintf(k->name, sizeof(k->name), "%s", name);
+    snprintf(k->file, sizeof(k->file), "%s", file);
+    k->size = size;
+    k->mtime = mtime;
+}
+static void look_source(const M3uSync *s, Record *r, M3uLook *done) {
+    static char names[ITEMS_MAX][M3U_NAME];
+    static char files[ITEMS_MAX][M3U_NAME + 8];
+    M3uSync src = *s;
+    src.folder = s->source;
+    src.record = s->source_record;
+    bool first = access(src.record, F_OK) != 0;
+    Record seen = load(&src);
+    if (!seen.k)
+        return;
+    int n = s->names(names, ITEMS_MAX, s->user), nf = 0;
+    DIR *d = opendir(src.folder);
+    for (struct dirent *e; d && nf < ITEMS_MAX && (e = readdir(d));)
+        if (is_list(e->d_name) && strlen(e->d_name) < sizeof(files[0]))
+            snprintf(files[nf++], sizeof(files[0]), "%s", e->d_name);
+    if (d)
+        closedir(d);
+    /* Gone from the folder: forgotten, its playlist kept. */
+    for (int i = seen.n - 1; i >= 0; i--) {
+        long long size, mtime;
+        if (!stamp(&src, seen.k[i].file, &size, &mtime))
+            drop(&seen, &seen.k[i]);
+    }
+    for (int i = 0; i < nf; i++) {
+        long long size, mtime;
+        if (!stamp(&src, files[i], &size, &mtime))
+            continue;
+        Kept *k = by_file(&seen, files[i]);
+        if (k && same(k, size, mtime))
+            continue;
+        char stem[M3U_NAME], path[1024], name[M3U_NAME];
+        stem_of(files[i], stem, sizeof(stem));
+        if (first && has(names, n, stem)) {
+            note_read(&src, &seen, stem, files[i]);
+            continue;
+        }
+        snprintf(path, sizeof(path), "%s/%s", src.folder, files[i]);
+        if (s->import(path, name, sizeof(name), s->user)) {
+            note_read(&src, &seen, name, files[i]);
+            done->imported++;
+            done->written += write_one(s, r, name); /* its file in the kept folder follows */
+        }
+    }
+    save(&src, &seen);
+    free(seen.k);
+}
 M3uLook m3u_look(const M3uSync *s) {
     static char names[ITEMS_MAX][M3U_NAME];
     static char files[ITEMS_MAX][M3U_NAME + 8];
@@ -248,6 +315,9 @@ M3uLook m3u_look(const M3uSync *s) {
             done.imported++;
         }
     }
+    /* Then the source: after the kept folder, so where both changed one playlist the source's wins. */
+    if (s->source && s->source_record)
+        look_source(s, &r, &done);
     /* Playlists with no file yet: written out. */
     n = s->names(names, ITEMS_MAX, s->user);
     for (int i = 0; i < n; i++)

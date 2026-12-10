@@ -280,7 +280,8 @@ enum {
     RECENTLY_ADDED, /* every album, the newest first (D323) */
     PICK_PAGE,      /* music picked on the player (D327, picks_pages.inc): the libraries */
     PICK_LIBRARY,   /* id: how deep in one, its place in pk_places */
-    PICK_SEND       /* what is picked, and sending it */
+    PICK_SEND,      /* what is picked, and sending it */
+    PARAM_VALUE_PAGE /* id: a parametric value typed on a keypad (D353), as A_PARAM_BAND's PARAM_KEYPAD values say */
 };
 enum { NONE, CONTEXT, SHADE, PLAYLIST_PICKER, QUEUE_CONTEXT, ADD_PIN, CLEAR_QUEUE, DELETE_PLAYLIST, SCAN_ASK, CLEAR_ASK,
        CHAPTERS, CARD_ASK, POWER_ASK, SOUND_DELETE_ASK, UPDATE_ASK, FIRMWARE_ASK, RESET_ASK, RG_ALL_ASK, BACKUP_ASK,
@@ -358,7 +359,7 @@ enum {
     A_BACKUP_RESTORE, /* v: 1 with the library */
     A_BACKUP_DELETE,
     A_PLAYLIST_FILES, /* D154 */
-    A_PLAYLIST_IMPORT, /* v: the file's place in the list */
+    A_PLAYLIST_IMPORT, /* v: the file's place in the list, its tick turned; IMPORT_ALL, every tick; IMPORT_TICKED, read in (D356) */
     A_PLAYLISTS_EXPORT,
     A_CLEAR_PLAYLISTS, /* the Clear sheet's tick */
     A_TICK_START,  /* D155; v: the row */
@@ -2789,10 +2790,16 @@ static int mini_width(void) {
 static void pick_bar(void);
 static bool files_moving_shown(void);
 static void move_bar(void);
+static bool files_ticking(void);    /* D358, below */
+static void files_pick_bar(void);
 static void bottom(void) {
     mini_bar = mini_track = mini_fill = tick_bar = NULL;
     if (ticking()) {
         pick_bar();
+        return;
+    }
+    if (files_ticking()) { /* Files' own ticks (D358): the same bar, its own actions */
+        files_pick_bar();
         return;
     }
     if (files_moving_shown()) { /* in the mini player's place while a folder is found for it (D229) */
@@ -2916,10 +2923,10 @@ static int widest_word(const char *text, const lv_font_t *f) {
     }
     return widest;
 }
-static void tick_tile(lv_obj_t *bar, int slot, int slots, int icon, const char *words, int a) {
+/* A tile of the bar: on with something ticked, faint and not to be tapped with nothing; a and v its action. */
+static void tick_tile_at(lv_obj_t *bar, int slot, int slots, int icon, const char *words, bool on, int a, int v) {
     int w = (448 - SW) / slots, h = tick_tile_h();
-    bool on = ticks.ticked > 0; /* none ticked: nothing to do yet */
-    lv_obj_t *t = quiet(button(bar, "", 4 + slot * w, 56, w, h, A_TICKS, a - A_TICK_ALL));
+    lv_obj_t *t = quiet(button(bar, "", 4 + slot * w, 56, w, h, a, v));
     lv_obj_set_style_radius(t, R_CONTROL, 0);
     lv_obj_set_clickable(t, on);
     icon_at(t, icon, (w - 32) / 2, tick_words() ? 8 : (h - 32) / 2, on ? accent : faint);
@@ -2933,6 +2940,9 @@ static void tick_tile(lv_obj_t *bar, int slot, int slots, int icon, const char *
     lv_obj_t *l = label(t, words, (w - width) / 2, 44, width, tiny, on ? ink : faint);
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_height(l, 2 * lv_font_get_line_height(tiny)); /* two lines at most; past that, cut short and found */
+}
+static void tick_tile(lv_obj_t *bar, int slot, int slots, int icon, const char *words, int a) {
+    tick_tile_at(bar, slot, slots, icon, words, ticks.ticked > 0 /* none ticked: nothing to do yet */, A_TICKS, a - A_TICK_ALL);
 }
 static void pick_bar(void) {
     lv_obj_t *b = box(root, 12, tick_bar_y(), (456 - SW), 56 + tick_tile_h() + 8, raised);
@@ -5834,7 +5844,7 @@ static void volume_limit_page(void) {
         label(card, T(OUTPUT_NAMES[i]), 16, row + 6, SLIDER_NAME_W, small, on ? ink : muted);
         limit_values[i] = label(card, text, (260 - WD), row + 6, 156, small, muted);
         lv_obj_set_style_text_align(limit_values[i], LV_TEXT_ALIGN_RIGHT, 0);
-        lv_obj_t *slider = sound_slider(card, 18, row + 48, (396 - WD), LIB_LIMIT_LEAST, 100, limits[i], false, on);
+        lv_obj_t *slider = sound_slider(card, 18, row + 48, (396 - WD), oasis_volume_limit_least, 100, limits[i], false, on);
         lv_obj_add_event_cb(slider, limit_slid, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)i);
         lv_obj_add_event_cb(slider, limit_lifted, LV_EVENT_RELEASED, (void *)(intptr_t)i);
         if (!on)
@@ -5852,6 +5862,34 @@ static const int CROSSFADE_SECONDS[7] = {0, 1, 2, 3, 5, 8, 12};
 static const char *const DSD_OUTPUTS[2] = {"DoP", "PCM"}; /* D170: as the converter's own DSD, or converted */
 static const char *const START_VOLUMES[6] = {"Last used", "10%", "20%", "30%", "40%", "50%"};
 static const int START_PERCENTS[6] = {0, 10, 20, 30, 40, 50};
+/* The choices as drawn: the six, and a level that is none of them, as a conversion to the RS2 II's 100 steps makes
+ * of 10% (5, at the same level, D357), shown as itself rather than as a neighbour it is not. */
+static int start_choices[7], start_choice_count;
+static const char *start_choice_words[7];
+static char start_choice_own[8];
+static int start_choices_make(int now) {
+    int at = -1;
+    start_choice_count = 0;
+    for (int i = 0; i < 6; i++) {
+        if (at < 0 && now > 0 && START_PERCENTS[i] > now) { /* a level between two choices, or under the first */
+            snprintf(start_choice_own, sizeof(start_choice_own), "%d%%", now);
+            at = start_choice_count;
+            start_choices[start_choice_count] = now;
+            start_choice_words[start_choice_count++] = start_choice_own;
+        }
+        if (START_PERCENTS[i] == now)
+            at = start_choice_count;
+        start_choices[start_choice_count] = START_PERCENTS[i];
+        start_choice_words[start_choice_count++] = START_VOLUMES[i];
+    }
+    if (at < 0 && now > 0) { /* above the last */
+        snprintf(start_choice_own, sizeof(start_choice_own), "%d%%", now);
+        at = start_choice_count;
+        start_choices[start_choice_count] = now;
+        start_choice_words[start_choice_count++] = start_choice_own;
+    }
+    return at < 0 ? 0 : at;
+}
 static int nearest_choice(const int *values, int n, int v) { /* a value set elsewhere, shown as the closest choice */
     int best = 0;
     for (int i = 1; i < n; i++)
@@ -5999,26 +6037,58 @@ static int backup_sheet_top(void) {
     int top = 86 + size.y + 14;
     return top < 196 ? 196 : top;
 }
-/* Import a playlist (D154): the .m3u files on the card that can be read in, each named for where it is. */
+/* Import a playlist (D154): the .m3u files on the card that can be read in. One list, by name, each with a tick box,
+ * and one ticked already in your playlists says so under its name; Select all over them, and the button above reads in
+ * those ticked, together (D356). */
 #define IMPORTABLE_MAX 60
+enum { IMPORT_ALL = -1, IMPORT_TICKED = -2 };
 static LibImportable importable[IMPORTABLE_MAX];
 static int importable_count;
+static bool import_ticked[IMPORTABLE_MAX];
+static int import_ticks(void) {
+    int n = 0;
+    for (int i = 0; i < importable_count; i++)
+        n += import_ticked[i];
+    return n;
+}
 static void playlist_import_page(void) {
+    int had = importable_count;
     importable_count = lib->playlist_importable ? lib->playlist_importable(importable, IMPORTABLE_MAX) : 0;
+    if (importable_count != had) /* the card changed under the page: no tick left on another file */
+        memset(import_ticked, 0, sizeof(import_ticked));
     if (!importable_count) {
         empty_state(0, T("No playlists to import."), T("Put .m3u files at the top of the card, or in its Playlist folder."));
         return;
     }
-    Group g = group(body, 0);
-    for (int i = 0; i < importable_count; i++) {
-        char sub[160];
-        const char *where = importable[i].where == LIB_M3U_CARD              ? T("At the top of the card")
-                            : importable[i].where == LIB_M3U_PLAYLIST_FOLDER ? T("In the Playlist folder")
-                                                                            : T("From the stock player's playlists");
-        snprintf(sub, sizeof(sub), importable[i].exists ? "%s · %s" : "%s", where, T("Replaces the playlist of this name"));
-        grow(&g, IC_PLAYLIST, importable[i].name, sub, END_NONE, false, NULL, A_PLAYLIST_IMPORT, i);
+    int ticked = import_ticks();
+    char text[48];
+    if (ticked)
+        say(text, sizeof(text), ticked == 1 ? T("Import 1 playlist") : T("Import %d playlists"), ticked);
+    else
+        snprintf(text, sizeof(text), "%s", T("Import"));
+    lv_obj_t *go = button(body, text, 0, 0, (432 - WD), 56, A_PLAYLIST_IMPORT, IMPORT_TICKED);
+    if (ticked)
+        primary(go);
+    else { /* nothing to read in yet: there, not lit */
+        lv_obj_t *words = lv_obj_get_child(go, 0);
+        if (words)
+            lv_obj_set_style_text_color(words, lv_color_hex(faint), 0);
     }
-    note(T("Tracks are found by their paths, or by their file names where a path is not on this card."), group_end(&g));
+    Group g = group(body, 72);
+    if (importable_count > 1) {
+        int top = g.y; /* the row's height is where the group has got to since */
+        lv_obj_t *all = grow(&g, UNDER_ICON, T("Select all"), NULL, END_NONE, false, NULL, A_PLAYLIST_IMPORT, IMPORT_ALL);
+        bool every = ticked == importable_count;
+        small_icon(all, every ? IC_BOX_CHECK : IC_BOX, 20, (g.y - top - 24) / 2, every ? accent : muted);
+    }
+    for (int i = 0; i < importable_count; i++) {
+        int top = g.y;
+        lv_obj_t *row = grow(&g, UNDER_ICON, importable[i].name, importable[i].exists ? T("Already imported") : NULL, END_NONE,
+                             false, NULL, A_PLAYLIST_IMPORT, i);
+        small_icon(row, import_ticked[i] ? IC_BOX_CHECK : IC_BOX, 20, (g.y - top - 24) / 2,
+                   import_ticked[i] ? accent : muted);
+    }
+    group_end(&g);
 }
 bool oasis_offer_backup(void) {
     if (modal)
@@ -6174,9 +6244,10 @@ static void music_settings(void) {
     /* Line out (D193): the jack at the fixed line level, for an amplifier; asked about before it goes on. */
     grow(&g, IC_SPEAKER, T("Line out"), T("The jack at a fixed full level, for an amplifier"), END_SWITCH,
          lib->play_setting(PLAY_LINEOUT) == 1, NULL, A_PLAY_SWITCH, PLAY_LINEOUT);
-    if (oasis_alone) /* a guest starts at SonixOS's level */
-        dropdown(&g, IC_VOLUME, T("Volume at start"), START_VOLUMES, 6,
-                 nearest_choice(START_PERCENTS, 6, lib->play_setting(PLAY_START_VOLUME)), DROP_START_VOLUME, A_PLAY_CHOICE);
+    if (oasis_alone) { /* a guest starts at SonixOS's level */
+        int at = start_choices_make(lib->play_setting(PLAY_START_VOLUME));
+        dropdown(&g, IC_VOLUME, T("Volume at start"), start_choice_words, start_choice_count, at, DROP_START_VOLUME, A_PLAY_CHOICE);
+    }
     y = group_end(&g);
     section(body, T("PLAYBACK"), y);
     g = group(body, y + 28);
@@ -7215,11 +7286,15 @@ static void clock_settings(void) {
                     : T("There is no network on this player, so it keeps this time itself, and across a power off."),
          y + 72);
 }
-/* The equalizers (D78): a switch, the presets, ten sliders. The value beside a
- * slider moves with the finger; the graphic one's band is set as it lifts, as
- * each set is a write of the settings file, and MSEB's is heard as it moves. */
+/* Typing a value (D353): A_PARAM_BAND's values from PARAM_KEYPAD on open the keypad, as the actions enum is full.
+ * A parametric value's id is its band times PARAM_ROWS plus its row, the pre-gain's PARAM_ROW_PREAMP; an
+ * equalizer's band is SOUND_TYPING on: its kind times SOUND_BANDS plus the band (D355). */
+#define PARAM_KEYPAD 100
+#define SOUND_TYPING 40
+/* The equalizers (D78): a switch, the presets, a row for each of the ten bands, its value at the
+ * row's end and typed on the keypad (D355), set at Done as one write of the settings file. */
 static int naming_sound = -1; /* the kind a preset is being named for, or -1 */
-static lv_obj_t *sound_values[SOUND_BANDS], *sound_level;
+static lv_obj_t *sound_level;
 static char sound_names[SOUND_PRESETS_MAX][SOUND_PRESET_NAME];
 static int sound_name_count, sound_deleting;
 static void sound_value_words(char *out, size_t size, int kind, int v) {
@@ -7238,22 +7313,6 @@ static void sound_level_words(int kind) {
     else if (s.headroom_tenths > 0)
         snprintf(text, sizeof(text), T("The overall level rises %d.%d dB, to make up for what is cut."), tenths / 10, tenths % 10);
     lv_label_set_text(sound_level, text);
-}
-static void sound_slid(lv_event_t *e) {
-    int packed_band = (int)(intptr_t)lv_event_get_user_data(e), kind = packed_band >> 8, band = packed_band & 0xff;
-    int v = (int)lv_slider_get_value(lv_event_get_target(e));
-    char text[16];
-    sound_value_words(text, sizeof(text), kind, v);
-    if (sound_values[band])
-        lv_label_set_text(sound_values[band], text);
-    if (kind == SOUND_MSEB)
-        lib->sound_band(kind, band, v);
-}
-static void sound_lifted(lv_event_t *e) {
-    int packed_band = (int)(intptr_t)lv_event_get_user_data(e), kind = packed_band >> 8, band = packed_band & 0xff;
-    lib->sound_band(kind, band, (int)lv_slider_get_value(lv_event_get_target(e)));
-    lib->sound_commit(kind);
-    sound_level_words(kind);
 }
 /* Off, they go grey: moving one changes nothing heard. */
 static lv_obj_t *sound_slider(lv_obj_t *card, int x, int y, int w, int min, int max, int value, bool centred, bool on) {
@@ -7286,32 +7345,16 @@ static void sound_page(int kind) {
     grow(&g, IC_PLAYLIST, T("Presets"), NULL, END_VALUE, false, s.preset[0] ? s.preset : flat ? T("Flat") : T("Custom"), A_SOUND_PRESETS, kind);
     if (kind == SOUND_MSEB) {
         int chosen = s.range == 20 ? 0 : s.range == 40 ? 1 : 2;
-        dropdown(&g, IC_GAUGE, T("Slider range"), MSEB_RANGES, 3, chosen, DROP_MSEB_RANGE, A_SOUND_RANGE);
+        dropdown(&g, IC_GAUGE, T("Range"), MSEB_RANGES, 3, chosen, DROP_MSEB_RANGE, A_SOUND_RANGE);
     }
     int y = group_end(&g);
-    int row_h = kind == SOUND_EQ ? 52 : 74;
-    lv_obj_t *card = box(body, 0, y, (432 - WD), SOUND_BANDS * row_h + 12, surface);
-    card_shape(card);
-    /* At 320 an equalizer band's name and value take less room, the slider the rest: 128 px, not 96, where the value's
-     * 76 px column left a gap as wide as the word (D233). */
-    int name_w = WD > 120 ? 44 : 52, value_w = WD > 120 ? 56 : 76, eq_x = 20 + name_w;
+    g = group(body, y);
     for (int i = 0; i < SOUND_BANDS; i++) {
-        int top = 6 + i * row_h;
         char text[16];
         sound_value_words(text, sizeof(text), kind, s.value[i]);
-        label(card, s.label[i], 16, kind == SOUND_EQ ? top + (row_h - lv_font_get_line_height(small)) / 2 : top + 8,
-              kind == SOUND_EQ ? name_w : WD > 120 ? SLIDER_NAME_W : (300 - WD), small, kind == SOUND_EQ || !s.enabled ? muted : ink);
-        sound_values[i] = label(card, text, (416 - value_w - WD), kind == SOUND_EQ ? top + (row_h - lv_font_get_line_height(small)) / 2 : top + 8,
-                                value_w, small, muted);
-        lv_obj_set_style_text_align(sound_values[i], LV_TEXT_ALIGN_RIGHT, 0);
-        lv_obj_t *slider = sound_slider(card, kind == SOUND_EQ ? eq_x : 18, kind == SOUND_EQ ? top + 23 : top + 50,
-                                        kind == SOUND_EQ ? (416 - value_w - 12) - eq_x - WD : (396 - WD), s.min, s.max, s.value[i], true,
-                                        s.enabled);
-        void *packed_band = (void *)(intptr_t)(kind << 8 | i);
-        lv_obj_add_event_cb(slider, sound_slid, LV_EVENT_VALUE_CHANGED, packed_band);
-        lv_obj_add_event_cb(slider, sound_lifted, LV_EVENT_RELEASED, packed_band);
+        grow(&g, NO_ICON, s.label[i], NULL, END_VALUE, false, text, A_PARAM_BAND, PARAM_KEYPAD + SOUND_TYPING + kind * SOUND_BANDS + i);
     }
-    y += SOUND_BANDS * row_h + 12 + 12;
+    y = group_end(&g);
     g = group(body, y);
     grow(&g, IC_RESTART, T("Reset to flat"), NULL, END_NONE, false, NULL, A_SOUND_RESET, kind);
     y = group_end(&g);
@@ -7371,12 +7414,30 @@ static char file_held[1600], file_moving[1600];
 static bool file_held_dir, file_moving_dir, files_scan_owed;
 static int file_held_count; /* the files in a folder to be deleted, as many as FILE_COUNT_MAX */
 static int file_held_episode = -1; /* the file held is a podcast episode's, from its sheet (D280) */
+/* Ticking in Files (D358): a hold on a row starts it, that row ticked and a tick box in place of each row's icon; a tap
+ * then ticks or unticks a row rather than opening it, and the bar at the foot moves or deletes what is ticked. The
+ * ticks are this folder's rows as they were read: going to another folder ends them, as does any move or delete. */
+static struct {
+    bool on;
+    int id, count, ticked;
+    bool *bits;
+    lv_obj_t **boxes; /* each row's tick box once built, turned where it is */
+} files_ticks;
+/* What the bar's Move or Delete is about when more than one is ticked: their paths and which are folders. One alone
+ * is held as a hold held one before D358 (file_held), and its move or delete is that one's. */
+static struct {
+    int n;
+    char **paths;
+    bool *dirs;
+} file_many;
+static bool file_moving_many; /* the move under way is file_many's */
 #define FILE_COUNT_MAX 9999
 /* The things done to a file or folder, as A_FILE_OPEN's value (the actions are full): past any place in a folder.
  * With them a playlist's cover (D267), which is a file chosen here: its menu, then what it shows, COVER_NONE on in the
  * order of PLAYLIST_COVER_*. */
 enum { FILE_OP_MOVE = 1 << 20, FILE_OP_DELETE, FILE_OP_DELETE_SURE, FILE_OP_HERE, FILE_OP_CANCEL, FILE_OP_COVER_MENU,
        FILE_OP_COVER_NONE, FILE_OP_COVER_FIRST, FILE_OP_COVER_IMAGE,
+       FILE_OP_TICK_ALL, FILE_OP_TICK_END, FILE_OP_TICKED_MOVE /* the ticks' bar (D358) */,
        FILE_OP_TO_TOP /* + LIB_TOP_*: into the card's Music, Audiobooks or Podcasts (D321) */ };
 /* An episode's Delete, from its sheet (D280): the episode's number past this, its file then held as a hold in Files holds one. */
 #define FILE_OP_EPISODE (1 << 21)
@@ -7419,7 +7480,136 @@ static bool file_kept(const char *path) {
     size_t len = strcspn(top, "/");
     return (len == 6 && !strncasecmp(top, ".oasis", 6)) || (len == 11 && !strncasecmp(top, ".oasis-sync", 11));
 }
-/* A hold on a row (D229): what can be done with it. */
+static bool files_ticking(void) {
+    return files_ticks.on && route.page == FILES && route.id == files_ticks.id;
+}
+static void files_many_free(void) {
+    for (int i = 0; i < file_many.n; i++)
+        free(file_many.paths[i]);
+    free(file_many.paths);
+    free(file_many.dirs);
+    memset(&file_many, 0, sizeof(file_many));
+}
+/* The ticks gone, and what was taken from them with them unless it is being moved: nothing left over is ever what a
+ * later delete (an episode's, D280) or sheet is about. */
+static void files_ticks_end(void) {
+    free(files_ticks.bits);
+    free(files_ticks.boxes);
+    memset(&files_ticks, 0, sizeof(files_ticks));
+    if (!file_moving_many)
+        files_many_free();
+}
+/* The sheet and the question are about several: taken from the ticks, and only while ticking. */
+static bool files_many_asked(void) {
+    return file_many.n > 1 && files_ticking() && file_held_episode < 0;
+}
+static bool files_row_kept(int i) {
+    char folder[1280], path[1600];
+    files_folder(route.id, folder, sizeof(folder));
+    snprintf(path, sizeof(path), "%s/%s", folder, files_list.entries[i].name);
+    return file_kept(path);
+}
+/* The rows that can be ticked: all but Oasis's own folders (D229). */
+static int files_tickable(void) {
+    int n = 0;
+    for (int i = 0; i < files_ticks.count && i < files_list.count; i++)
+        n += !files_row_kept(i);
+    return n;
+}
+/* A row ticked or not, its box turned if it is built. False for one of Oasis's own folders, never ticked. */
+static bool files_tick_set(int i, bool on) {
+    if (i < 0 || i >= files_ticks.count || i >= files_list.count || files_ticks.bits[i] == on)
+        return true;
+    if (on && files_row_kept(i))
+        return false;
+    files_ticks.bits[i] = on;
+    files_ticks.ticked += on ? 1 : -1;
+    lv_obj_t *box = files_ticks.boxes ? files_ticks.boxes[i] : NULL;
+    if (box) {
+        lv_image_set_src(box, &icon_small_images[on ? IC_BOX_CHECK : IC_BOX]);
+        lv_obj_set_style_image_recolor(box, lv_color_hex(on ? accent : muted), 0);
+    }
+    return true;
+}
+/* A tap or a hold on a row while ticking: it and the bar drawn again where they are, the folder not read again. */
+static void files_tick_row(int i) {
+    if (i < 0 || i >= files_ticks.count)
+        return;
+    if (!files_tick_set(i, !files_ticks.bits[i])) {
+        tell(T("Oasis keeps its own files there"));
+        return;
+    }
+    if (tick_bar)
+        lv_obj_delete(tick_bar); /* never from the bar's own buttons: a row was touched */
+    tick_bar = NULL;
+    files_pick_bar();
+}
+/* The ticked rows taken for the bar's Move or Delete: one alone held as a hold held one, more in file_many (their
+ * first in file_held too, for what looks only at it). False with none ticked. */
+static bool files_take_ticked(void) {
+    files_many_free();
+    if (!files_ticking() || !files_ticks.ticked)
+        return false;
+    char folder[1280];
+    files_folder(route.id, folder, sizeof(folder));
+    int n = files_ticks.ticked;
+    if (n > 1) {
+        file_many.paths = calloc((size_t)n, sizeof(char *));
+        file_many.dirs = calloc((size_t)n, sizeof(bool));
+        if (!file_many.paths || !file_many.dirs) {
+            files_many_free();
+            return false;
+        }
+    }
+    int k = 0;
+    for (int i = 0; i < files_ticks.count && i < files_list.count && k < n; i++) {
+        if (!files_ticks.bits[i])
+            continue;
+        if (n == 1 || !k) {
+            snprintf(file_held, sizeof(file_held), "%s/%s", folder, files_list.entries[i].name);
+            file_held_dir = files_list.entries[i].dir;
+        }
+        if (n > 1) {
+            size_t size = strlen(folder) + strlen(files_list.entries[i].name) + 2;
+            file_many.paths[k] = malloc(size);
+            if (!file_many.paths[k]) {
+                file_many.n = k;
+                files_many_free();
+                return false;
+            }
+            snprintf(file_many.paths[k], size, "%s/%s", folder, files_list.entries[i].name);
+            file_many.dirs[k] = files_list.entries[i].dir;
+            file_many.n = k + 1;
+        }
+        k++;
+    }
+    file_held_episode = -1;
+    return k > 0;
+}
+/* The bar while ticking in Files (D358): how many, All or None, the way out, then Move and Delete. */
+static void files_pick_bar(void) {
+    lv_obj_t *b = box(root, 12, tick_bar_y(), (456 - SW), 56 + tick_tile_h() + 8, raised);
+    card_shape(b);
+    tick_bar = b;
+    char count[48];
+    say(count, sizeof(count), T("%d selected"), files_ticks.ticked);
+    int give = SW > 120 ? 16 : 0; /* as the library's bar, below 360 wide (D201) */
+    lv_font_t *count_f = SW > 120 ? fitting(count, bold, caption, 210 - SW / 2 - give) : bold;
+    label(b, count, 20, (56 - lv_font_get_line_height(count_f)) / 2 + 2, 210 - SW / 2 - give, count_f, ink);
+    bool every = files_ticks.ticked && files_ticks.ticked == files_tickable();
+    const char *all_words = every ? T("None") : T("All");
+    lv_obj_t *all = quiet(button(b, all_words, 236 - SW / 2 - give, 8, 148 - SW / 2 + give, 44, A_FILE_OPEN, FILE_OP_TICK_ALL));
+    if (give)
+        lv_obj_set_style_text_font(lv_obj_get_child(all, 0), fitting(all_words, normal, small, 148 - SW / 2 + give - 8), 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(all, 0), lv_color_hex(accent), 0);
+    lv_obj_t *close = quiet(button(b, "x", (396 - SW), 8, 48, 44, A_FILE_OPEN, FILE_OP_TICK_END));
+    lv_obj_set_style_radius(close, 22, 0);
+    bool on = files_ticks.ticked > 0;
+    tick_tile_at(b, 0, 2, IC_FOLDER, T("Move"), on, A_FILE_OPEN, FILE_OP_TICKED_MOVE);
+    tick_tile_at(b, 1, 2, IC_TRASH, T("Delete"), on, A_FILE_OPEN, FILE_OP_DELETE);
+}
+/* A hold on a row (D229): since D358 it ticks the row, a tick box shown on every row, and the bar at the foot holds
+ * what can be done; a hold while ticking ticks or unticks as a tap does. */
 static void files_hold(lv_event_t *e) {
     lv_indev_t *in = lv_indev_active();
     if (in && lv_indev_get_scroll_obj(in))
@@ -7427,18 +7617,25 @@ static void files_hold(lv_event_t *e) {
     int i = (int)(uintptr_t)lv_event_get_user_data(e);
     if (route.page != FILES || i < 0 || i >= files_list.count || cover_pick >= 0) /* choosing a picture: only that */
         return;
-    char folder[1280];
-    files_folder(route.id, folder, sizeof(folder));
-    snprintf(file_held, sizeof(file_held), "%s/%s", folder, files_list.entries[i].name);
-    file_held_dir = files_list.entries[i].dir;
-    file_held_episode = -1;
-    if (file_kept(file_held)) {
+    if (files_moving_shown()) /* a move under way has the foot: it is finished or cancelled first */
+        return;
+    if (files_ticking()) {
+        files_tick_row(i);
+        return;
+    }
+    if (files_row_kept(i)) {
         tell(T("Oasis keeps its own files there"));
         return;
     }
-    modal = FILE_ASK;
-    animate_next_sheet = true;
-    overlay_pending = true;
+    files_ticks_end(); /* any left from another folder */
+    files_ticks.bits = calloc((size_t)files_list.count, sizeof(bool));
+    if (!files_ticks.bits)
+        return;
+    files_ticks.on = true;
+    files_ticks.id = route.id;
+    files_ticks.count = files_list.count;
+    files_tick_set(i, true);
+    pending = true; /* drawn again: the boxes on the rows, the bar at the foot */
 }
 static void files_row(int i) {
     const FileEntry *e = &files_list.entries[i];
@@ -7455,8 +7652,15 @@ static void files_row(int i) {
         else
             snprintf(sub, sizeof(sub), "%s", T("Cannot be read"));
     }
-    lv_obj_t *row = grow(&files_group, icon, e->name, e->dir ? NULL : sub, e->dir ? END_CHEVRON : END_NONE, false, NULL, A_FILE_OPEN, i);
+    bool ticking = files_ticking();
+    int top = files_group.y;
+    lv_obj_t *row = grow(&files_group, ticking ? UNDER_ICON : icon, e->name, e->dir ? NULL : sub,
+                         e->dir && !ticking ? END_CHEVRON : END_NONE, false, NULL, A_FILE_OPEN, i);
     lv_obj_add_event_cb(row, files_hold, LV_EVENT_LONG_PRESSED, (void *)(uintptr_t)i); /* D229 */
+    if (ticking && files_ticks.boxes && i < files_ticks.count) { /* D358 */
+        bool on = files_ticks.bits[i];
+        files_ticks.boxes[i] = small_icon(row, on ? IC_BOX_CHECK : IC_BOX, 20, (files_group.y - top - 24) / 2, on ? accent : muted);
+    }
 }
 /* The rows not built yet, at the height each has on one line: 64 for a folder, 76 for a file with its size under it. */
 static int files_rest(void) {
@@ -7489,11 +7693,43 @@ static void files_scrolled(lv_event_t *e) {
 static void files_page(void) {
     char folder[1280];
     files_folder(route.id, folder, sizeof(folder));
-    files_free(&files_list);
     files_group.card = NULL;
     files_more = NULL;
     files_built = 0;
+    /* The ticks are this folder's (D358): another folder ends them; here they follow the rows by name, so a file
+     * that came or went since the folder was last read moves none of them onto another row. */
+    if (files_ticks.on && files_ticks.id != route.id)
+        files_ticks_end();
+    char **ticked = NULL;
+    int ticked_n = 0;
+    if (files_ticks.on && files_ticks.ticked) {
+        ticked = calloc((size_t)files_ticks.ticked, sizeof(char *));
+        for (int i = 0; ticked && i < files_ticks.count && i < files_list.count && ticked_n < files_ticks.ticked; i++)
+            if (files_ticks.bits[i])
+                ticked[ticked_n++] = strdup(files_list.entries[i].name);
+    }
+    files_free(&files_list);
     bool read = files_read(folder, &files_list);
+    if (files_ticks.on) {
+        free(files_ticks.bits);
+        free(files_ticks.boxes);
+        files_ticks.count = files_list.count;
+        files_ticks.ticked = 0;
+        files_ticks.bits = calloc((size_t)files_list.count + 1, sizeof(bool));
+        files_ticks.boxes = calloc((size_t)files_list.count + 1, sizeof(lv_obj_t *));
+        for (int i = 0; files_ticks.bits && i < files_list.count; i++)
+            for (int k = 0; k < ticked_n; k++)
+                if (ticked[k] && !strcmp(ticked[k], files_list.entries[i].name)) {
+                    files_ticks.bits[i] = true;
+                    files_ticks.ticked++;
+                    break;
+                }
+        if (!files_ticks.bits || !files_ticks.boxes)
+            files_ticks_end();
+    }
+    for (int k = 0; k < ticked_n; k++)
+        free(ticked[k]);
+    free(ticked);
     if (!files_list.count) {
         label(body, read ? T("Nothing here") : T("This folder cannot be read"), 4, 12, (428 - WD), normal, muted);
         return;
@@ -7711,10 +7947,17 @@ static void episode_pins_drop(const char *from) {
 static void file_tops_offered(bool *offered) {
     char top[1400];
     bool a_top = false;
-    for (int which = 0; which < LIB_TOPS; which++) {
-        card_top_path(which, top, sizeof(top));
-        a_top |= !strcasecmp(file_held, top);
-        offered[which] = !files_under_top(file_held, top);
+    for (int which = 0; which < LIB_TOPS; which++)
+        offered[which] = true;
+    /* More than one ticked (D358): only where none of them is, and none if one is a top folder itself. */
+    bool several = files_many_asked();
+    for (int k = 0; k < (several ? file_many.n : 1); k++) {
+        const char *path = several ? file_many.paths[k] : file_held;
+        for (int which = 0; which < LIB_TOPS; which++) {
+            card_top_path(which, top, sizeof(top));
+            a_top |= !strcasecmp(path, top);
+            offered[which] &= !files_under_top(path, top);
+        }
     }
     for (int which = 0; which < LIB_TOPS; which++)
         offered[which] &= !a_top;
@@ -7727,7 +7970,77 @@ static int file_tops_count(void) {
         n += offered[which];
     return n;
 }
-/* What the hold menu, the question and the move bar ask for. */
+/* The library told of several moved or deleted at once (D358): what it keeps by a song's path for each, then one scan
+ * of the folders they went from and to, or the look for changes where there are more than a few. to is NULL for a
+ * delete. */
+#define FILES_SCAN_MAX 8
+static void files_changed_many(char **from, char **to, const bool *dirs, int n) {
+    char (*list)[1600] = calloc(FILES_SCAN_MAX, 1600);
+    if (!list) {
+        files_scan_owed = true;
+        return;
+    }
+    int count = 0;
+    bool look = false;
+    for (int i = 0; i < n; i++) {
+        const char *there = to ? to[i] : NULL;
+        if ((dirs[i] || files_kind(from[i]) == FILE_AUDIO) && lib->files_paths_moved)
+            lib->files_paths_moved(from[i], there);
+        char seen[2][1600];
+        int c = files_changed_folders(from[i], there, dirs[i], seen);
+        look |= c < 0;
+        for (int k = 0; k < c && !look; k++) {
+            bool had = false;
+            for (int j = 0; j < count; j++)
+                had |= !strcmp(list[j], seen[k]);
+            if (had)
+                continue;
+            if (count == FILES_SCAN_MAX)
+                look = true;
+            else
+                snprintf(list[count++], 1600, "%s", seen[k]);
+        }
+    }
+    const char *folders[FILES_SCAN_MAX];
+    for (int j = 0; j < count; j++)
+        folders[j] = list[j];
+    bool started = look ? lib->scan(SCAN_CHANGES, NULL, 0) : count ? lib->scan(SCAN_FOLDERS, folders, count) : true;
+    if (!started)
+        files_scan_owed = true;
+    free(list);
+}
+/* file_many moved into folder (D358): each as one alone is, the library told once, and how many went, or did not. */
+static int files_move_many(const char *folder, int *failed, bool *books) {
+    char **to = calloc((size_t)file_many.n, sizeof(char *)), **from = calloc((size_t)file_many.n, sizeof(char *));
+    bool *dirs = calloc((size_t)file_many.n, sizeof(bool));
+    int moved = 0;
+    *failed = 0;
+    for (int i = 0; i < file_many.n; i++) {
+        char moved_to[1600];
+        int r = files_move(file_many.paths[i], folder, moved_to, sizeof(moved_to));
+        printf("OASIS_FILES move %s to %s: %d\n", file_many.paths[i], folder, r);
+        if (r != FILES_MOVED || !to || !from || !dirs) {
+            *failed += r != FILES_MOVED;
+            moved += r == FILES_MOVED;
+            continue;
+        }
+        if (books && card_top_of(file_many.paths[i]) == LIB_TOP_BOOKS)
+            *books = true;
+        from[moved] = file_many.paths[i];
+        to[moved] = strdup(moved_to);
+        dirs[moved] = file_many.dirs[i];
+        moved += to[moved] != NULL;
+    }
+    if (to && from && dirs)
+        files_changed_many(from, to, dirs, moved);
+    for (int i = 0; to && i < moved; i++)
+        free(to[i]);
+    free(to);
+    free(from);
+    free(dirs);
+    return moved;
+}
+/* What the hold menu, the question, the move bar and the ticks' bar ask for. */
 static void files_op(int op) {
     char folder[1280], moved_to[1600];
     if (op >= FILE_OP_EPISODE) { /* D280: Files' question, then Files' delete, for the episode's file */
@@ -7743,18 +8056,57 @@ static void files_op(int op) {
         modal = FILE_DELETE_ASK;
         return;
     }
+    /* What the ticks' bar is about (D358): the rows ticked, taken afresh, as the sheet's choices are made while ticking. */
+    bool on_ticks = op == FILE_OP_TICKED_MOVE || op == FILE_OP_MOVE || op == FILE_OP_DELETE ||
+                    (op >= FILE_OP_TO_TOP && op < FILE_OP_TO_TOP + LIB_TOPS);
+    if (on_ticks && files_ticking() && !files_take_ticked())
+        return;
+    bool many = files_many_asked();
     switch (op) {
+    case FILE_OP_TICK_ALL: { /* every row but Oasis's own, or none once every one is */
+        bool every = files_ticks.ticked && files_ticks.ticked == files_tickable();
+        for (int i = 0; i < files_ticks.count; i++)
+            files_tick_set(i, !every);
+        break;
+    }
+    case FILE_OP_TICK_END:
+        files_ticks_end();
+        files_many_free();
+        break;
+    case FILE_OP_TICKED_MOVE: /* where to: the card's own folders or another (D229, D321) */
+        modal = FILE_ASK;
+        break;
     case FILE_OP_MOVE:
         snprintf(file_moving, sizeof(file_moving), "%s", file_held);
         file_moving_dir = file_held_dir;
+        file_moving_many = many;
+        files_ticks_end(); /* the move bar has the foot now */
         modal = NONE;
         break;
     case FILE_OP_DELETE:
-        file_held_count = file_held_dir ? files_count(file_held, FILE_COUNT_MAX) : 1;
+        file_held_count = many ? file_many.n : file_held_dir ? files_count(file_held, FILE_COUNT_MAX) : 1;
         modal = FILE_DELETE_ASK;
         break;
     case FILE_OP_DELETE_SURE: {
         modal = NONE;
+        if (many) { /* D358: each, the library told once */
+            bool all = true;
+            for (int i = 0; i < file_many.n; i++) {
+                bool gone = files_delete(file_many.paths[i]);
+                printf("OASIS_FILES deleted %s ok=%d\n", file_many.paths[i], gone);
+                all &= gone;
+                if (!strcmp(file_many.paths[i], file_moving))
+                    file_moving[0] = 0;
+                episode_pins_drop(file_many.paths[i]);
+            }
+            files_changed_many(file_many.paths, NULL, file_many.dirs, file_many.n);
+            files_many_free();
+            files_ticks_end();
+            file_held_episode = -1;
+            tell(all ? T("Deleted") : T("Not all of it could be deleted"));
+            break;
+        }
+        files_ticks_end();
         bool all = files_delete(file_held);
         printf("OASIS_FILES deleted %s ok=%d\n", file_held, all);
         if (!strcmp(file_held, file_moving))
@@ -7767,6 +8119,21 @@ static void files_op(int op) {
     }
     case FILE_OP_HERE: {
         files_folder(route.id, folder, sizeof(folder));
+        if (file_moving_many && file_many.n > 1) { /* D358 */
+            int failed = 0, moved = files_move_many(folder, &failed, NULL);
+            char words[200];
+            if (failed)
+                say(words, sizeof(words), T("%d moved, %d couldn't be moved"), moved, failed);
+            else
+                say(words, sizeof(words), T("Moved %d here"), moved);
+            if (moved) { /* the rest stay where they were, the move over */
+                file_moving[0] = 0;
+                file_moving_many = false;
+                files_many_free();
+            }
+            tell(words);
+            break;
+        }
         int r = files_move(file_moving, folder, moved_to, sizeof(moved_to));
         printf("OASIS_FILES move %s to %s: %d\n", file_moving, folder, r);
         if (r == FILES_MOVED) {
@@ -7791,6 +8158,28 @@ static void files_op(int op) {
             tell(T("It couldn't be moved"));
             break;
         }
+        if (many) { /* D358: each, the library told once, the books' scan after where any book moved */
+            bool books = which == LIB_TOP_BOOKS;
+            int failed = 0, moved = files_move_many(folder, &failed, &books);
+            if (!moved && !there)
+                rmdir(folder); /* made for them: not left empty */
+            for (int i = 0; i < file_many.n; i++)
+                if (!strcmp(file_many.paths[i], file_moving))
+                    file_moving[0] = 0;
+            if (moved && books) {
+                books_scan_owed = true;
+                files_owed_scan();
+            }
+            files_many_free();
+            files_ticks_end();
+            if (failed)
+                say(words, sizeof(words), T("%d moved, %d couldn't be moved"), moved, failed);
+            else
+                say(words, sizeof(words), T("Moved %d to %s"), moved, file_name(folder));
+            tell(words);
+            break;
+        }
+        files_ticks_end();
         int r = files_move(file_held, folder, moved_to, sizeof(moved_to));
         printf("OASIS_FILES move %s to %s: %d\n", file_held, folder, r);
         if (r != FILES_MOVED) {
@@ -7815,6 +8204,10 @@ static void files_op(int op) {
     }
     case FILE_OP_CANCEL:
         file_moving[0] = 0;
+        if (file_moving_many) {
+            file_moving_many = false;
+            files_many_free();
+        }
         if (cover_pick >= 0) { /* a picture was being chosen (D267): back where that began */
             cover_pick_end();
             return;
@@ -7839,8 +8232,23 @@ static void files_op(int op) {
     if (route.page == FILES)
         render(); /* the folder read again, the bar drawn or gone */
 }
+/* The sheet's title over several (D358): how many. */
+static const char *files_many_title(void) {
+    static char title[48];
+    say(title, sizeof(title), T("%d selected"), file_many.n);
+    return title;
+}
 /* The question before a delete: what goes, said in full. */
 static const char *file_delete_words(char *out, size_t size) {
+    if (files_many_asked()) { /* D358 */
+        bool folders = false;
+        for (int i = 0; i < file_many.n; i++)
+            folders |= file_many.dirs[i];
+        say(out, size, folders ? T("Delete these %d files and folders, and everything in the folders? They are taken off the card for good.")
+                               : T("Delete these %d files? They are taken off the card for good."),
+            file_many.n);
+        return out;
+    }
     if (file_held_episode >= 0) /* from the episode's sheet (D280) */
         snprintf(out, size, "%s", T("Delete this episode? Its file is taken off the card for good."));
     else if (!file_held_dir)
@@ -7878,8 +8286,19 @@ static void move_bar(void) {
         lv_obj_set_style_text_color(lv_obj_get_child(out, 0), lv_color_hex(accent), 0);
         return;
     }
-    label(b, file_moving_dir ? T("Moving this folder") : T("Moving this file"), 20, 12, (416 - SW), small, muted);
-    label(b, file_name(file_moving), 20, 36, (416 - SW), bold, ink);
+    if (file_moving_many && file_many.n > 1) { /* D358: how many, the first by name */
+        bool folders = false;
+        for (int i = 0; i < file_many.n; i++)
+            folders |= file_many.dirs[i];
+        char words[120], names[400];
+        say(words, sizeof(words), folders ? T("Moving %d files and folders") : T("Moving %d files"), file_many.n);
+        say(names, sizeof(names), T("%s and %d more"), file_name(file_many.paths[0]), file_many.n - 1);
+        label(b, words, 20, 12, (416 - SW), small, muted);
+        label(b, names, 20, 36, (416 - SW), bold, ink);
+    } else {
+        label(b, file_moving_dir ? T("Moving this folder") : T("Moving this file"), 20, 12, (416 - SW), small, muted);
+        label(b, file_name(file_moving), 20, 36, (416 - SW), bold, ink);
+    }
     /* The two buttons share what the screen's width takes away (D230). */
     lv_obj_t *cancel = quiet(button(b, T("Cancel"), 16, 72, 200 - SW / 2, 44, A_FILE_OPEN, FILE_OP_CANCEL));
     lv_obj_set_style_text_color(lv_obj_get_child(cancel, 0), lv_color_hex(accent), 0);
@@ -8023,29 +8442,16 @@ static void lyrics_tick(void) {
     lyrics_opened = lyrics_follow_now = false;
 }
 /* The parametric equalizer (D79): the curve, the pre-gain and a row per filter;
- * each filter its own page, set as a finger lifts, as each set is a write of the
- * settings file. Frequency and Q move by ratio: in plain hertz, all below 500
- * would sit in the first bit of the slider. Steps are the stock page's, and a
- * value from a preset, finer than those, stays as it is until it is moved. */
+ * each filter its own page. Each value is a row whose tap opens a keypad for the
+ * exact number (D353), with no slider beside it (D354): a value from a preset
+ * stays as it is until another is typed. */
 enum { PARAM_ROW_FREQ, PARAM_ROW_GAIN, PARAM_ROW_Q, PARAM_ROW_PREAMP, PARAM_ROWS };
-#define PARAM_FREQ_STEPS 120
-#define PARAM_Q_STEPS 60
 #define PARAM_GRAPH_POINTS 61
 #define PARAM_GRAPH_RANGE 180 /* tenths of a dB either way, more than the filters ask for */
 static const char *const PARAM_TYPES[] = {"Peak", "Low shelf", "High shelf", "Low-pass", "High-pass"};
-static lv_obj_t *param_values[PARAM_ROWS], *param_graph_view;
+static lv_obj_t *param_graph_view;
 static int param_curve[PARAM_GRAPH_POINTS];
 static bool param_graph_lit;
-static int param_freq_at(int step) {
-    int hz = (int)(PARAM_FREQ_MIN * pow(10.0, 3.0 * step / PARAM_FREQ_STEPS) + 0.5);
-    return hz < PARAM_FREQ_MIN ? PARAM_FREQ_MIN : hz > PARAM_FREQ_MAX ? PARAM_FREQ_MAX : hz;
-}
-static int param_freq_step(int hz) { return hz <= PARAM_FREQ_MIN ? 0 : (int)(PARAM_FREQ_STEPS * log10((double)hz / PARAM_FREQ_MIN) / 3.0 + 0.5); }
-static int param_q_at(int step) {
-    int q = (int)(PARAM_Q_MIN * pow(10.0, 2.0 * step / PARAM_Q_STEPS) + 0.5);
-    return q < PARAM_Q_MIN ? PARAM_Q_MIN : q > PARAM_Q_MAX ? PARAM_Q_MAX : q;
-}
-static int param_q_step(int q) { return q <= PARAM_Q_MIN ? 0 : (int)(PARAM_Q_STEPS * log10((double)q / PARAM_Q_MIN) / 2.0 + 0.5); }
 static void param_hz_words(char *out, size_t size, int hz) {
     if (hz < 1000)
         snprintf(out, size, T("%d Hz"), hz);
@@ -8117,47 +8523,11 @@ static int param_graph(int y, bool lit) {
     param_graph_refresh();
     return y + 170 + 12;
 }
-static void param_row_words(char *out, size_t size, int row, int v) {
-    if (row == PARAM_ROW_FREQ)
-        param_hz_words(out, size, param_freq_at(v));
-    else if (row == PARAM_ROW_Q)
-        snprintf(out, size, "%d.%02d", param_q_at(v) / 100, param_q_at(v) % 100);
-    else
-        param_db_words(out, size, v * 5);
-}
-static void param_slid(lv_event_t *e) {
-    int row = (int)(intptr_t)lv_event_get_user_data(e);
-    char text[24];
-    param_row_words(text, sizeof(text), row, (int)lv_slider_get_value(lv_event_get_target(e)));
-    lv_label_set_text(param_values[row], text);
-}
-static void param_lifted(lv_event_t *e) {
-    int row = (int)(intptr_t)lv_event_get_user_data(e), v = (int)lv_slider_get_value(lv_event_get_target(e));
-    if (row == PARAM_ROW_PREAMP) {
-        lib->param_preamp(v * 5);
-        sound_level_words(SOUND_PARAM);
-    } else {
-        ParamState s;
-        lib->param(&s);
-        ParamBand b = s.band[route.id];
-        if (row == PARAM_ROW_FREQ)
-            b.freq = param_freq_at(v);
-        else if (row == PARAM_ROW_GAIN)
-            b.gain_tenths = v * 5;
-        else
-            b.q_cent = param_q_at(v);
-        lib->param_band(route.id, &b);
-    }
-    param_graph_refresh();
-}
-/* One row: its name and value over a slider of half dBs or steps. */
-static void param_row(lv_obj_t *card, int y, int row, const char *name, const char *value, int min, int max, int at, bool centred, bool on) {
-    label(card, name, 16, y + 8, SLIDER_NAME_W, small, on ? ink : muted);
-    param_values[row] = label(card, value, (260 - WD), y + 8, 156, small, muted);
-    lv_obj_set_style_text_align(param_values[row], LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_t *slider = sound_slider(card, 18, y + 50, (396 - WD), min, max, at, centred, on);
-    lv_obj_add_event_cb(slider, param_slid, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)row);
-    lv_obj_add_event_cb(slider, param_lifted, LV_EVENT_RELEASED, (void *)(intptr_t)row);
+_Static_assert(SOUND_TYPING >= PARAM_BANDS * PARAM_ROWS, "an equalizer's band is typed past every parametric value");
+/* One value: its name, and the value at the row's end. The row is a tap that opens the keypad (D353, D354). */
+static void param_row(Group *g, int icon, int row, const char *name, const char *value) {
+    int id = row == PARAM_ROW_PREAMP ? PARAM_ROW_PREAMP : route.id * PARAM_ROWS + row;
+    grow(g, icon, name, NULL, END_VALUE, false, value, A_PARAM_BAND, PARAM_KEYPAD + id);
 }
 static void param_page(void) {
     ParamState s;
@@ -8166,12 +8536,11 @@ static void param_page(void) {
     grow(&g, IC_PEQ, T("Parametric EQ"), NULL, END_SWITCH, s.enabled, NULL, A_SOUND_ENABLE, SOUND_PARAM);
     grow(&g, IC_PLAYLIST, T("Presets"), NULL, END_CHEVRON, false, NULL, A_SOUND_PRESETS, SOUND_PARAM);
     int y = param_graph(group_end(&g), s.enabled);
-    lv_obj_t *card = box(body, 0, y, (432 - WD), 86, surface);
-    card_shape(card);
     char text[64];
     param_db_words(text, sizeof(text), s.preamp_tenths);
-    param_row(card, 6, PARAM_ROW_PREAMP, T("Pre-gain"), text, PARAM_PREAMP_MIN / 5, PARAM_PREAMP_MAX / 5, s.preamp_tenths / 5, true, s.enabled);
-    y += 86 + 16;
+    g = group(body, y);
+    param_row(&g, IC_VOLUME, PARAM_ROW_PREAMP, T("Pre-gain"), text);
+    y = group_end(&g);
     section(body, T("FILTERS"), y);
     g = group(body, y + 28);
     for (int i = 0; i < PARAM_BANDS; i++) {
@@ -8198,23 +8567,16 @@ static void param_band_page(int band) {
     Group g = group(body, y);
     grow(&g, NO_ICON, T("On"), NULL, END_SWITCH, b.on, NULL, A_PARAM_BAND_ON, band);
     dropdown(&g, NO_ICON, T("Type"), PARAM_TYPES, PARAM_KINDS, b.type, DROP_PARAM_TYPE, A_PARAM_TYPE);
-    y = group_end(&g);
-    int rows = gain ? 3 : 2;
-    lv_obj_t *card = box(body, 0, y, (432 - WD), rows * 74 + 12, surface);
-    card_shape(card);
     char text[24];
-    int row_y = 6;
     param_hz_words(text, sizeof(text), b.freq);
-    param_row(card, row_y, PARAM_ROW_FREQ, T("Frequency"), text, 0, PARAM_FREQ_STEPS, param_freq_step(b.freq), false, b.on);
-    row_y += 74;
+    param_row(&g, NO_ICON, PARAM_ROW_FREQ, T("Frequency"), text);
     if (gain) {
         param_db_words(text, sizeof(text), b.gain_tenths);
-        param_row(card, row_y, PARAM_ROW_GAIN, T("Gain"), text, PARAM_GAIN_MIN / 5, PARAM_GAIN_MAX / 5, b.gain_tenths / 5, true, b.on);
-        row_y += 74;
+        param_row(&g, NO_ICON, PARAM_ROW_GAIN, T("Gain"), text);
     }
     snprintf(text, sizeof(text), "%d.%02d", b.q_cent / 100, b.q_cent % 100);
-    param_row(card, row_y, PARAM_ROW_Q, "Q", text, 0, PARAM_Q_STEPS, param_q_step(b.q_cent), false, b.on);
-    y += rows * 74 + 12 + 16;
+    param_row(&g, NO_ICON, PARAM_ROW_Q, "Q", text);
+    y = group_end(&g);
     g = group(body, y);
     grow(&g, IC_RESTART, T("Reset this band"), NULL, END_NONE, false, NULL, A_PARAM_BAND_RESET, band);
     group_end(&g);
@@ -8417,6 +8779,188 @@ static void screen_off_page(void) {
                                       : T("From 10 to 90 seconds, in steps of 5 on the slider; type any value. Playback "
                                         "and the buttons keep working while it is dark."),
              y);
+}
+/* A value typed on a keypad (D353), as the stock page lets one be: the frequency in whole hertz, gain and the
+ * pre-gain in tenths of a dB with a sign, Q in hundredths. The page shows the value as it is until a key is
+ * pressed, then what is typed; Done sets it, held to the row's range with a notice if it was outside, and goes
+ * back. Done with nothing typed, or a swipe back, leaves the value as it was. */
+static char param_typed[8];
+#define PARAM_ROW_SOUND PARAM_ROWS /* an equalizer's band (D355): whole steps, with a sign */
+static int param_typing_row(int id) { return id >= SOUND_TYPING ? PARAM_ROW_SOUND : id >= 0 ? id % PARAM_ROWS : PARAM_ROW_FREQ; }
+static int param_typing_band(int id) {
+    return id >= SOUND_TYPING ? (id - SOUND_TYPING) % SOUND_BANDS : id >= 0 && id / PARAM_ROWS < PARAM_BANDS ? id / PARAM_ROWS : 0;
+}
+static int param_typing_kind(int id) { return id >= SOUND_TYPING && (id - SOUND_TYPING) / SOUND_BANDS == SOUND_MSEB ? SOUND_MSEB : SOUND_EQ; }
+static bool param_signed(int row) { return row == PARAM_ROW_GAIN || row == PARAM_ROW_PREAMP || row == PARAM_ROW_SOUND; }
+static int param_places(int row) { return row == PARAM_ROW_FREQ || row == PARAM_ROW_SOUND ? 0 : row == PARAM_ROW_Q ? 2 : 1; }
+static void param_limits(int id, int *low, int *high) {
+    int row = param_typing_row(id);
+    if (row == PARAM_ROW_SOUND) { /* MSEB's as its range is set */
+        SoundState s;
+        lib->sound(param_typing_kind(id), &s);
+        *low = s.min;
+        *high = s.max;
+        return;
+    }
+    *low = row == PARAM_ROW_FREQ ? PARAM_FREQ_MIN : row == PARAM_ROW_Q ? PARAM_Q_MIN : row == PARAM_ROW_GAIN ? PARAM_GAIN_MIN : PARAM_PREAMP_MIN;
+    *high = row == PARAM_ROW_FREQ ? PARAM_FREQ_MAX : row == PARAM_ROW_Q ? PARAM_Q_MAX : row == PARAM_ROW_GAIN ? PARAM_GAIN_MAX : PARAM_PREAMP_MAX;
+}
+static void param_value_words(char *out, size_t size, int id, int value) {
+    int row = param_typing_row(id);
+    if (row == PARAM_ROW_SOUND)
+        sound_value_words(out, size, param_typing_kind(id), value);
+    else if (row == PARAM_ROW_FREQ)
+        param_hz_words(out, size, value);
+    else if (row == PARAM_ROW_Q)
+        snprintf(out, size, "%d.%02d", value / 100, value % 100);
+    else
+        param_db_words(out, size, value);
+}
+static int param_value_now(int id) {
+    int row = param_typing_row(id), band = param_typing_band(id);
+    if (row == PARAM_ROW_SOUND) {
+        SoundState s;
+        lib->sound(param_typing_kind(id), &s);
+        return s.value[band];
+    }
+    ParamState s;
+    lib->param(&s);
+    const ParamBand *b = &s.band[band];
+    return row == PARAM_ROW_FREQ ? b->freq : row == PARAM_ROW_GAIN ? b->gain_tenths : row == PARAM_ROW_Q ? b->q_cent : s.preamp_tenths;
+}
+/* What was typed, in the row's own units (hertz, tenths, hundredths); false while it holds no digit. */
+static bool param_typed_value(const char *typed, int places, int *out) {
+    bool minus = typed[0] == '-', digit = false;
+    long whole = 0, part = 0;
+    int after = -1; /* the digits after the point, once there is one */
+    for (const char *c = typed + minus; *c; c++)
+        if (*c == '.')
+            after = 0;
+        else {
+            digit = true;
+            if (after < 0)
+                whole = whole * 10 + (*c - '0');
+            else if (after < places) {
+                part = part * 10 + (*c - '0');
+                after++;
+            }
+        }
+    if (!digit)
+        return false;
+    long scale = 1;
+    for (int i = 0; i < places; i++) {
+        scale *= 10;
+        if (i >= (after < 0 ? 0 : after))
+            part *= 10;
+    }
+    *out = (int)((minus ? -1 : 1) * (whole * scale + part));
+    return true;
+}
+/* One key of the keypad; also what the tests press. */
+static void param_key(const char *key) {
+    int row = param_typing_row(route.id), places = param_places(row);
+    size_t n = strlen(param_typed);
+    bool minus = param_typed[0] == '-';
+    const char *point = strchr(param_typed, '.');
+    if (!strcmp(key, "Del")) {
+        if (n)
+            param_typed[n - 1] = 0;
+    } else if (!strcmp(key, "-")) { /* the sign, before the number wherever it is pressed */
+        if (minus)
+            memmove(param_typed, param_typed + 1, n);
+        else if (param_signed(row) && n + 1 < sizeof(param_typed)) {
+            memmove(param_typed + 1, param_typed, n + 1);
+            param_typed[0] = '-';
+        }
+    } else if (!strcmp(key, ".")) {
+        if (places && !point && n + 2 < sizeof(param_typed))
+            strcat(param_typed, n == (size_t)minus ? "0." : ".");
+    } else if (!strcmp(key, "Done")) {
+        int value, low, high, band = param_typing_band(route.id);
+        param_limits(route.id, &low, &high);
+        if (param_typed_value(param_typed, places, &value)) {
+            int held = value < low ? low : value > high ? high : value;
+            if (row == PARAM_ROW_SOUND) {
+                lib->sound_band(param_typing_kind(route.id), band, held);
+                lib->sound_commit(param_typing_kind(route.id));
+            } else if (row == PARAM_ROW_PREAMP)
+                lib->param_preamp(held);
+            else {
+                ParamState s;
+                lib->param(&s);
+                ParamBand b = s.band[band];
+                if (row == PARAM_ROW_FREQ)
+                    b.freq = held;
+                else if (row == PARAM_ROW_GAIN)
+                    b.gain_tenths = held;
+                else
+                    b.q_cent = held;
+                lib->param_band(band, &b);
+            }
+            if (held != value) {
+                char words[24], text[80];
+                param_value_words(words, sizeof(words), route.id, held);
+                snprintf(text, sizeof(text), T("Set to %s, the nearest allowed"), words);
+                tell(text);
+            }
+        }
+        param_typed[0] = 0;
+        action(A_BACK, 0);
+        return;
+    } else { /* a digit: five for hertz, three for an equalizer's band (MSEB's go to 100), two before the point for
+              * the rest, and the row's places after it */
+        int digits = point ? (int)strlen(point + 1) : (int)n - minus;
+        if (digits < (point ? places : row == PARAM_ROW_FREQ ? 5 : row == PARAM_ROW_SOUND ? 3 : 2) && n + 1 < sizeof(param_typed))
+            strcat(param_typed, key);
+    }
+    pending = true;
+}
+static void param_keypad_clicked(lv_event_t *e) {
+    param_key(lv_event_get_user_data(e));
+}
+static void param_value_page(int id) {
+    int row = param_typing_row(id), low, high;
+    param_limits(id, &low, &high);
+    Group g = group(body, 0);
+    char words[32], from[24], to[24];
+    bool unitless = row == PARAM_ROW_Q || (row == PARAM_ROW_SOUND && param_typing_kind(id) == SOUND_MSEB);
+    if (param_typed[0])
+        snprintf(words, sizeof(words), "%s%s", param_typed, row == PARAM_ROW_FREQ ? " Hz" : unitless ? "" : " dB");
+    else
+        param_value_words(words, sizeof(words), id, param_value_now(id));
+    lv_obj_t *shown = label(g.card, words, 4, 18, (424 - WD), title_font, param_typed[0] ? accent : ink);
+    lv_obj_set_style_text_align(shown, LV_TEXT_ALIGN_CENTER, 0);
+    param_value_words(from, sizeof(from), id, low);
+    param_value_words(to, sizeof(to), id, high);
+    snprintf(words, sizeof(words), T("From %s to %s"), from, to);
+    lv_obj_t *range = label(g.card, words, 4, 62, (424 - WD), small, muted);
+    lv_obj_set_style_text_align(range, LV_TEXT_ALIGN_CENTER, 0);
+    g.y = 100;
+    int y = group_end(&g);
+    /* Digits as the screen-off keypad's (D35), four across: the sign where the value can be below nought, the point
+     * where it has places, each dim and still where it has not. */
+    lv_obj_t *pad = box(body, 0, y, (432 - WD), 236, key_tray());
+    card_shape(pad);
+    static const char *const keys[14] = {"1", "2", "3", "Del", "4", "5", "6", "-", "7", "8", "9", ".", "0", "Done"};
+    const int kw = (432 - WD - 16 - 18) / 4, kh = (236 - 16 - 18) / 4;
+    for (int i = 0; i < 14; i++) {
+        bool del = i == 3, done = i == 13, works = (i != 7 || param_signed(row)) && (i != 11 || param_places(row));
+        int col = i < 12 ? i % 4 : (i - 12) * 2, line = i < 12 ? i / 4 : 3;
+        lv_obj_t *k = key_at(pad, 8 + col * (kw + 6), 8 + line * (kh + 6), i < 12 ? kw : 2 * kw + 6, kh, -1,
+                             done ? accent : del || !works ? key_side() : key_face());
+        lv_obj_remove_event_cb(k, key_clicked);
+        if (works)
+            lv_obj_add_event_cb(k, param_keypad_clicked, LV_EVENT_SHORT_CLICKED, (void *)keys[i]);
+        else
+            lv_obj_set_clickable(k, false);
+        if (del)
+            key_mark(k, IC_BACKSPACE, ink);
+        else if (done) {
+            lv_obj_set_style_bg_color(k, lv_color_hex(ink), LV_STATE_PRESSED);
+            lv_obj_center(small_icon(k, IC_CHECK, 0, 0, on_accent));
+        } else
+            key_word(k, i == 7 ? "+/-" : keys[i], NULL, works ? 0xffffffffu : muted);
+    }
 }
 /* The buttons the screen-off lock can hold (D52), as the switches name them. */
 static const struct {
@@ -10524,7 +11068,7 @@ static void modal_ui(void) {
                  : modal == FIRMWARE_ASK    ? firmware_sheet_height()
                  : modal == RESET_ASK       ? 322
                  : modal == LINEOUT_ASK     ? lineout_sheet_top() + 120
-                 : modal == FILE_ASK        ? 300 + 58 * file_tops_count()
+                 : modal == FILE_ASK        ? 242 + 58 * file_tops_count()
                  : modal == PLAYLIST_COVER  ? 300 /* D267 */
                  : modal == FILE_DELETE_ASK ? 300 + file_delete_below()
                  : modal == RG_ALL_ASK      ? 344
@@ -10580,6 +11124,7 @@ static void modal_ui(void) {
                           : modal == FORMAT_SURE   ? T("Erase this card?")
                           : modal == LINEOUT_ASK   ? T("Switch to line out?")
                           : modal == FILE_DELETE_ASK && file_held_episode >= 0 ? item_name((Item){ITEM_EPISODE, file_held_episode}) /* D280 */
+                          : (modal == FILE_ASK || modal == FILE_DELETE_ASK) && files_many_asked() ? files_many_title() /* D358 */
                           : modal == FILE_ASK || modal == FILE_DELETE_ASK ? file_name(file_held)
                           : modal == PLAYLIST_COVER ? T("Playlist cover")
                           : modal == RG_ALL_ASK    ? T("Measure everything?")
@@ -11013,11 +11558,7 @@ static void modal_ui(void) {
                 y += 58;
             }
         menu_item(T("Move to another folder"), IC_FOLDER, y, A_FILE_OPEN, FILE_OP_MOVE);
-        menu_item(T("Delete"), IC_TRASH, y + 58, A_FILE_OPEN, FILE_OP_DELETE);
-        lv_obj_t *row = lv_obj_get_child(sheet, (int32_t)lv_obj_get_child_count(sheet) - 1);
-        lv_obj_set_style_text_color(lv_obj_get_child(row, 2), lv_color_hex(danger), 0);
-        lv_obj_set_style_image_recolor(lv_obj_get_child(row, 1), lv_color_hex(danger), 0);
-        menu_item(T("Not now"), IC_CLOSE, y + 116, A_CLOSE, 0);
+        menu_item(T("Not now"), IC_CLOSE, y + 58, A_CLOSE, 0); /* Delete is the ticks' bar's own (D358) */
     } else if (modal == FILE_DELETE_ASK) {
         char words[200];
         lv_obj_t *note = label(sheet, file_delete_words(words, sizeof(words)), 24, 86, (416 - SW), small, muted);
@@ -11216,7 +11757,7 @@ static const char *heading(void) {
     case BACKUP_PAGE:
         return T("Backup and restore");
     case PLAYLIST_IMPORT_PAGE:
-        return T("Import a playlist");
+        return T("Import playlists");
     case PLAYER:
         return T("Now Playing");
     case QUEUE:
@@ -11291,6 +11832,21 @@ static const char *heading(void) {
         static char band_title[20];
         snprintf(band_title, sizeof(band_title), T("Band %d"), route.id + 1);
         return band_title;
+    }
+    case PARAM_VALUE_PAGE: {
+        int row = param_typing_row(route.id);
+        if (row == PARAM_ROW_SOUND) {
+            static char sound_title[32];
+            SoundState s;
+            lib->sound(param_typing_kind(route.id), &s);
+            const char *name = s.label[param_typing_band(route.id)];
+            if (param_typing_kind(route.id) == SOUND_EQ) /* "31" or "1k", as its row says */
+                param_hz_words(sound_title, sizeof(sound_title), atoi(name) * (strchr(name, 'k') ? 1000 : 1));
+            else
+                snprintf(sound_title, sizeof(sound_title), "%s", name);
+            return sound_title;
+        }
+        return row == PARAM_ROW_FREQ ? T("Frequency") : row == PARAM_ROW_GAIN ? T("Gain") : row == PARAM_ROW_Q ? "Q" : T("Pre-gain");
     }
     case SET_DAC:
         return T("USB DAC");
@@ -11473,6 +12029,8 @@ static void quiet_header(lv_obj_t *control) {
 static void build_screen(bool activate) {
     if (activate && ticks.on && (route.page != ticks.page || route.id != ticks.id))
         ticks_end(); /* another page: the ticks were that page's */
+    if (activate && files_ticks.on && (route.page != FILES || route.id != files_ticks.id))
+        files_ticks_end(); /* D358: as the library's */
     int scroll = body && old_page == route.page && old_id == route.id ? lv_obj_get_scroll_y(body)
                                                                       : route.scroll;
     memset(&big, 0, sizeof(big));
@@ -11675,7 +12233,7 @@ static void build_screen(bool activate) {
         header_button(root, "...", IC_MORE, (416 - SW), 44, A_CONTEXT, packed((Item){ITEM_ARTIST, route.id}), true);
     else if (route.page == QUEUE && lib->queue_count() > 0) /* D285 */
         header_button(root, T("Save as playlist"), IC_ADD_PLAYLIST, (416 - SW), 44, A_NEW_PLAYLIST, 1, true); /* D285 */
-    bool ticked_page = ticking();
+    bool ticked_page = ticking() || files_ticking();
     int body_top = immersive_page ? IMMERSIVE_TOP : HEAD_H;
     if (pocket_page) /* the whole screen, nothing to scroll */
         body = box(root, 0, 0, SCREEN_W, SCREEN_H, bg);
@@ -11839,6 +12397,9 @@ static void build_screen(bool activate) {
         break;
     case BAND_PAGE:
         param_band_page(route.id);
+        break;
+    case PARAM_VALUE_PAGE:
+        param_value_page(route.id);
         break;
     case LYRICS:
         lyrics_page();
@@ -12147,12 +12708,7 @@ static lv_draw_buf_t *snapshot_route(Route r) {
                              &battery_bolt,     &battery_nub,  &status_wifi,      &status_bt,    &scan_doing,       &scan_where,
                              &status_volume_icon, &status_volume_text, &status_handle,
                              &scan_track,       &scan_fill,    &mini_bar,         &mini_track,       &tick_bar,
-                             &sound_level,      &param_graph_view, &lyrics_column, &files_group.card,
-                             &param_values[0],  &param_values[1], &param_values[2], &param_values[3],
-                             &sound_values[0],  &sound_values[1], &sound_values[2], &sound_values[3],
-                             &sound_values[4],  &sound_values[5], &sound_values[6], &sound_values[7],
-                             &sound_values[8],  &sound_values[9]};
-    _Static_assert(PARAM_ROWS == 4 && SOUND_BANDS == 10, "every slider's value is in the list above");
+                             &sound_level,      &param_graph_view, &lyrics_column, &files_group.card};
     bool kept_lit = param_graph_lit; /* its curve is the same chain's, whichever page drew it */
     int kept_lyrics[] = {lyrics_lit, lyrics_stamp, lyrics_drawn};
     FileList kept_files = files_list; /* a folder's page behind this one reads its own */
@@ -13384,8 +13940,8 @@ static void action(int a, int v) {
     case A_PLAY_CHOICE: /* the open drop-down says which: the choices are drawn only while it is */
         if (drop_open == DROP_CROSSFADE && v >= 0 && v < 7)
             lib->play_setting_set(PLAY_CROSSFADE, CROSSFADE_SECONDS[v]);
-        else if (drop_open == DROP_START_VOLUME && v >= 0 && v < 6)
-            lib->play_setting_set(PLAY_START_VOLUME, START_PERCENTS[v]);
+        else if (drop_open == DROP_START_VOLUME && v >= 0 && v < start_choice_count)
+            lib->play_setting_set(PLAY_START_VOLUME, start_choices[v]);
         else if (drop_open == DROP_DSD_OUTPUT && (v == 0 || v == 1))
             lib->play_setting_set(PLAY_DSD_PCM, v);
         else if (drop_open == DROP_ARTISTS_PAGE && (v == 0 || v == 1)) /* D269 */
@@ -13421,13 +13977,35 @@ static void action(int a, int v) {
         if (lib->playlist_files_set)
             lib->playlist_files_set(oasis.playlist_files);
         break;
-    case A_PLAYLIST_IMPORT:
-        if (v >= 0 && v < importable_count && lib->playlist_import && lib->playlist_import(importable[v].path)) {
-            tell(T("Importing the playlist"));
-            action(A_BACK, 0);
-            return;
+    case A_PLAYLIST_IMPORT: /* D356 */
+        if (v >= 0 && v < importable_count) {
+            import_ticked[v] = !import_ticked[v];
+            break;
         }
-        tell(T("That playlist couldn't be imported"));
+        if (v == IMPORT_ALL) {
+            bool every = import_ticks() == importable_count;
+            for (int i = 0; i < importable_count; i++)
+                import_ticked[i] = !every;
+            break;
+        }
+        if (v == IMPORT_TICKED) {
+            const char *paths[IMPORTABLE_MAX];
+            int n = 0;
+            for (int i = 0; i < importable_count; i++)
+                if (import_ticked[i])
+                    paths[n++] = importable[i].path;
+            if (!n) {
+                tell(T("Tick the playlists to import"));
+                break;
+            }
+            if (lib->playlist_import_many && lib->playlist_import_many(paths, n)) {
+                memset(import_ticked, 0, sizeof(import_ticked));
+                tell(n == 1 ? T("Importing the playlist") : T("Importing the playlists"));
+                action(A_BACK, 0);
+                return;
+            }
+            tell(n == 1 ? T("That playlist couldn't be imported") : T("Those playlists couldn't be imported"));
+        }
         break;
     case A_PLAYLISTS_EXPORT:
         if (lib->playlists_export)
@@ -13570,6 +14148,8 @@ static void action(int a, int v) {
         oasis.music_counts = !oasis.music_counts;
         break;
     case A_PAGE:
+        if (v == PLAYLIST_IMPORT_PAGE) /* opened afresh: nothing ticked (D356) */
+            memset(import_ticked, 0, sizeof(import_ticked));
         navigate(v, 0);
         break;
     case A_FN_PAGE:
@@ -13832,7 +14412,10 @@ static void action(int a, int v) {
     case A_FILE_OPEN:
         if (v >= FILE_OP_MOVE) /* D229 */
             files_op(v);
-        else
+        else if (files_ticking()) { /* a tap ticks or unticks (D358), drawn again where it is */
+            files_tick_row(v);
+            return;
+        } else
             files_open(v);
         break;
     case A_LYRIC_SEEK: {
@@ -13846,7 +14429,11 @@ static void action(int a, int v) {
     }
     case A_PARAM_BAND:
         drop_open = DROP_NONE;
-        navigate(BAND_PAGE, v);
+        param_typed[0] = 0;
+        if (v >= PARAM_KEYPAD) /* a value to type (D353) */
+            navigate(PARAM_VALUE_PAGE, v - PARAM_KEYPAD);
+        else
+            navigate(BAND_PAGE, v);
         break;
     case A_PARAM_BAND_ON:
     case A_PARAM_TYPE: {
@@ -15278,6 +15865,7 @@ bool oasis_update(unsigned left) {
 #define VOLUME_SHOW_UNTOUCHED_MS 1600
 #define VOLUME_FADE_MS 160
 int oasis_volume_top = 100;
+int oasis_volume_limit_least = LIB_LIMIT_LEAST;
 int (*oasis_volume_nudge)(int delta);
 static int volume_level, volume_drag_y, volume_drag_from, volume_drag_want;
 static int volume_track_h = VOLUME_TRACK_H;
@@ -16058,6 +16646,29 @@ static lv_obj_t *find_text(lv_obj_t *p, const char *s) {
     }
     return NULL;
 }
+/* A label showing these words, whole or cut to the width it was given: LVGL writes the "..." over the
+ * end of the label's own text, so a long name the card brought is found by the start it still shows. */
+static lv_obj_t *find_shown(lv_obj_t *p, const char *s) {
+    if (lv_obj_check_type(p, &lv_label_class)) {
+        const char *t = lv_label_get_text(p);
+        size_t n = strlen(t);
+        if (!strcmp(t, s) || (n > 3 && !strcmp(t + n - 3, "...") && !strncmp(t, s, n - 3)))
+            return p;
+    }
+    for (unsigned i = 0; i < lv_obj_get_child_count(p); i++) {
+        lv_obj_t *f = find_shown(lv_obj_get_child(p, i), s);
+        if (f)
+            return f;
+    }
+    return NULL;
+}
+/* How many sliders there are on and under this object. */
+static int page_sliders(lv_obj_t *p) {
+    int n = lv_obj_check_type(p, &lv_slider_class);
+    for (unsigned i = 0; i < lv_obj_get_child_count(p); i++)
+        n += page_sliders(lv_obj_get_child(p, i));
+    return n;
+}
 /* A label holding these words anywhere in its text. */
 static lv_obj_t *find_part(lv_obj_t *p, const char *s) {
     if (lv_obj_check_type(p, &lv_label_class) && strstr(lv_label_get_text(p), s))
@@ -16257,17 +16868,6 @@ static void drag_test_input(lv_indev_t *input, int x, int y, int dx, int dy, int
         oasis_update(38);
     }
     assert(!rise_layer && !rise_claimed);
-}
-/* The slider of a band on the page showing. */
-static lv_obj_t *sound_test_slider(int band) {
-    lv_obj_t *card = lv_obj_get_parent(sound_values[0]);
-    for (uint32_t c = 0; c < lv_obj_get_child_count(card); c++) {
-        lv_obj_t *child = lv_obj_get_child(card, (int32_t)c);
-        if (lv_obj_check_type(child, &lv_slider_class) && !band--)
-            return child;
-    }
-    assert(false);
-    return NULL;
 }
 static int test_volume_level, test_volume_ceiling, test_volume_nudges;
 static int test_volume_nudge(int delta) {
@@ -17061,6 +17661,23 @@ static void gesture_test(void (*capture)(const char *)) {
         lv_tick_inc(VOLUME_FADE_MS + 20);
         lv_timer_handler();
         assert(lv_obj_is_hidden(volume_pill));
+        /* D357: the RS2 II with HiBy 1.3's card, as a stand-in topping at 52 gives it: the number counts 0..100 in
+         * ones, the bar fills by the hundred, and the same finger's 48 px of 238 is 20 of them. */
+        oasis_volume_top = 100;
+        test_volume_level = 68;
+        test_volume_ceiling = 100;
+        oasis_volume(68);
+        assert(!lv_obj_is_hidden(volume_pill) && !strcmp(lv_label_get_text(volume_text), "68"));
+        assert(lv_obj_get_style_height(volume_fill, 0) == volume_track_h * 68 / 100);
+        swipe_test_input(input, 442, 400, 0, -48);
+        assert(test_volume_level == 88 && !strcmp(lv_label_get_text(volume_text), "88"));
+        swipe_test_input(input, 442, 400, 0, -200); /* no further than the top: 100, not 50 */
+        assert(test_volume_level == 100 && !strcmp(lv_label_get_text(volume_text), "100"));
+        lv_tick_inc(VOLUME_SHOW_MS + 1);
+        oasis_update(38);
+        lv_tick_inc(VOLUME_FADE_MS + 20);
+        lv_timer_handler();
+        assert(lv_obj_is_hidden(volume_pill));
         oasis_volume_nudge = NULL;
         oasis_volume_top = 100;
         oasis_update(38);
@@ -17343,9 +17960,8 @@ static void gesture_test(void (*capture)(const char *)) {
         oasis_update(38);
         assert(oasis.home_count == count && oasis.home[0] == one);
     }
-    /* The equalizer under a finger (D78): the knob goes the way it is pulled, and
-     * is only set as it lifts; a swipe off the knobs scrolls the page, and one
-     * starting on a knob moves that knob and not the page. */
+    /* The equalizer under a finger (D78, D355): a band's row opens its keypad, what is typed comes back
+     * to the row, and a swipe down the page scrolls it. */
     {
         navigate(SOUND_PAGE, SOUND_EQ);
         oasis_update(38);
@@ -17354,34 +17970,30 @@ static void gesture_test(void (*capture)(const char *)) {
         lv_refr_now(NULL);
         SoundState sound_state;
         lv_area_t at;
-        lv_obj_get_coords(sound_test_slider(0), &at);
-        int knob_x = (at.x1 + at.x2) / 2, knob_y = (at.y1 + at.y2) / 2;
-        drag_test_input(input, knob_x, knob_y, -220, 0, 12);
+        assert(!page_sliders(body));
+        lv_obj_get_coords(find_text(root, "31"), &at);
+        drag_test_input(input, at.x1 + 10, (at.y1 + at.y2) / 2, 0, 0, 1);
+        oasis_update(38);
+        finish_test_slide();
+        assert(route.page == PARAM_VALUE_PAGE && route.id == SOUND_TYPING && find_text(root, "31 Hz") &&
+               find_text(root, "From -12 dB to +12 dB"));
+        param_key("-");
+        param_key("1");
+        param_key("2");
+        param_key("Done");
+        finish_test_slide();
+        oasis_update(38);
         lib->sound(SOUND_EQ, &sound_state);
-        assert(sound_state.value[0] == sound_state.min && lv_slider_get_value(sound_test_slider(0)) == sound_state.min);
-        assert(!strcmp(lv_label_get_text(sound_values[0]), "-12 dB"));
-        lv_refr_now(NULL);
-        drag_test_input(input, at.x1, knob_y, 300, 0, 12);
-        lib->sound(SOUND_EQ, &sound_state);
-        assert(sound_state.value[0] == sound_state.max && !strcmp(lv_label_get_text(sound_values[0]), "+12 dB"));
+        assert(route.page == SOUND_PAGE && sound_state.value[0] == sound_state.min && find_text(root, "-12 dB"));
         lv_refr_now(NULL);
         drag_test_input(input, 40, 560, 0, -220, 12);
         for (int i = 0; i < 40; i++) {
             lv_tick_inc(16);
             lv_timer_handler();
         }
-        int32_t scrolled = lv_obj_get_scroll_y(body);
-        assert(scrolled > 100);
+        assert(lv_obj_get_scroll_y(body) > 100);
         lib->sound(SOUND_EQ, &sound_state);
         assert(sound_state.value[1] == 0 && sound_state.value[2] == 0);
-        lv_refr_now(NULL);
-        lv_obj_get_coords(sound_test_slider(5), &at);
-        drag_test_input(input, (at.x1 + at.x2) / 2, (at.y1 + at.y2) / 2, 0, -120, 12);
-        for (int i = 0; i < 40; i++) {
-            lv_tick_inc(16);
-            lv_timer_handler();
-        }
-        assert(lv_obj_get_scroll_y(body) == scrolled);
         lib->sound_reset(SOUND_EQ);
         lib->sound_enable(SOUND_EQ, false);
         action(A_BACK, 0);
@@ -17407,21 +18019,29 @@ static void gesture_test(void (*capture)(const char *)) {
         oasis_update(38);
         assert(route.page == BAND_PAGE && route.id == 0);
         lv_refr_now(NULL);
-        lv_obj_t *card = lv_obj_get_parent(param_values[PARAM_ROW_GAIN]), *gain_slider = NULL;
-        for (uint32_t c = 0, n = 0; c < lv_obj_get_child_count(card); c++)
-            if (lv_obj_check_type(lv_obj_get_child(card, (int32_t)c), &lv_slider_class) && n++ == 1)
-                gain_slider = lv_obj_get_child(card, (int32_t)c);
-        assert(gain_slider);
-        lv_obj_get_coords(gain_slider, &at);
-        int value = (int)lv_slider_get_value(gain_slider);
-        assert(value == 11);
-        int knob_x = at.x1 + (at.x2 - at.x1) * (value - PARAM_GAIN_MIN / 5) / ((PARAM_GAIN_MAX - PARAM_GAIN_MIN) / 5);
-        drag_test_input(input, knob_x, (at.y1 + at.y2) / 2, 300, 0, 12);
-        lib->param(&param_state);
-        assert(param_state.band[0].gain_tenths == 150 && !strcmp(lv_label_get_text(param_values[PARAM_ROW_GAIN]), "+15.0 dB"));
-        /* The finger built the page behind this one for its preview, which has a
-         * graph too: what this page's sliders reach must still be this page's. */
+        assert(!page_sliders(body) && find_text(root, "+5.5 dB"));
+        /* A moment on, the page behind this one is drawn for Back's swipe, and it
+         * has a graph too: what this page draws must still be this page's. */
+        lv_tick_inc(200);
+        oasis_update(38);
         assert(back_preview && lv_obj_is_valid(param_graph_view) && lv_obj_get_parent(lv_obj_get_parent(param_graph_view)) == body);
+        /* A finger on Gain's row opens its keypad (D353, D354); what is typed comes back to the row. */
+        lv_refr_now(NULL);
+        lv_obj_get_coords(find_text(root, "Gain"), &at);
+        drag_test_input(input, at.x1 + 10, (at.y1 + at.y2) / 2, 0, 0, 1);
+        oasis_update(38);
+        finish_test_slide();
+        assert(route.page == PARAM_VALUE_PAGE && route.id == PARAM_ROW_GAIN && find_text(root, "+5.5 dB"));
+        param_key("-");
+        param_key("1");
+        param_key("2");
+        param_key(".");
+        param_key("5");
+        param_key("Done");
+        finish_test_slide();
+        oasis_update(38);
+        lib->param(&param_state);
+        assert(route.page == BAND_PAGE && param_state.band[0].gain_tenths == -125 && find_text(root, "-12.5 dB"));
         lv_refr_now(NULL);
         lv_obj_get_coords(find_text(root, "Type"), &at);
         drag_test_input(input, at.x1 + 20, (at.y1 + at.y2) / 2, 0, 0, 1);
@@ -17650,7 +18270,9 @@ static int words_in_full(void) {
             int page, id;
         } WITH_ID[] = {{SET_QUICK, -1},         {SOUND_PAGE, SOUND_EQ},       {SOUND_PAGE, SOUND_MSEB},
                        {SOUND_PAGE, SOUND_PARAM}, {SOUND_PRESETS, SOUND_EQ}, {SOUND_PRESETS, SOUND_MSEB}, {SOUND_PRESETS, SOUND_PARAM},
-                       {BAND_PAGE, 0},         {LYRICS, -1}};
+                       {BAND_PAGE, 0},         {PARAM_VALUE_PAGE, PARAM_ROW_FREQ}, {PARAM_VALUE_PAGE, PARAM_ROW_GAIN},
+                       {PARAM_VALUE_PAGE, PARAM_ROW_PREAMP}, {PARAM_VALUE_PAGE, SOUND_TYPING + SOUND_EQ * SOUND_BANDS},
+                       {PARAM_VALUE_PAGE, SOUND_TYPING + SOUND_MSEB * SOUND_BANDS + 5}, {LYRICS, -1}};
         for (size_t i = 0; i < sizeof(WITH_ID) / sizeof(WITH_ID[0]); i++)
             for (int drop = DROP_NONE; drop < DROPS; drop++) {
                 depth = 0;
@@ -17823,7 +18445,7 @@ static void ui_pass(void (*capture)(const char *)) {
         {"custom-home", CUSTOM_HOME, -1}, {"custom-music", CUSTOM_MUSIC, -1}, {"darwin", DARWIN, -1}, {"filters", FILTERS, -1},
         {"set-music", SET_MUSIC, -1}, {"set-playback", SET_PLAYBACK, -1}, {"set-display", SET_DISPLAY, -1},
         {"set-quick", SET_QUICK, -1}, {"eq", SOUND_PAGE, SOUND_EQ},   {"mseb", SOUND_PAGE, SOUND_MSEB}, {"peq", SOUND_PAGE, SOUND_PARAM},
-        {"eq-presets", SOUND_PRESETS, SOUND_EQ}, {"peq-presets", SOUND_PRESETS, SOUND_PARAM}, {"band", BAND_PAGE, 0}, {"lyrics", LYRICS, -1},
+        {"eq-presets", SOUND_PRESETS, SOUND_EQ}, {"peq-presets", SOUND_PRESETS, SOUND_PARAM}, {"band", BAND_PAGE, 0}, {"peq-value", PARAM_VALUE_PAGE, PARAM_ROW_GAIN}, {"mseb-value", PARAM_VALUE_PAGE, SOUND_TYPING + SOUND_MSEB * SOUND_BANDS + 5}, {"lyrics", LYRICS, -1},
         {"set-controls", SET_CONTROLS, -1}, {"set-about", SET_ABOUT, -1}, {"set-licenses", SET_LICENSES, -1}, {"fn-choice", FN_CHOICE, 0}, {"playlist-order", PLAYLIST_ORDER_PAGE, -1},
         {"screen-off", SCREEN_OFF_PAGE, -1}, {"search", SEARCH, -1},  {"set-power", SET_POWER, -1},  {"set-dac", SET_DAC, -1},
         {"library", LIBRARY_PAGE, -1}, {"audiobooks", AUDIOBOOKS, 0}, {"book", BOOK, 0},             {"podcasts", PODCASTS, 0},
@@ -18179,7 +18801,7 @@ static void screen_pass(const char *env, const char *prefix, const char *tag, vo
         {"set-playback", SET_PLAYBACK, -1}, {"set-display", SET_DISPLAY, -1}, {"set-clock", SET_CLOCK, -1},
         {"set-quick", SET_QUICK, -1}, {"eq", SOUND_PAGE, SOUND_EQ}, {"mseb", SOUND_PAGE, SOUND_MSEB},
         {"peq", SOUND_PAGE, SOUND_PARAM}, {"eq-presets", SOUND_PRESETS, SOUND_EQ}, {"mseb-presets", SOUND_PRESETS, SOUND_MSEB},
-        {"peq-presets", SOUND_PRESETS, SOUND_PARAM}, {"band", BAND_PAGE, 0}, {"lyrics", LYRICS, -1}, {"files", FILES, 0},
+        {"peq-presets", SOUND_PRESETS, SOUND_PARAM}, {"band", BAND_PAGE, 0}, {"peq-value", PARAM_VALUE_PAGE, PARAM_ROW_GAIN}, {"mseb-value", PARAM_VALUE_PAGE, SOUND_TYPING + SOUND_MSEB * SOUND_BANDS + 5}, {"lyrics", LYRICS, -1}, {"files", FILES, 0},
         {"set-controls", SET_CONTROLS, -1}, {"set-about", SET_ABOUT, -1}, {"set-licenses", SET_LICENSES, -1},
         {"set-music-page", SET_MUSIC_PAGE, -1}, {"set-albums", SET_ALBUMS, -1}, {"set-books", SET_BOOKS, -1},
         {"set-podcasts", SET_PODCASTS, -1}, {"fn-choice", FN_CHOICE, 0}, {"playlist-order", PLAYLIST_ORDER_PAGE, -1},
@@ -18682,12 +19304,40 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(demo_exports == 1 && !strcmp(notice, "Saving playlists to the Playlist folder"));
         action(A_PAGE, PLAYLIST_IMPORT_PAGE);
         oasis_update(38);
-        assert(route.page == PLAYLIST_IMPORT_PAGE && find_text(root, "Road Trip") && find_text(root, "Night Drive"));
-        assert(find_text(root, "From the stock player's playlists · Replaces the playlist of this name"));
-        capture("playlist-import.ppm");
-        action(A_PLAYLIST_IMPORT, 1);
+        /* D356: one list, a tick box each, the one already there saying so under its name and nothing more */
+        assert(route.page == PLAYLIST_IMPORT_PAGE && find_text(root, "Road Trip") && find_text(root, "Night Drive") &&
+               find_text(root, "Morning Run") && find_text(root, "Already imported") && find_text(root, "Select all"));
+        assert(!find_text(root, "ALREADY IN YOUR PLAYLISTS") && !find_text(root, "At the top of the card") &&
+               !find_text(root, "Import all") && find_text(root, "Import") && !import_ticks());
+        action(A_PLAYLIST_IMPORT, IMPORT_TICKED); /* nothing ticked: asks for a tick, stays */
         oasis_update(38);
-        assert(!strcmp(demo_imported, "/mnt/sd_0/playlist_data/Night Drive.m3u") && route.page == PLAYLISTS);
+        assert(route.page == PLAYLIST_IMPORT_PAGE && !strcmp(notice, "Tick the playlists to import") && demo_imports_many == 0);
+        action(A_PLAYLIST_IMPORT, 0);
+        oasis_update(38);
+        assert(import_ticked[0] && find_text(root, "Import 1 playlist") && route.page == PLAYLIST_IMPORT_PAGE);
+        action(A_PLAYLIST_IMPORT, IMPORT_ALL);
+        oasis_update(38);
+        assert(import_ticks() == 3 && find_text(root, "Import 3 playlists"));
+        action(A_PLAYLIST_IMPORT, IMPORT_ALL); /* all ticked: Select all clears them */
+        oasis_update(38);
+        assert(!import_ticks() && !find_text(root, "Import 3 playlists"));
+        action(A_PLAYLIST_IMPORT, 0);
+        action(A_PLAYLIST_IMPORT, 2);
+        oasis_update(38);
+        assert(import_ticks() == 2 && find_text(root, "Import 2 playlists"));
+        capture("playlist-import.ppm");
+        action(A_PLAYLIST_IMPORT, IMPORT_TICKED);
+        oasis_update(38);
+        assert(demo_imports_many == 2 && !strcmp(demo_imported, "/mnt/sd_0/Playlist/Morning Run.m3u") && route.page == PLAYLISTS &&
+               !strcmp(notice, "Importing the playlists"));
+        action(A_PAGE, PLAYLIST_IMPORT_PAGE); /* opened again, nothing ticked */
+        oasis_update(38);
+        assert(!import_ticks());
+        action(A_PLAYLIST_IMPORT, 1);
+        action(A_PLAYLIST_IMPORT, IMPORT_TICKED);
+        oasis_update(38);
+        assert(demo_imports_many == 1 && !strcmp(demo_imported, "/mnt/sd_0/playlist_data/Night Drive.m3u") &&
+               route.page == PLAYLISTS && !strcmp(notice, "Importing the playlist"));
         notice[0] = 0;
         route = kept;
         depth = kept_depth;
@@ -20285,6 +20935,26 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_update(38);
         assert(find_text(root, "60%"));
         capture("volume-limit.ppm");
+        for (int least = 10; least >= 5; least -= 5) { /* D357: 10 on HiBy 1.2's card, 5 (the same level) on 1.3's */
+            oasis_volume_limit_least = least;
+            lib->volume_limit_set(LIB_OUTPUT_BALANCED, least);
+            render();
+            oasis_update(38);
+            char text[8];
+            snprintf(text, sizeof(text), "%d%%", least);
+            assert(find_text(root, text));
+            lv_obj_t *card = lv_obj_get_parent(limit_values[LIB_OUTPUT_PHONES]);
+            int sliders = 0;
+            for (uint32_t c = 0; c < lv_obj_get_child_count(card); c++) {
+                lv_obj_t *child = lv_obj_get_child(card, (int32_t)c);
+                if (lv_obj_check_type(child, &lv_slider_class)) {
+                    assert(lv_slider_get_min_value(child) == least);
+                    sliders++;
+                }
+            }
+            assert(sliders == 3);
+        }
+        oasis_volume_limit_least = LIB_LIMIT_LEAST;
         lib->volume_limit_set(LIB_OUTPUT_BALANCED, 100);
         lib->volume_limit_enable(false);
         action(A_BACK, 0);
@@ -22985,15 +23655,27 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                 assert(route.page == FILES && !route.id);
                 lv_obj_send_event(lv_obj_get_parent(find_text(root, "notes.txt")), LV_EVENT_LONG_PRESSED, NULL);
                 oasis_update(38);
-                assert(modal == FILE_ASK && find_text(sheet, "notes.txt") && find_text(sheet, "Move to another folder"));
+                /* D358: a hold ticks the row, a box on every row and the bar at the foot, no sheet */
+                assert(modal == NONE);
+                assert(files_ticking() && files_ticks.ticked == 1);
+                assert(tick_bar && find_text(tick_bar, "1 selected"));
+                assert(find_text(tick_bar, "Move") && find_text(tick_bar, "Delete") && !find_text(root, "Moving this file"));
                 capture("file-hold.ppm");
+                action(A_FILE_OPEN, FILE_OP_TICKED_MOVE); /* Move: where to, and no Delete there */
+                oasis_update(38);
+                assert(modal == FILE_ASK && find_text(sheet, "notes.txt") && find_text(sheet, "Move to another folder") &&
+                       !find_text(sheet, "Delete"));
+                action(A_CLOSE, 0);
+                oasis_update(38);
+                assert(modal == NONE && files_ticking() && files_ticks.ticked == 1);
                 tap_text("Delete");
                 oasis_update(38);
                 assert(modal == FILE_DELETE_ASK && find_text(sheet, "Delete this file? It is taken off the card for good."));
                 action(A_FILE_OPEN, FILE_OP_DELETE_SURE);
                 oasis_update(38);
                 snprintf(made, sizeof(made), "%s/notes.txt", demo_files_root);
-                assert(modal == NONE && access(made, F_OK) && !find_text(root, "notes.txt") && !strcmp(notice, "Deleted"));
+                assert(modal == NONE && access(made, F_OK) && !find_text(root, "notes.txt") && !strcmp(notice, "Deleted") &&
+                       !files_ticking());
                 assert(!demo_paths_moved); /* words: nothing of the library's follows them */
                 /* A folder: how many files go with it, said first. */
                 lv_obj_send_event(lv_obj_get_parent(find_text(root, "Album")), LV_EVENT_LONG_PRESSED, NULL);
@@ -23004,12 +23686,19 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                 capture("file-delete.ppm");
                 action(A_CLOSE, 0);
                 oasis_update(38);
+                assert(files_ticking() && files_ticks.ticked == 1); /* the question closed, still ticked */
+                action(A_FILE_OPEN, FILE_OP_TICK_END);
+                oasis_update(38);
+                assert(!files_ticking() && !tick_bar);
                 /* Moved into Many: the bar while its folder is found, then the library told of both folders. */
                 lv_obj_send_event(lv_obj_get_parent(find_text(root, "Album")), LV_EVENT_LONG_PRESSED, NULL);
                 oasis_update(38);
+                action(A_FILE_OPEN, FILE_OP_TICKED_MOVE);
+                oasis_update(38);
                 tap_text("Move to another folder");
                 oasis_update(38);
-                assert(modal == NONE && files_moving_shown() && find_text(root, "Move here") && find_text(root, "Moving this folder"));
+                assert(modal == NONE && files_moving_shown() && find_text(root, "Move here") && find_text(root, "Moving this folder") &&
+                       !files_ticking());
                 for (int f = 0; f < files_list.count; f++)
                     if (!strcmp(files_list.entries[f].name, "Many")) {
                         action(A_FILE_OPEN, f);
@@ -23084,7 +23773,87 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                 render();
                 lv_obj_send_event(lv_obj_get_parent(find_text(root, ".oasis")), LV_EVENT_LONG_PRESSED, NULL);
                 oasis_update(38);
-                assert(modal == NONE && !strcmp(notice, "Oasis keeps its own files there"));
+                assert(modal == NONE && !strcmp(notice, "Oasis keeps its own files there") && !files_ticking());
+                /* Ticking several (D358): a hold, then taps that tick rather than open; Oasis's own folder never
+                 * ticked, by a tap or by All; All and None; two moved into Many as one move; two deleted at once. */
+                {
+                    lv_obj_send_event(lv_obj_get_parent(find_text(root, "wide.txt")), LV_EVENT_LONG_PRESSED, NULL);
+                    oasis_update(38);
+                    assert(files_ticking() && files_ticks.ticked == 1);
+                    lv_obj_send_event(lv_obj_get_parent(find_text(root, "mark.txt")), LV_EVENT_SHORT_CLICKED, NULL);
+                    oasis_update(38);
+                    assert(files_ticking() && files_ticks.ticked == 2 && route.page == FILES && !route.id &&
+                           find_text(tick_bar, "2 selected"));
+                    lv_obj_send_event(lv_obj_get_parent(find_text(root, ".oasis")), LV_EVENT_SHORT_CLICKED, NULL);
+                    oasis_update(38);
+                    assert(files_ticks.ticked == 2 && !strcmp(notice, "Oasis keeps its own files there"));
+                    capture("files-ticked.ppm");
+                    action(A_FILE_OPEN, FILE_OP_TICK_ALL);
+                    oasis_update(38);
+                    assert(files_ticks.ticked == files_list.count - 1 && files_ticks.ticked == files_tickable() &&
+                           find_text(tick_bar, "None"));
+                    action(A_FILE_OPEN, FILE_OP_TICK_ALL);
+                    oasis_update(38);
+                    assert(files_ticking() && !files_ticks.ticked && find_text(tick_bar, "0 selected"));
+                    lv_obj_send_event(lv_obj_get_parent(find_text(root, "wide.txt")), LV_EVENT_SHORT_CLICKED, NULL);
+                    lv_obj_send_event(lv_obj_get_parent(find_text(root, "mark.txt")), LV_EVENT_SHORT_CLICKED, NULL);
+                    oasis_update(38);
+                    action(A_FILE_OPEN, FILE_OP_TICKED_MOVE);
+                    oasis_update(38);
+                    assert(modal == FILE_ASK && find_text(sheet, "2 selected") && find_text(sheet, "Move to another folder"));
+                    tap_text("Move to another folder");
+                    assert(modal == NONE && !files_ticking() && files_moving_shown() && find_text(root, "Moving 2 files") &&
+                           find_text(root, "mark.txt and 1 more"));
+                    for (int f = 0; f < files_list.count; f++)
+                        if (!strcmp(files_list.entries[f].name, "Many")) {
+                            action(A_FILE_OPEN, f);
+                            break;
+                        }
+                    oasis_update(38);
+                    finish_test_slide();
+                    oasis_update(38);
+                    assert(route.id == 1 && find_text(root, "Move here"));
+                    capture("files-moving-several.ppm");
+                    tap_text("Move here");
+                    oasis_update(38);
+                    snprintf(made, sizeof(made), "%s/Many/wide.txt", demo_files_root);
+                    assert(!access(made, F_OK) && !file_moving[0] && !file_moving_many && !strcmp(notice, "Moved 2 here"));
+                    snprintf(made, sizeof(made), "%s/Many/mark.txt", demo_files_root);
+                    assert(!access(made, F_OK));
+                    action(A_BACK, 0);
+                    finish_test_slide();
+                    oasis_update(38);
+                    assert(route.id == 0 && !find_text(root, "wide.txt") && !find_text(root, "mark.txt"));
+                    lv_obj_send_event(lv_obj_get_parent(find_text(root, "latin.txt")), LV_EVENT_LONG_PRESSED, NULL);
+                    oasis_update(38);
+                    lv_obj_send_event(lv_obj_get_parent(find_text(root, "archive.zip")), LV_EVENT_SHORT_CLICKED, NULL);
+                    oasis_update(38);
+                    tap_text("Delete");
+                    assert(modal == FILE_DELETE_ASK && find_text(sheet, "2 selected") &&
+                           find_text(sheet, "Delete these 2 files? They are taken off the card for good."));
+                    capture("files-delete-several.ppm");
+                    action(A_FILE_OPEN, FILE_OP_DELETE_SURE);
+                    oasis_update(38);
+                    snprintf(made, sizeof(made), "%s/latin.txt", demo_files_root);
+                    assert(modal == NONE && access(made, F_OK) && !files_ticking() && !file_many.n && !strcmp(notice, "Deleted") &&
+                           !find_text(root, "archive.zip"));
+                    /* Gone to another folder while ticking: the ticks end there. */
+                    lv_obj_send_event(lv_obj_get_parent(find_text(root, ".hidden")), LV_EVENT_LONG_PRESSED, NULL);
+                    oasis_update(38);
+                    assert(files_ticking());
+                    action(A_PAGE, SETTINGS);
+                    oasis_update(38);
+                    assert(!files_ticks.on && !file_many.n);
+                    action(A_BACK, 0);
+                    finish_test_slide();
+                    oasis_update(38);
+                    assert(route.page == FILES && !route.id && !files_ticking() && !tick_bar);
+                    lib->scan_stop();
+                    for (int t = 0; t < 30; t++)
+                        lib->poll(38);
+                    files_scan_owed = false;
+                }
+                snprintf(made, sizeof(made), "%s/.oasis", demo_files_root);
                 rmdir(made);
                 render();
                 /* Into the card's own folders (D321): offered for what is in none of them, the folder made, the
@@ -23106,6 +23875,8 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                     files_scan_owed = books_scan_owed = false;
                     render();
                     lv_obj_send_event(lv_obj_get_parent(find_text(root, "Book One")), LV_EVENT_LONG_PRESSED, NULL);
+                    oasis_update(38);
+                    action(A_FILE_OPEN, FILE_OP_TICKED_MOVE);
                     oasis_update(38);
                     char words[80];
                     snprintf(words, sizeof(words), "Move to %s", podcasts);
@@ -23151,8 +23922,12 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                     render();
                     lv_obj_send_event(lv_obj_get_parent(find_text(root, "Audiobooks")), LV_EVENT_LONG_PRESSED, NULL);
                     oasis_update(38);
+                    action(A_FILE_OPEN, FILE_OP_TICKED_MOVE);
+                    oasis_update(38);
                     assert(modal == FILE_ASK && !find_text(sheet, "Move to Music") && find_text(sheet, "Move to another folder"));
                     action(A_CLOSE, 0);
+                    oasis_update(38);
+                    action(A_FILE_OPEN, FILE_OP_TICK_END);
                     oasis_update(38);
                     assert(files_delete(top));
                     /* With the music folder alone (D321), a folder outside it is no scan's after a move. */
@@ -23248,7 +24023,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             finish_test_slide();
             oasis_update(38);
         }
-        /* The parametric equalizer (D79): the page, a filter, its type, a slider set as it lifts, and a preset with too many. */
+        /* The parametric equalizer (D79): the page, a filter, its type, its values as rows (D354), and a preset with too many. */
         navigate(SOUND_PAGE, SOUND_PARAM);
         oasis_update(38);
         assert(find_text(root, "Pre-gain") && find_text(root, "Band 1") && find_text(root, "Band 10") && find_text(root, "Reset every band"));
@@ -23265,30 +24040,27 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             ParamState param_state;
             lib->param(&param_state);
             assert(param_state.band[2].on && param_state.band[2].type == PARAM_PEAK);
-            lv_obj_t *card = lv_obj_get_parent(param_values[PARAM_ROW_GAIN]), *sliders[3];
-            int found = 0;
-            for (uint32_t c = 0; c < lv_obj_get_child_count(card); c++)
-                if (lv_obj_check_type(lv_obj_get_child(card, (int32_t)c), &lv_slider_class))
-                    sliders[found++] = lv_obj_get_child(card, (int32_t)c);
-            assert(found == 3);
-            lv_slider_set_value(sliders[1], 12, LV_ANIM_OFF); /* +6 dB, in half dBs */
-            lv_obj_send_event(sliders[1], LV_EVENT_VALUE_CHANGED, NULL);
+            /* No slider (D354): each value a row opening its keypad, typed in the D353 checks below. */
+            assert(!page_sliders(body) && !find_text(root, "Tap a value to type it exactly."));
+            /* Its three values typed, each back in its row as the page draws it again. */
+            static const struct {
+                int row;
+                const char *keys, *shown;
+            } TYPED[] = {{PARAM_ROW_GAIN, "6", "+6.0 dB"}, {PARAM_ROW_FREQ, "632", "632 Hz"}, {PARAM_ROW_Q, "1", "1.00"}};
+            for (int t = 0; t < 3; t++) {
+                action(A_PARAM_BAND, PARAM_KEYPAD + 2 * PARAM_ROWS + TYPED[t].row);
+                oasis_update(38);
+                finish_test_slide();
+                assert(route.page == PARAM_VALUE_PAGE);
+                for (const char *k = TYPED[t].keys; *k; k++)
+                    param_key((char[2]){*k, 0});
+                param_key("Done");
+                finish_test_slide();
+                oasis_update(38);
+                assert(route.page == BAND_PAGE && route.id == 2 && find_text(root, TYPED[t].shown));
+            }
             lib->param(&param_state);
-            assert(!param_state.band[2].gain_tenths && !strcmp(lv_label_get_text(param_values[PARAM_ROW_GAIN]), "+6.0 dB"));
-            lv_obj_send_event(sliders[1], LV_EVENT_RELEASED, NULL);
-            lib->param(&param_state);
-            assert(param_state.band[2].gain_tenths == 60);
-            lv_slider_set_value(sliders[0], 60, LV_ANIM_OFF); /* halfway up three decades */
-            lv_obj_send_event(sliders[0], LV_EVENT_VALUE_CHANGED, NULL);
-            lv_obj_send_event(sliders[0], LV_EVENT_RELEASED, NULL);
-            lib->param(&param_state);
-            assert(param_state.band[2].freq == 632 && !strcmp(lv_label_get_text(param_values[PARAM_ROW_FREQ]), "632 Hz"));
-            lv_slider_set_value(sliders[2], 30, LV_ANIM_OFF); /* halfway up two decades */
-            lv_obj_send_event(sliders[2], LV_EVENT_RELEASED, NULL);
-            lib->param(&param_state);
-            assert(param_state.band[2].q_cent == 100);
-            /* A value finer than the steps stays until it is moved, and each way round is right. */
-            assert(param_freq_step(param_freq_at(77)) == 77 && param_q_step(param_q_at(17)) == 17);
+            assert(param_state.band[2].gain_tenths == 60 && param_state.band[2].freq == 632 && param_state.band[2].q_cent == 100);
             char words[24];
             param_hz_words(words, sizeof(words), 12000);
             assert(!strcmp(words, "12.0 kHz"));
@@ -23327,6 +24099,102 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_update(38);
         assert(route.page == SOUND_PAGE && find_text(root, "Some of its filters could not be used"));
         assert(lib->sound_preset_delete(SOUND_PARAM, "Too many"));
+        /* Values typed on a keypad (D353): each row's keys, its places and sign, a value held to its range with a
+         * notice, an empty Done and a swipe back leaving it be. */
+        {
+            ParamState param_state;
+            action(A_PARAM_BAND, PARAM_KEYPAD + PARAM_ROW_PREAMP);
+            oasis_update(38);
+            finish_test_slide();
+            assert(route.page == PARAM_VALUE_PAGE && find_text(root, "From -15.0 dB to +6.0 dB"));
+            capture("peq-type-pregain.ppm");
+            param_key(".");
+            param_key("5");
+            param_key("5"); /* one place only */
+            param_key("-");
+            assert(!strcmp(param_typed, "-0.5"));
+            render();
+            oasis_update(38);
+            assert(find_text(root, "-0.5 dB"));
+            param_key("Done");
+            finish_test_slide();
+            oasis_update(38);
+            lib->param(&param_state);
+            assert(route.page == SOUND_PAGE && param_state.preamp_tenths == -5 && find_text(root, "-0.5 dB"));
+            action(A_PARAM_BAND, PARAM_KEYPAD + PARAM_ROW_PREAMP);
+            oasis_update(38);
+            finish_test_slide();
+            param_key("9");
+            param_key("Done"); /* above +6 dB: held there, and said */
+            finish_test_slide();
+            oasis_update(38);
+            lib->param(&param_state);
+            assert(param_state.preamp_tenths == PARAM_PREAMP_MAX && find_text(root, "Set to +6.0 dB, the nearest allowed"));
+            action(A_PARAM_BAND, 4);
+            oasis_update(38);
+            finish_test_slide();
+            action(A_PARAM_BAND, PARAM_KEYPAD + 4 * PARAM_ROWS + PARAM_ROW_FREQ);
+            oasis_update(38);
+            finish_test_slide();
+            assert(route.page == PARAM_VALUE_PAGE && find_text(root, "Frequency") && find_text(root, "From 20 Hz to 20.0 kHz"));
+            param_key(".");
+            param_key("-"); /* hertz are whole, and never below nought */
+            for (int i = 0; i < 7; i++)
+                param_key(i % 2 ? "2" : "1");
+            assert(!strcmp(param_typed, "12121"));
+            param_key("Del");
+            param_key("Del");
+            render();
+            oasis_update(38);
+            assert(find_text(root, "121 Hz"));
+            capture("peq-type.ppm");
+            param_key("Done");
+            finish_test_slide();
+            oasis_update(38);
+            lib->param(&param_state);
+            assert(route.page == BAND_PAGE && route.id == 4 && param_state.band[4].freq == 121 && find_text(root, "121 Hz"));
+            action(A_PARAM_BAND, PARAM_KEYPAD + 4 * PARAM_ROWS + PARAM_ROW_Q);
+            oasis_update(38);
+            finish_test_slide();
+            assert(find_text(root, "From 0.10 to 10.00"));
+            param_key("0");
+            param_key("0"); /* two before the point */
+            param_key("0");
+            param_key(".");
+            param_key(".");
+            param_key("7");
+            param_key("0");
+            param_key("7"); /* two after it */
+            assert(!strcmp(param_typed, "00.70"));
+            param_key("Done");
+            finish_test_slide();
+            oasis_update(38);
+            lib->param(&param_state);
+            assert(param_state.band[4].q_cent == 70 && find_text(root, "0.70"));
+            action(A_PARAM_BAND, PARAM_KEYPAD + 4 * PARAM_ROWS + PARAM_ROW_Q);
+            oasis_update(38);
+            finish_test_slide();
+            param_key("Done"); /* nothing typed: as it was */
+            finish_test_slide();
+            oasis_update(38);
+            action(A_PARAM_BAND, PARAM_KEYPAD + 4 * PARAM_ROWS + PARAM_ROW_GAIN);
+            oasis_update(38);
+            finish_test_slide();
+            param_key("3");
+            action(A_BACK, 0); /* gone back without Done: as it was */
+            finish_test_slide();
+            oasis_update(38);
+            lib->param(&param_state);
+            assert(route.page == BAND_PAGE && param_state.band[4].q_cent == 70 && param_state.band[4].gain_tenths != 30);
+            int typed;
+            assert(param_typed_value("12.5", 1, &typed) && typed == 125 && param_typed_value("-0.5", 1, &typed) && typed == -5);
+            assert(param_typed_value("3", 2, &typed) && typed == 300 && param_typed_value("1.5", 2, &typed) && typed == 150);
+            assert(!param_typed_value("-", 1, &typed) && !param_typed_value("", 0, &typed));
+            assert(param_typed_value("-0.", 1, &typed) && typed == 0);
+            action(A_BACK, 0);
+            finish_test_slide();
+            oasis_update(38);
+        }
         action(A_SOUND_RESET, SOUND_PARAM);
         oasis_update(38);
         action(A_SOUND_ENABLE, SOUND_PARAM);
@@ -23352,15 +24220,34 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         lib->sound(SOUND_EQ, &eq_state);
         assert(eq_state.enabled);
         {
-            /* The graphic one is only set as the finger lifts, each set being a write. */
-            lv_obj_t *slider = sound_test_slider(0);
-            lv_slider_set_value(slider, 3, LV_ANIM_OFF);
-            lv_obj_send_event(slider, LV_EVENT_VALUE_CHANGED, NULL);
+            /* Each band a row (D355), set at Done, one write: whole dB, a sign and no point, held to the range. */
+            assert(!page_sliders(body));
+            action(A_PARAM_BAND, PARAM_KEYPAD + SOUND_TYPING + SOUND_EQ * SOUND_BANDS);
+            oasis_update(38);
+            finish_test_slide();
+            assert(route.page == PARAM_VALUE_PAGE && find_text(root, "31 Hz") && find_text(root, "From -12 dB to +12 dB"));
+            param_key("3");
+            param_key("."); /* whole dB: no point */
+            assert(!strcmp(param_typed, "3"));
             lib->sound(SOUND_EQ, &eq_state);
-            assert(!eq_state.value[0] && !strcmp(lv_label_get_text(sound_values[0]), "+3 dB"));
-            lv_obj_send_event(slider, LV_EVENT_RELEASED, NULL);
+            assert(!eq_state.value[0]); /* nothing until Done */
+            param_key("Done");
+            finish_test_slide();
+            oasis_update(38);
             lib->sound(SOUND_EQ, &eq_state);
-            assert(eq_state.value[0] == 3 && strstr(lv_label_get_text(sound_level), "drops 3.0 dB"));
+            assert(route.page == SOUND_PAGE && eq_state.value[0] == 3 && find_text(root, "+3 dB") &&
+                   strstr(lv_label_get_text(sound_level), "drops 3.0 dB"));
+            action(A_PARAM_BAND, PARAM_KEYPAD + SOUND_TYPING + SOUND_EQ * SOUND_BANDS + 9);
+            oasis_update(38);
+            finish_test_slide();
+            assert(find_text(root, "16.0 kHz"));
+            param_key("2");
+            param_key("0");
+            param_key("Done"); /* above +12 dB: held there, and said */
+            finish_test_slide();
+            oasis_update(38);
+            lib->sound(SOUND_EQ, &eq_state);
+            assert(eq_state.value[9] == eq_state.max && find_text(root, "Set to +12 dB, the nearest allowed"));
             oasis_update(38);
             render();
             assert(find_text(root, "Custom"));
@@ -23408,7 +24295,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_update(38);
         navigate(SOUND_PAGE, SOUND_MSEB);
         oasis_update(38);
-        assert(find_text(root, "Female overtones") && find_text(root, "Air") && find_text(root, "Slider range"));
+        assert(find_text(root, "Female overtones") && find_text(root, "Air") && find_text(root, "Range") && !page_sliders(body));
         assert(find_text(root, "Flat"));
         capture("mseb.ppm");
         action(A_SOUND_RANGE, 1);
@@ -23421,13 +24308,29 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         action(A_SOUND_ENABLE, SOUND_MSEB);
         oasis_update(38);
         {
-            /* MSEB is heard as it moves. */
-            lv_obj_t *slider = sound_test_slider(0);
-            lv_slider_set_value(slider, -30, LV_ANIM_OFF);
-            lv_obj_send_event(slider, LV_EVENT_VALUE_CHANGED, NULL);
+            /* A band typed (D355): unitless, to the range set (100 here), held to it with the notice. */
+            action(A_PARAM_BAND, PARAM_KEYPAD + SOUND_TYPING + SOUND_MSEB * SOUND_BANDS);
+            oasis_update(38);
+            finish_test_slide();
+            assert(route.page == PARAM_VALUE_PAGE && find_text(root, "Temperature") && find_text(root, "From -100 to +100"));
+            param_key("-");
+            param_key("3");
+            param_key("0");
+            param_key("Done");
+            finish_test_slide();
+            oasis_update(38);
             lib->sound(SOUND_MSEB, &mseb_state);
-            assert(mseb_state.value[0] == -30 && !strcmp(lv_label_get_text(sound_values[0]), "-30"));
-            lv_obj_send_event(slider, LV_EVENT_RELEASED, NULL);
+            assert(route.page == SOUND_PAGE && mseb_state.value[0] == -30 && find_text(root, "-30"));
+            action(A_PARAM_BAND, PARAM_KEYPAD + SOUND_TYPING + SOUND_MSEB * SOUND_BANDS + 1);
+            oasis_update(38);
+            finish_test_slide();
+            for (const char *k = "250"; *k; k++)
+                param_key((char[2]){*k, 0});
+            param_key("Done");
+            finish_test_slide();
+            oasis_update(38);
+            lib->sound(SOUND_MSEB, &mseb_state);
+            assert(mseb_state.value[1] == 100 && find_text(root, "Set to +100, the nearest allowed"));
             oasis_update(38);
             render();
             assert(find_text(root, "Custom"));
@@ -24785,6 +25688,24 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             action(A_PLAY_CHOICE, 3); /* 30% */
             oasis_update(38);
             assert(lib->play_setting(PLAY_START_VOLUME) == 30 && find_text(root, "30%"));
+            /* D357: a 10% saved under HiBy 1.2's law comes back on 1.3's as 5, the same level: shown as itself, among
+             * the choices, until another is taken. */
+            lib->play_setting_set(PLAY_START_VOLUME, 5);
+            render();
+            oasis_update(38);
+            assert(find_text(root, "5%") && !find_text(root, "30%"));
+            action(A_DROPDOWN, DROP_START_VOLUME);
+            oasis_update(38);
+            assert(start_choice_count == 7 && start_choices[1] == 5 && start_choices[2] == 10 && find_text(root, "50%"));
+            action(A_PLAY_CHOICE, 2); /* 10% */
+            oasis_update(38);
+            assert(lib->play_setting(PLAY_START_VOLUME) == 10 && find_text(root, "10%") && !find_text(root, "5%"));
+            assert(start_choices_make(10) == 1 && start_choice_count == 6);
+            assert(start_choices_make(0) == 0 && start_choices_make(55) == 6 && start_choices[6] == 55);
+            lib->play_setting_set(PLAY_START_VOLUME, 30);
+            render();
+            oasis_update(38);
+            assert(find_text(root, "30%"));
             /* DSD output (D170): DoP as it comes, PCM chosen and back; no DRE but on the R1's converter. */
             assert(find_text(root, "DSD output") && find_text(root, "DoP") && lib->play_setting(PLAY_DSD_PCM) == 0 &&
                    lib->play_setting(PLAY_DRE) < 0);
@@ -26664,6 +27585,15 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_update(38);
         puts("OASIS_V1_PAGES_OK");
     }
+    { /* A card's folder name too long for its row, as the live folders step meets one: shown cut, found by what it shows */
+        const char *name = "germinal_1804_librivox";
+        lv_obj_t *cut = label(root, name, 0, 0, 60, normal, ink);
+        lv_obj_update_layout(root);
+        const char *shown = lv_label_get_text(cut);
+        assert(strcmp(shown, name) && strlen(shown) > 3 && !strcmp(shown + strlen(shown) - 3, "..."));
+        assert(!find_text(root, name) && find_shown(root, name) == cut && !find_shown(root, "Northbound"));
+        lv_obj_delete(cut);
+    }
     puts("OASIS_UI_TEST_OK native_callbacks scoped_flow pins queue playlists placement themes "
          "240_navigation_cycles words_in_full audiobooks podcasts wifi bluetooth services converter large_controls status_volume "
          "r3p2_screen ap80_screen m1plus_screen f28_screen");
@@ -26786,10 +27716,20 @@ static void scan_check(void (*service)(void), void (*capture)(const char *), int
     action(A_FOLDER_OPEN, music);
     oasis_update(38);
     unsigned built = (unsigned)((perf_us() - t) / 1000);
-    printf("OASIS_FOLDERS top=Music folders=%d page_ms=%u\n", folder_count, built);
     assert(route.page == FOLDERS_PAGE && route.id == 1 && folder_count > 0);
-    tap_text(folder_names[0]);
-    assert(pick_count == 1);
+    /* The card's own first folder, whose name may be too long for its row: tapped as it is shown */
+    lv_obj_t *first = find_shown(root, folder_names[0]);
+    printf("OASIS_FOLDERS top=Music folders=%d page_ms=%u first_cut=%d\n", folder_count, built,
+           first && strcmp(lv_label_get_text(first), folder_names[0]) != 0);
+    if (!first) {
+        fprintf(stderr, "Missing UI control: %s\n", folder_names[0]);
+        abort();
+    }
+    lv_obj_send_event(lv_obj_get_parent(first), LV_EVENT_SHORT_CLICKED, NULL);
+    oasis_update(38);
+    char first_path[FOLDER_PATH];
+    assert(pick_count == 1 && folder_join(first_path, sizeof(first_path), "Music", folder_names[0]) &&
+           !strcmp(picks[0], first_path));
     show_page(service, capture, "live-folders.ppm");
     pick_count = 0;
     action(A_HOME, 0);
@@ -26937,7 +27877,7 @@ static void check_letters(void (*service)(void), void (*capture)(const char *), 
     strip_clear();
 }
 /* The parametric equalizer on the engine itself (D79), as a preset leaves it and
- * as the slider's lift goes on: the stand-in has no curve of its own to get wrong. */
+ * as typed values go on (D353, D354): the stand-in has no curve of its own to get wrong. */
 static void param_on_the_engine(void (*capture)(const char *)) {
     ParamState kept, now;
     lib->param(&kept);
@@ -26952,20 +27892,32 @@ static void param_on_the_engine(void (*capture)(const char *)) {
     oasis_update(38);
     lv_refr_now(NULL);
     puts("OASIS_PARAM band drawn");
-    lv_obj_t *card = lv_obj_get_parent(param_values[PARAM_ROW_GAIN]), *slider = NULL;
-    for (uint32_t c = 0, n = 0; c < lv_obj_get_child_count(card); c++)
-        if (lv_obj_check_type(lv_obj_get_child(card, (int32_t)c), &lv_slider_class) && n++ == 1)
-            slider = lv_obj_get_child(card, (int32_t)c);
-    assert(slider);
-    lv_slider_set_value(slider, PARAM_GAIN_MAX / 5, LV_ANIM_OFF);
-    lv_obj_send_event(slider, LV_EVENT_VALUE_CHANGED, NULL);
-    puts("OASIS_PARAM slid");
-    lv_obj_send_event(slider, LV_EVENT_RELEASED, NULL);
-    puts("OASIS_PARAM lifted");
-    lib->param(&now);
-    assert(now.band[0].gain_tenths == PARAM_GAIN_MAX);
+    action(A_PARAM_BAND, PARAM_KEYPAD + PARAM_ROW_GAIN); /* band 0's gain */
+    oasis_update(38);
     lv_refr_now(NULL);
-    puts("OASIS_PARAM drawn after the lift");
+    puts("OASIS_PARAM keypad drawn");
+    param_key("1");
+    param_key("5");
+    param_key("Done");
+    oasis_update(38);
+    lib->param(&now);
+    assert(route.page == BAND_PAGE && now.band[0].gain_tenths == PARAM_GAIN_MAX);
+    lv_refr_now(NULL);
+    puts("OASIS_PARAM drawn after the gain");
+    /* A Q typed on the keypad (D353), finer than the stock page's steps, kept by the engine as typed. */
+    action(A_PARAM_BAND, PARAM_KEYPAD + PARAM_ROW_Q);
+    oasis_update(38);
+    lv_refr_now(NULL);
+    param_key("0");
+    param_key(".");
+    param_key("7");
+    param_key("1");
+    param_key("Done");
+    oasis_update(38);
+    lv_refr_now(NULL);
+    lib->param(&now);
+    assert(route.page == BAND_PAGE && now.band[0].q_cent == 71);
+    puts("OASIS_PARAM typed");
     oasis_update(38);
     lv_refr_now(NULL);
     capture("live-peq-band.ppm");

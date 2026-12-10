@@ -1,6 +1,7 @@
 #include "alsa-controls.h"
 
 #include "src/system/audio/audio.h"
+#include "src/system/audio/darwinvol.h"
 #include "src/system/audio/es9069q.h"
 #include "src/system/audio/jackpins.h"
 #include "src/system/bluetooth/bluetooth.h"
@@ -193,20 +194,54 @@ bool dac_set_dre(bool on) {
 //
 // The volume is the other way up from the CS43198's: 0 is the quietest, and
 // the stock player counts 0..50 on its screen and writes that number to the
-// card as it is (read on a unit: 23 shown, 23 in the control). The control
-// goes on to 100, which stock never uses. The gain moves on "Gain Mode"
-// rather than by a table.
+// card as it is (read on a unit: 23 shown, 23 in the control). The control's
+// range runs to 100, but the driver takes anything over 50 as 50
+// (codec_volume_set_locked). The gain moves on "Gain Mode" rather than by a
+// table.
+//
+// That is HiBy 1.2's card. HiBy 1.3's tops the control at 52, and its player
+// counts 0..100 with a trim on the samples between the chip's steps: which of
+// the two this is is read from the control's top once, and the law lives in
+// darwinvol.c.
 //
 // Not yet checked on a unit: which values "Gain Mode" takes, and whether the
 // card numbers its routes as the R3 Pro II's does. The diagnostic page's
 // control list answers both.
 // ---------------------------------------------------------------------------
 
+// The top of an integer control, or -1 where the card or the control cannot be
+// read.
+static long control_max(const char *name) {
+	snd_ctl_t *ctl;
+	if (snd_ctl_open(&ctl, "hw:0", 0) < 0) {
+		return -1;
+	}
+	snd_ctl_elem_id_t *id;
+	snd_ctl_elem_info_t *info;
+	snd_ctl_elem_id_alloca(&id);
+	snd_ctl_elem_info_alloca(&info);
+	snd_ctl_elem_id_set_interface(id, SND_CTL_ELEM_IFACE_MIXER);
+	snd_ctl_elem_id_set_name(id, name);
+	snd_ctl_elem_info_set_id(info, id);
+	long top = -1;
+	if (snd_ctl_elem_info(ctl, info) >= 0 && snd_ctl_elem_info_get_type(info) == SND_CTL_ELEM_TYPE_INTEGER) {
+		top = snd_ctl_elem_info_get_max(info);
+	}
+	snd_ctl_close(ctl);
+	return top;
+}
+
 bool alsa_board_is_darwin(void) {
 	static int answer = -1;
 	if (answer < 0) {
 		const sysinfo_model_t *model = sysinfo_model();
 		answer = model ? model->darwin : 0;
+		if (answer) {
+			// Which of HiBy's two volume laws the card has: 52 is 1.3's, and
+			// anything else, 1.2's 100 or a card that does not answer, is
+			// today's (darwinvol.h).
+			darwin_volume_set_top(control_max("Left Playback Volume"));
+		}
 	}
 	return answer != 0;
 }
@@ -270,10 +305,15 @@ int volume_shown(int percent) {
 	if (percent > 100) {
 		percent = 100;
 	}
-	return alsa_board_is_darwin() ? (percent + 1) / 2 : percent;
+	// On Darwin, half of it on HiBy 1.2's law; on 1.3's the volume itself, or
+	// while a DoP stream plays, which no trim can touch, the volume the chip's
+	// step is (darwinvol.h).
+	return alsa_board_is_darwin() ? darwin_volume_shown(percent, get_dac_dop() == 1) : percent;
 }
 
-int volume_step_scale(void) { return alsa_board_is_darwin() ? 2 : 1; }
+int volume_step_scale(void) { return alsa_board_is_darwin() && !darwin_volume_fine() ? 2 : 1; }
+
+int volume_limit_least(void) { return alsa_board_is_darwin() ? darwin_volume_limit_least() : VOLUME_LIMIT_MIN; }
 
 static bool lineout_on;
 static int lineout_saved_percent = -1;
@@ -343,14 +383,15 @@ static long cs_curve_raw(int percent) {
 	return high_gain ? HIBY_HW_HDB[percent] : HIBY_HW_MDB[percent];
 }
 
-// What goes into "Playback Volume" for an index. On Darwin half of it: the
-// stock player counts 0..50 and writes that number to the card as it is
-// (read on a unit: 23 on the screen, 23 in the control), and its top, 50, is
-// the top here. The control runs on to 100, but that is louder than stock
-// ever goes and not a scale the owner knows.
+// What goes into "Playback Volume" for an index. On Darwin with HiBy 1.2's card
+// half of it: the stock player counts 0..50 and writes that number to the card
+// as it is (read on a unit: 23 on the screen, 23 in the control), and its top,
+// 50, is the top here. The control's range runs to 100, but the driver takes
+// anything over 50 as 50. With 1.3's, the chip index from HiBy's own list
+// (darwinvol.c), whose driver takes anything over 52 as 52.
 static long percent_to_raw(int percent) {
 	if (alsa_board_is_darwin()) {
-		return volume_shown(percent);
+		return darwin_volume_chip(percent);
 	}
 	// The ES9069Q module keeps its own table: the index goes to it as it is.
 	if (alsa_board_is_es9069q()) {
@@ -1106,7 +1147,8 @@ static const char *const LIMIT_KEYS[VOLUME_OUTPUT_COUNT] = {
 };
 
 static int limit_clamp_value(int percent) {
-	return percent < VOLUME_LIMIT_MIN ? VOLUME_LIMIT_MIN : (percent > 100 ? 100 : percent);
+	int least = volume_limit_least();
+	return percent < least ? least : (percent > 100 ? 100 : percent);
 }
 
 // Read on first use rather than at init: the first level is applied by
@@ -1315,7 +1357,19 @@ static void apply_volume_hw(int percent) {
 	// value in this line does not follow from the index and the gain table and
 	// the next person reading a log has no way to tell why. On stderr for that
 	// same reason -- see the note in alsa_set_dsd_gain_index().
-	if (alsa_board_is_darwin()) {
+	if (alsa_board_is_darwin() && darwin_volume_fine()) {
+		// The trim with the chip: the samples' share of the level, eased in on
+		// the playback thread. On stderr, as the level a start comes up at is
+		// read from the log before anything plays.
+		darwin_trim_set_db10(darwin_volume_trim_db10(percent));
+		int db10 = darwin_volume_db10(DARWIN_SCALE_FINE, percent);
+		if (db10 == DARWIN_VOLUME_MUTE) {
+			fprintf(stderr, "set volume to %d (chip %ld of 52, silent)\n", percent, current_volume);
+		} else {
+			fprintf(stderr, "set volume to %d (chip %ld of 52, trim %.1f dB, %.1f dB at high gain)\n", percent,
+					current_volume, darwin_volume_trim_db10(percent) / 10.0, db10 / 10.0);
+		}
+	} else if (alsa_board_is_darwin()) {
 		printf("set volume to %d (raw %ld of 50)\n", volume_shown(percent), current_volume);
 	} else if (alsa_board_is_es9069q()) {
 		printf("set volume to %d (index %ld of 100)\n", percent, current_volume);

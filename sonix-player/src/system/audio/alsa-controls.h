@@ -235,6 +235,9 @@ void change_volume_percent(int delta);
 // The ceilings are written to the config as they move, without saving: the
 // page saves on release, so a drag is one write and not ninety.
 #define VOLUME_LIMIT_MIN 10
+// The lowest a ceiling can be set to: VOLUME_LIMIT_MIN, or on the RS2 II with HiBy 1.3's card the volume at the
+// same level, 5 (darwinvol.h), so a limit carried over from the 1.2 law is never raised.
+int volume_limit_least(void);
 bool volume_limit_enabled(void);
 void volume_limit_set_enabled(bool on);
 int volume_limit(volume_output_t out); // 100 for an output that has none

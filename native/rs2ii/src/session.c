@@ -72,6 +72,11 @@
 #include "src/system/device/system.h"
 #include "src/system/device/usb.h"
 #include "src/system/playback/device_state.h"
+/* D357: the RS2 II's volume law, in a Sonix that has it. The F28's (f28-oasis) has not: its limit's floor stays
+ * VOLUME_LIMIT_MIN, which is LIB_LIMIT_LEAST, as on every player but the RS2 II with HiBy 1.3's card. */
+#if __has_include("src/system/audio/darwinvol.h")
+#define OASIS_SONIX_DARWINVOL 1
+#endif
 
 /* The card and Oasis's folder on it: /mnt/sd_0 on the HiBys, /mnt/mmc on the M1 Plus (device.h, D200). */
 #define CARD (oasis_card_root())
@@ -1231,9 +1236,13 @@ static void flip_touch(bool flipped) {
     else
         oasis_touch_calibrate(touch_pointer, touch_x.minimum, touch_y.minimum, touch_x.maximum, touch_y.maximum);
 }
-/* The number Sonix shows: 0-50 on the RS2 II, as stock. */
+/* The number Sonix shows: 0-50 on the RS2 II with HiBy 1.2's card, as stock; 0-100 with 1.3's (D357), and the
+ * limit's floor that goes with it. */
 static void volume_show(void) {
     oasis_volume_top = 100 / volume_step_scale();
+#ifdef OASIS_SONIX_DARWINVOL
+    oasis_volume_limit_least = volume_limit_least();
+#endif
     oasis_volume(volume_shown(device_state_get_volume_percent()));
 }
 static void volume_step(int direction) {
@@ -1435,6 +1444,7 @@ void oasis_reset_settings(void) {
     static const struct {
         const char *section, *key;
     } KEEPS[] = {{"player", "volume"}, {"player", "volume_balanced"}, {"player", "volume_usb"},
+                  {"audio", "volume_scale"}, /* the scale those are on (D357), or the next start reads them on another */
                   {"clock", "automatic"}, {"clock", "utc_offset_minutes"}, {"clock", "dst"}, {"clock", "last_seen"}};
     enum { KEEP_COUNT = sizeof(KEEPS) / sizeof(KEEPS[0]) };
     char card_files[3][160];

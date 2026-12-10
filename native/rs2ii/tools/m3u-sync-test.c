@@ -15,6 +15,8 @@
 #define DB BASE "/library"
 #define FOLDER BASE "/card/Playlist"
 #define RECORD BASE "/playlist-files.txt"
+#define SOURCE BASE "/card/playlist_data"
+#define SOURCE_RECORD BASE "/playlist-data-files.txt"
 
 static void put(const char *path, const char *text) {
     FILE *f = fopen(path, "w");
@@ -88,7 +90,7 @@ static bool remove_one(const char *name, void *user) {
 }
 int main(void) {
     assert(!system("rm -rf " BASE " && mkdir -p " DB " " FOLDER));
-    M3uSync s = {FOLDER, RECORD, names, write_one, import_one, remove_one, NULL};
+    M3uSync s = {FOLDER, RECORD, names, write_one, import_one, remove_one, NULL, NULL, NULL};
     time_t then = time(NULL) - 3600;
     /* Two playlists in the library, and a file on the card from a computer */
     put(DB "/Chill", "a.flac\nb.flac\n");
@@ -157,6 +159,75 @@ int main(void) {
     assert(m3u_clear(&s) == 2 && !there(FOLDER "/Gym.m3u") && !there(FOLDER "/Loose.m3u") && !there(DB "/Gym"));
     l = m3u_look(&s);
     assert(!l.imported && !l.written && !l.removed);
+
+    /* playlist_data, read from only (D351). The first look: a file named for a playlist already there is
+     * taken as read (the playlist may have been imported from it and changed since); a new one is read in,
+     * and its file in the Playlist folder written. */
+    assert(!system("mkdir -p " SOURCE));
+    s.source = SOURCE;
+    s.source_record = SOURCE_RECORD;
+    put(DB "/Chill", "a.flac\n");
+    put(SOURCE "/Chill.m3u", "old.flac\n");
+    put(SOURCE "/Mix.m3u", "m.flac\n");
+    imports = 0;
+    l = m3u_look(&s);
+    assert(l.imported == 1 && imports == 1 && !l.removed);
+    assert(holds(DB "/Chill", "a.flac\n") && holds(DB "/Mix", "m.flac\n"));
+    assert(holds(FOLDER "/Mix.m3u", "m.flac\n") && holds(FOLDER "/Chill.m3u", "a.flac\n"));
+    /* Nothing changed: nothing read, nothing written */
+    writes = imports = 0;
+    l = m3u_look(&s);
+    assert(!l.imported && !l.written && !l.removed && !writes && !imports);
+    /* Changed by the computer's sync: read in, replacing the playlist, its Playlist file following; the
+     * Playlist file Oasis wrote is not taken for a change at the next look */
+    put(SOURCE "/Chill.m3u", "new.flac\n");
+    set_time(SOURCE "/Chill.m3u", then);
+    l = m3u_look(&s);
+    assert(l.imported == 1 && holds(DB "/Chill", "new.flac\n") && holds(FOLDER "/Chill.m3u", "new.flac\n"));
+    writes = imports = 0;
+    l = m3u_look(&s);
+    assert(!l.imported && !l.written && !writes && !imports);
+    /* Gone from playlist_data: the playlist stays, and its Playlist file */
+    unlink(SOURCE "/Mix.m3u");
+    l = m3u_look(&s);
+    assert(!l.removed && there(DB "/Mix") && there(FOLDER "/Mix.m3u"));
+    /* Deleted in Oasis: its file in playlist_data stays, and a look does not bring it back */
+    unlink(DB "/Chill");
+    m3u_deleted(&s, "Chill");
+    l = m3u_look(&s);
+    assert(!l.imported && !there(DB "/Chill") && !there(FOLDER "/Chill.m3u"));
+    assert(holds(SOURCE "/Chill.m3u", "new.flac\n"));
+    /* After the first look, a new file named for a playlist there replaces it */
+    put(SOURCE "/Mix.m3u", "m2.flac\n");
+    l = m3u_look(&s);
+    assert(l.imported == 1 && holds(DB "/Mix", "m2.flac\n") && holds(FOLDER "/Mix.m3u", "m2.flac\n"));
+    /* A .m3u8 beside a .m3u of the same name: each kept by its file, neither read again unchanged */
+    put(SOURCE "/Mix.m3u8", "m8.flac\n");
+    l = m3u_look(&s);
+    assert(l.imported == 1 && holds(DB "/Mix", "m8.flac\n"));
+    imports = 0;
+    l = m3u_look(&s);
+    assert(!l.imported && !imports);
+    unlink(SOURCE "/Mix.m3u8");
+    /* Never written to: playlist_data holds just what the computer put there */
+    assert(holds(SOURCE "/Chill.m3u", "new.flac\n") && holds(SOURCE "/Mix.m3u", "m2.flac\n"));
+    {
+        int files = 0;
+        DIR *d = opendir(SOURCE);
+        for (struct dirent *e; d && (e = readdir(d));)
+            files += e->d_name[0] != '.';
+        closedir(d);
+        assert(files == 2);
+    }
+    /* A card with no playlist_data at the first look: one made later has its files read in, even one
+     * named for a playlist already there */
+    assert(!system("rm -rf " SOURCE " " SOURCE_RECORD));
+    l = m3u_look(&s);
+    assert(!l.imported && there(SOURCE_RECORD) && !there(SOURCE));
+    assert(!system("mkdir -p " SOURCE));
+    put(SOURCE "/Mix.m3u", "m3.flac\n");
+    l = m3u_look(&s);
+    assert(l.imported == 1 && holds(DB "/Mix", "m3.flac\n"));
     puts("m3u sync: all as it should be");
     return 0;
 }

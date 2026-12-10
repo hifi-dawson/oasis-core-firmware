@@ -110,8 +110,8 @@ Source: oasis-core, read 2026-11-14 from the C source, not only the docs.
 | New playlist, Add to playlist, rename, delete, remove and move tracks | feature | — | yes | yes | yes | yes | yes | D30, D41 |
 | Playlist order | setting | Name A-Z / Z-A, Created newest / oldest, Modified newest / oldest, Manual; Name A to Z | yes | yes | yes | yes | yes | D32 |
 | Arrange playlists (Manual) by dragging | feature | — | yes | yes | yes | yes | yes | D157 |
-| Keep M3U files in step | setting | on/off; on | yes | yes | yes | yes | yes | Music settings › Library. Both ways with the card's Playlist folder. D154 |
-| Import a playlist (.m3u at the card's top, Playlist folder, stock player's) / Export | feature | — | yes | yes | yes | yes | yes | `playlist_import_page()`. D154 |
+| Keep M3U files in step | setting | on/off; on | yes | yes | yes | yes | yes | Music settings › Library. Both ways with the card's Playlist folder; `playlist_data` read one way (D351). D154 |
+| Import a playlist (.m3u at the card's top, Playlist folder, stock player's) / Export | feature | — | yes | yes | yes | yes | yes | `playlist_import_page()`; one list with tick boxes, Select all and one Import for those ticked, those already there marked Already imported (D356, after D352). D154 |
 | Playlists follow files moved with Files | feature | — | yes | yes | yes | yes | untested | D229 |
 | Favorites (`favorites.txt` kept) | feature | — | yes | yes | yes | yes | yes | D61 |
 | Ratings (stars) | feature | 0 to 5 | yes | yes | yes | yes | yes | A track's menu; kept in `ratings.txt`, carried by DAP sync (D290). Not tried on a player |
@@ -166,9 +166,9 @@ Source: oasis-core, read 2026-11-14 from the C source, not only the docs.
 | Harmonic controller | setting | on/off + level | yes | n-a | n-a | n-a | n-a | Darwin only |
 | DAC choices saved at once | feature | — | yes | **lag** | yes | yes | yes | `config_save()` in `set_dac` (D180/D181 row: "the R1 had lost choices too"); on ap80/m1plus branches only |
 | DSD output | setting | DoP / PCM; DoP | yes | yes | untested | untested | untested | Music settings › Sound. D170. No native DSD on any player |
-| Equalizer (10 bands, built-in curves, own presets) | setting | on/off; off | yes | yes | yes | yes | yes | D78 |
-| Parametric EQ (10 filters, pre-gain, curve, APO presets from the card) | setting | on/off; off. Types Peak, Low/High shelf, Low/High-pass | yes | yes | yes | yes | yes | D79. No AutoEq download |
-| MSEB (10 sliders, presets) | setting | on/off; Slider range 20/40/100 | yes | yes | yes | yes | yes | D78 |
+| Equalizer (10 bands, built-in curves, own presets) | setting | on/off; off | yes | yes | yes | yes | yes | D78. Bands typed on a keypad, with no slider (D355) |
+| Parametric EQ (10 filters, pre-gain, curve, APO presets from the card) | setting | on/off; off. Types Peak, Low/High shelf, Low/High-pass | yes | yes | yes | yes | yes | D79. Values typed on a keypad, with no slider (D353, D354). No AutoEq download |
+| MSEB (10 bands, presets) | setting | on/off; Range 20/40/100 | yes | yes | yes | yes | yes | D78. Bands typed on a keypad, with no slider (D355) |
 | Channel balance | setting | on/off; slider, 0.5 dB steps; off | yes | yes | yes | yes | yes | D114 |
 | Volume limit | setting | on/off; per output 3.5 mm / 4.4 mm / USB-C | yes (3) | yes (no 4.4 row) | yes (3) | yes (3) | yes (3) | `volume_limit_page()`. D114 |
 | Line out | setting | on/off (asks first); off, never kept across a start | yes, 3.5 + 4.4 | yes, 3.5 | yes, 3.5 | untested on `main`, 3.5 | untested, 3.5 | D193. `balanced_lineout` RS2 II only, as stock. AP80 Pro Max: tried on `feature/ap80-line-out` only. M1 Plus: only the empty-jack refusal seen |
@@ -316,6 +316,7 @@ Source: oasis-core, read 2026-11-14 from the C source, not only the docs.
 | Browse the card's folders; play a file with its folder queued | feature | — | yes | yes | yes | yes | yes | D82 |
 | Open text (UTF-8/16, Windows-1252) and pictures (JPEG, PNG, GIF) | feature | — | yes | yes | yes | yes | yes | D82 |
 | Delete a file or folder (asks first) | feature | — | yes | untested | yes | yes | untested | D229; tried on the RS2 II and R3 Pro II |
+| Tick several files and folders (a hold), then Move or Delete them together | feature | — | untested | untested | untested | untested | untested | `files_pick_bar()`, D358 |
 | Move a file or folder (walk to the target, Move here) | feature | — | yes | untested | yes | yes | untested | D229 |
 | Rename, copy, new folder | feature | — | no | no | no | no | no | Left to a computer |
 

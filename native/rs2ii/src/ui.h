@@ -105,7 +105,8 @@ extern void (*oasis_flip_hook)(bool flipped);
 void oasis_volume(int percent);
 /* The level as the status line says it (D146), whenever it changes, without the volume bar. */
 void oasis_volume_level(int shown);
-extern int oasis_volume_top; /* the most the number can say: 50 on the RS2 II, as stock */
+extern int oasis_volume_top; /* the most the number can say: 50 on the RS2 II with HiBy 1.2's card, as stock */
+extern int oasis_volume_limit_least; /* the lowest a volume limit goes: 5 on the RS2 II with HiBy 1.3's card (D357) */
 /* The bar moved by a finger, this many steps of the number: what the output is now really at. */
 extern int (*oasis_volume_nudge)(int delta);
 /* A message from the backend, shown as a toast. */

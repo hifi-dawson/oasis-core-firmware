@@ -24,6 +24,13 @@ typedef struct {
     /* One deleted from the library. */
     bool (*remove)(const char *name, void *user);
     void *user;
+    /* A folder only read from (D351): the stock player's playlist_data, where a computer's own sync may
+     * keep writing. At each look a file new or changed there is read in, replacing the playlist of its
+     * name, and that playlist's file in `folder` is written again; nothing there is ever written or
+     * deleted, and a file gone from it leaves its playlist. Its own record says what was read, as the
+     * other's does. NULL: none. */
+    const char *source;
+    const char *source_record;
 } M3uSync;
 
 typedef struct {
@@ -41,6 +48,6 @@ void m3u_renamed(const M3uSync *s, const char *from);
 void m3u_deleted(const M3uSync *s, const char *name);
 /* Every playlist deleted, and every file in the folder (Clear playlists too). */
 int m3u_clear(const M3uSync *s);
-/* The folder looked at, and what changed there brought in. */
+/* The folder looked at, and what changed there brought in; then the source, if there is one (D351). */
 M3uLook m3u_look(const M3uSync *s);
 #endif

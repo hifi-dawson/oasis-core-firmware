@@ -112,6 +112,26 @@ if grep -q CAP_SET_MV "$SONIX/src/system/device/axpcharge.c"; then
 else
   echo "axp-charge-test: skipped, $SONIX has no charge limit of D341"
 fi
+# The RS2 II's two volume laws (D357): Sonix's own darwinvol.c, with its config.c on a stand-in config, as a start
+# with a card topping at 52 (HiBy 1.3) and one at 100 (1.2) would convert it; then the law it compiles in held
+# against HiBy's own ot_devices.json and volume_nju72315.ko, where the unpacked 1.2 and 1.3 are on this PC.
+if [ -f "$SONIX/src/system/audio/darwinvol.c" ]; then
+  gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$SONIX" "$HERE/tools/volume-law-test.c" \
+    "$SONIX/src/system/audio/darwinvol.c" "$SONIX/src/system/core/config.c" -lm -o "$OUT/volume-law-test" &&
+    rm -rf "$OUT/volume-law" && mkdir -p "$OUT/volume-law" &&
+    "$OUT/volume-law-test" "$OUT/volume-law" > "$OUT/volume-law-test.log" 2> "$OUT/volume-law-test.err" ||
+    { cat "$OUT/volume-law-test.log" "$OUT/volume-law-test.err"; rc=1; }
+  tail -1 "$OUT/volume-law-test.log"
+  HIBY12=${OASIS_HIBY12_ROOT:-/root/rs2ii-13/old/root}
+  HIBY13=${OASIS_HIBY13_ROOT:-/root/rs2ii-13/new/root}
+  if [ -f "$HIBY12/module_driver/volume_nju72315.ko" ] && [ -f "$HIBY13/usr/resource/ot_devices.json" ]; then
+    "$OUT/volume-law-test" --dump 2> /dev/null | python3 "$HERE/tools/volume-law-check.py" "$HIBY12" "$HIBY13" || rc=1
+  else
+    echo "volume-law-check: skipped, HiBy's 1.2 and 1.3 are not unpacked at $HIBY12 and $HIBY13"
+  fi
+else
+  echo "volume-law-test: skipped, $SONIX has no darwinvol.c of D357"
+fi
 # Bluetooth's radio put down when nothing uses it (bt_radio.c, D296), against a made-up rfkill switch and /proc.
 gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/bt-radio-test.c" \
   "$HERE/src/bt_radio.c" -Wl,--wrap=fopen -o "$OUT/bt-radio-test" && "$OUT/bt-radio-test" "$OUT/bt-radio" || rc=1
