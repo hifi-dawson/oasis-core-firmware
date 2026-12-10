@@ -684,7 +684,17 @@ static void standby(Session *s) {
         puts("OASIS_STANDBY skipped: the audio did not stop");
         return;
     }
-    audio_park_output_before_suspend();
+    if (oasis_device()->converter_on_while_asleep) {
+        /* The M1 Plus's board muted and left powered, not powered down as the park would (D316): that power cycle
+         * with the panel blanked froze it within a few wakes (D350). Otherwise as the park: the last wake's re-init
+         * waited for, and the re-init begun, so the next wake's unmutes the board. */
+        alsa_wait_output_reinit();
+        alsa_suspend_mute();
+        puts("OASIS_STANDBY converter kept powered, muted");
+        alsa_output_reinit_begin();
+    } else {
+        audio_park_output_before_suspend();
+    }
     headset_suspend_prepare();
     clock_remember();
     long wake_after = standby_wake_after(s);

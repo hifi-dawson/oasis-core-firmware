@@ -27014,6 +27014,15 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                oasis_device()->prev_button && oasis_fb_bpp() == 32 && !strcmp(oasis_card_root(), "/mnt/mmc"));
         /* The compact size (D204): its type and frame; the format pill's short form where even its smaller size cuts. */
         assert(COMPACT && HEAD_H == 88 && ROW_H == 70 && NAV_ROW_H == 52 && oasis_device()->panel_keeps_picture); /* D204, D211 */
+        { /* Its converter board stays powered through a sleep, muted; every other player's park as before (D350). */
+            assert(oasis_device()->converter_on_while_asleep);
+            static const char *parking_players[] = {"RS2 II", "R1", "R3 Pro II", "AP80 Pro Max", "F28", "V1"};
+            for (size_t i = 0; i < sizeof(parking_players) / sizeof(*parking_players); i++) {
+                oasis_device_choose(parking_players[i]);
+                assert(!strcmp(oasis_device()->product, parking_players[i]) && !oasis_device()->converter_on_while_asleep);
+            }
+            oasis_device_choose("M1 Plus");
+        }
         demo_as_m1plus = true; /* its converter, the ES9069Q, in place of the demo's Darwin (D208) */
         { /* No MSEB, HiBy's, off HiBy OS (D346, D347): not in Music settings, the pull-down or Home's sections, off Home,
              * and off. Every other player runs HiBy OS and offers it. */

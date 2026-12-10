@@ -78,7 +78,7 @@ While a run is up, the PC's `adbw` knows the player as `ADB_PLAYER=M1PLUS`, and 
 - **Pairing and sound over Bluetooth** have not been tried: Bluetooth comes up, searches and goes off again (D213), and pairing is Sonix's own as on the HiBys, but it needs the user's headphones.
 - **Wi-Fi transfer** works (D227) but cannot move or rename: Shanling's firmware has no program for it, so the page does not offer either. Its fonts are the browser's.
 - **DAC mode for a computer** is not offered (D226): the kernel has neither the second gadget nor HiBy's function Sonix's needs.
-- **Standby**: Oasis's suspend to RAM had not run on the M1 Plus when this was written, every run having been on the cable. Since: it slept and woke by the knob with the cable out on November 12, 2026 (TEST-HISTORY, D218 and D219's section).
+- **Standby**: Oasis's suspend to RAM had not run on the M1 Plus when this was written, every run having been on the cable. Since: it slept and woke by the knob with the cable out on November 12, 2026 (TEST-HISTORY, D218 and D219's section). Standby on beta.2 and beta.3 froze it a few wakes in, when the converter board was powered down for each sleep (D316) and the panel blanked; from D350 the board stays powered through a sleep, muted (TEST-HISTORY, "The M1 Plus froze after a sleep").
 - **Oasis in the image**: flashed on 2026-12-03 (D331, [The M1 Plus's image](M1PLUS-IMAGE.md)). That it could not fit was the packer's limit and not the partition's. The card's copy still comes first (D216).
 - **Sonix on the card** is its build of October 28, before D210, and set aside (`enable.off`): started after Oasis in the same boot, it could not dim or darken the backlight until the next reboot.
 

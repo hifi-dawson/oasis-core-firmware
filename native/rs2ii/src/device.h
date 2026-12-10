@@ -124,6 +124,10 @@ typedef struct {
      * port is quiet, for a USB DAC or USB-C headphones to be seen (usb_release.h). The AP80 Pro Max (D317) and the R1
      * (D319). Set by name. */
     bool usb_out_frees_gadget;
+    /* The converter board left powered through a sleep, only muted, instead of Sonix's park, which powers the M1 Plus's
+     * ES9069Q board down (D316): the M1 Plus froze within a few wakes with that power cycle and the panel blanked
+     * together, and ran 399 sleeps clean with the board kept up (D350). Set by name. */
+    bool converter_on_while_asleep;
 } OasisDevice;
 /* STATUS_LIGHT_PLAIN: one plain LED, on or off by its brightness file, which Oasis writes itself: the F28's pwr_led,
  * as HiBy's own setting drives it (D273). STATUS_LIGHT_RGB: one colour, written by Oasis itself as the stock player
