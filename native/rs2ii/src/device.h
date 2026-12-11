@@ -128,6 +128,10 @@ typedef struct {
      * ES9069Q board down (D316): the M1 Plus froze within a few wakes with that power cycle and the panel blanked
      * together, and ran 399 sleeps clean with the board kept up (D350). Set by name. */
     bool converter_on_while_asleep;
+    /* The battery's level worked out from its voltage, not taken from the gauge (battery_voltage.h): the M1 Plus's
+     * AXP2101 charges to 4.35 V but its gauge says full from about 4.2 V, so it read 100 % through a night off the
+     * cable (D365). Set by name. */
+    bool battery_from_voltage;
 } OasisDevice;
 /* STATUS_LIGHT_PLAIN: one plain LED, on or off by its brightness file, which Oasis writes itself: the F28's pwr_led,
  * as HiBy's own setting drives it (D273). STATUS_LIGHT_RGB: one colour, written by Oasis itself as the stock player

@@ -62,7 +62,8 @@ static const OasisDevice DEVICES[] = {
      * light a KTD2026 through Shanling's led_ktd2026.ko, one colour Oasis writes itself (D305). */
     {"Shanling M1 Plus", "M1 Plus", "Goodix-CTP", 0, 0, 0, 0, false, true, false, false, false, true, false, 480,
      "settings-m1plus", 320, 320, 0, NULL, "/mnt/mmc", "mmc4:", 32, true, true, .no_dac_mode = true, .no_boot_logo = true,
-     .oasis_on_card = true, .radio_tiles_from = 12, .status_light = STATUS_LIGHT_RGB, .converter_on_while_asleep = true},
+     .oasis_on_card = true, .radio_tiles_from = 12, .status_light = STATUS_LIGHT_RGB, .converter_on_while_asleep = true,
+     .battery_from_voltage = true},
     /* Read on the user's unit, November 17, 2026 (D275, docs/F28-PORT.md): the older HiBy OS on the X1000, which names
      * itself in /usr/resource/model_info.ini ("<model>F28</model>") and has neither SonixOS nor config.json. A 320x480
      * ST7796S on the X1000's smart-LCD controller, jzfb at 32 bits (XRGB8888, red at 16), the M1 Plus's size; the driver

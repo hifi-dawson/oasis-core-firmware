@@ -28,6 +28,7 @@
 #include "loudness.h"
 #include "tagwrite.h"
 #include "ui.h"
+#include "session.h"
 #include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
@@ -352,10 +353,8 @@ static void rescan_load(void) {
 /* ---- When ---- */
 
 static bool card_there(void) { return access(store_dir, F_OK) == 0; }
-static int battery(void) {
-    const char *text = read_battery_percent();
-    return text && text[0] >= '0' && text[0] <= '9' ? atoi(text) : -1;
-}
+/* The session's reading: the gauge's, or the voltage's on the M1 Plus (D365). */
+static int battery(void) { return oasis_battery_level(); }
 /* Not while the card or the output is someone else's, or a scan has the library. */
 static bool card_free(void) { return !oasis_card_lent && !usbdac_is_active() && !library_scan_running() && card_there(); }
 /* By itself only while charging; a rescan at once, on battery down to RG_LOW_BATTERY. */

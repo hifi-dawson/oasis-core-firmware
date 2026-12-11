@@ -31,6 +31,7 @@
 #include "log_card.h"
 #include "look_owed.h"
 #include "usb_release.h"
+#include "battery_voltage.h"
 #include <pthread.h>
 #include <sys/sysinfo.h>
 #include "display_lease.h"
@@ -783,11 +784,45 @@ static void standby_if_idle(Session *s) {
     standby(s);
 }
 
-/* The battery's level, -1 when the gauge gives none. */
-static int battery_level(void) {
+/* Whether the charger says the charge is done: the battery's status "Full" (the M1 Plus's AXP2101 says so). */
+static bool battery_says_full(void) {
+    char status[24] = "";
+    FILE *f = fopen("/sys/class/power_supply/battery/status", "r");
+    if (!f)
+        return false;
+    bool got = fgets(status, sizeof(status), f) != NULL;
+    fclose(f);
+    return got && !strncmp(status, "Full", 4);
+}
+/* The battery's level, -1 when there is none. The gauge's, as Sonix reads it; or, on a row whose gauge cannot be
+ * believed, the level worked out from the voltage (D365): the M1 Plus's AXP2101 says 100 % from 4.35 V down to about
+ * 4.2 V, so a night off the cable still read full. Read many times a second by the battery's poll: the estimate takes
+ * a reading every five seconds, on a clock that runs on through a sleep. */
+int oasis_battery_level(void) {
+    if (oasis_device()->battery_from_voltage) {
+        static BatteryVoltage voltage;
+        static bool begun;
+        if (!begun) {
+            battery_voltage_init(&voltage);
+            begun = true;
+        }
+        struct timespec t;
+        clock_gettime(CLOCK_BOOTTIME, &t);
+        long long now = (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+        if (voltage.at_ms >= 0 && now - voltage.at_ms < BATTERY_VOLTAGE_EVERY_MS)
+            return voltage.shown;
+        int before = voltage.shown;
+        bool supplied = read_battery_charging(), full = supplied && battery_says_full();
+        int shown = battery_voltage_feed(&voltage, read_battery_millivolts(), supplied, full, now);
+        if (shown != before)
+            printf("OASIS_BATTERY_VOLTAGE percent=%d mv=%d smoothed=%d cable=%d full=%d\n", shown, read_battery_millivolts(),
+                   (int)voltage.mv, supplied, full);
+        return shown;
+    }
     const char *text = read_battery_percent();
     return text && text[0] >= '0' && text[0] <= '9' ? atoi(text) : -1;
 }
+static int battery_level(void) { return oasis_battery_level(); }
 /* A low battery warned of, and an empty one handed back to Sonix to switch off. */
 static void battery_low(Session *s, int percent, bool supplied) {
     uint32_t now = now_ms();

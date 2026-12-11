@@ -27127,11 +27127,12 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         /* The compact size (D204): its type and frame; the format pill's short form where even its smaller size cuts. */
         assert(COMPACT && HEAD_H == 88 && ROW_H == 70 && NAV_ROW_H == 52 && oasis_device()->panel_keeps_picture); /* D204, D211 */
         { /* Its converter board stays powered through a sleep, muted; every other player's park as before (D350). */
-            assert(oasis_device()->converter_on_while_asleep);
+            assert(oasis_device()->converter_on_while_asleep && oasis_device()->battery_from_voltage); /* D350, D365 */
             static const char *parking_players[] = {"RS2 II", "R1", "R3 Pro II", "AP80 Pro Max", "F28", "V1"};
             for (size_t i = 0; i < sizeof(parking_players) / sizeof(*parking_players); i++) {
                 oasis_device_choose(parking_players[i]);
-                assert(!strcmp(oasis_device()->product, parking_players[i]) && !oasis_device()->converter_on_while_asleep);
+                assert(!strcmp(oasis_device()->product, parking_players[i]) && !oasis_device()->converter_on_while_asleep &&
+                       !oasis_device()->battery_from_voltage);
             }
             oasis_device_choose("M1 Plus");
         }

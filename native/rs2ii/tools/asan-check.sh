@@ -107,6 +107,10 @@ gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HE
 gcc -g -O1 -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/status-light-test.c" \
   "$HERE/src/status_light.c" "$HERE/src/device.c" "$SONIX/src/system/device/led.c" -Wl,--wrap=fopen -Wl,--wrap=access \
   -o "$OUT/status-light-test" && "$OUT/status-light-test" "$OUT/status-light" || rc=1
+# The battery's level from its voltage (D365): battery_voltage.c's curve and the level through readings. Needs nothing
+# of Sonix's.
+gcc -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/battery-voltage-test.c" \
+  "$HERE/src/battery_voltage.c" -lm -o "$OUT/battery-voltage-test" && "$OUT/battery-voltage-test" || rc=1
 # The charge limit on the AXP2101 players (D341): Sonix's own axpcharge.c against a made-up PMIC and power_supply
 # node. Only where the Sonix checkout has the limit that never puts the target below the battery (the fork's
 # axp-charge-limit, from bdd0d60): an older one sets the cap over a full battery, which this test refuses.
