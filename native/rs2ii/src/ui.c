@@ -946,9 +946,17 @@ static void event(lv_event_t *e) {
     uintptr_t d = (uintptr_t)lv_event_get_user_data(e);
     action((int)(d >> 24), (int)(d & 0xffffff) - 1);
 }
+/* A value is kept as v + 1 in the low three bytes: -1 to 0xfffffe. Import's -2 filled all four, the action's with 255,
+ * which is A_EXIT: the button ended Oasis (D367). One that does not fit is kept to its own bytes, so it can be no other
+ * action, and counted, which the offscreen test wants none of. */
+static int binds_unfit;
 static void bind(lv_obj_t *o, int a, int v) {
     _Static_assert(A_EXIT < 256, "an action must fit the top byte of its event data");
-    lv_obj_add_event_cb(o, event, LV_EVENT_SHORT_CLICKED, (void *)(((uintptr_t)(unsigned)a << 24) | (uintptr_t)(v + 1)));
+    if (v < -1 || v > 0xfffffe) {
+        binds_unfit++;
+        fprintf(stderr, "OASIS_BIND action %d's value %d does not fit its event\n", a, v);
+    }
+    lv_obj_add_event_cb(o, event, LV_EVENT_SHORT_CLICKED, (void *)(((uintptr_t)(unsigned)a << 24) | ((uintptr_t)(v + 1) & 0xffffff)));
 }
 static lv_obj_t *button(lv_obj_t *p, const char *s, int x, int y, int w, int h, int a, int v) {
     lv_obj_t *o = lv_button_create(p);
@@ -6042,7 +6050,7 @@ static int backup_sheet_top(void) {
  * and one ticked already in your playlists says so under its name; Select all over them, and the button above reads in
  * those ticked, together (D356). */
 #define IMPORTABLE_MAX 60
-enum { IMPORT_ALL = -1, IMPORT_TICKED = -2 };
+enum { IMPORT_ALL = -1, IMPORT_TICKED = IMPORTABLE_MAX }; /* past every row's place: a tap carries nothing under -1 (bind) */
 static LibImportable importable[IMPORTABLE_MAX];
 static int importable_count;
 static bool import_ticked[IMPORTABLE_MAX];
@@ -19398,16 +19406,17 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                find_text(root, "Morning Run") && find_text(root, "Already imported") && find_text(root, "Select all"));
         assert(!find_text(root, "ALREADY IN YOUR PLAYLISTS") && !find_text(root, "At the top of the card") &&
                !find_text(root, "Import all") && find_text(root, "Import") && !import_ticks());
-        action(A_PLAYLIST_IMPORT, IMPORT_TICKED); /* nothing ticked: asks for a tick, stays */
+        /* The button tapped, as a finger does: its value went through bind(), where -2 took the action's byte for A_EXIT (D367). */
+        tap_text("Import"); /* nothing ticked: asks for a tick, stays */
         oasis_update(38);
         assert(route.page == PLAYLIST_IMPORT_PAGE && !strcmp(notice, "Tick the playlists to import") && demo_imports_many == 0);
         action(A_PLAYLIST_IMPORT, 0);
         oasis_update(38);
         assert(import_ticked[0] && find_text(root, "Import 1 playlist") && route.page == PLAYLIST_IMPORT_PAGE);
-        action(A_PLAYLIST_IMPORT, IMPORT_ALL);
+        tap_text("Select all");
         oasis_update(38);
         assert(import_ticks() == 3 && find_text(root, "Import 3 playlists"));
-        action(A_PLAYLIST_IMPORT, IMPORT_ALL); /* all ticked: Select all clears them */
+        tap_text("Select all"); /* all ticked: Select all clears them */
         oasis_update(38);
         assert(!import_ticks() && !find_text(root, "Import 3 playlists"));
         action(A_PLAYLIST_IMPORT, 0);
@@ -19415,7 +19424,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_update(38);
         assert(import_ticks() == 2 && find_text(root, "Import 2 playlists"));
         capture("playlist-import.ppm");
-        action(A_PLAYLIST_IMPORT, IMPORT_TICKED);
+        tap_text("Import 2 playlists");
         oasis_update(38);
         assert(demo_imports_many == 2 && !strcmp(demo_imported, "/mnt/sd_0/Playlist/Morning Run.m3u") && route.page == PLAYLISTS &&
                !strcmp(notice, "Importing the playlists"));
@@ -19423,7 +19432,8 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_update(38);
         assert(!import_ticks());
         action(A_PLAYLIST_IMPORT, 1);
-        action(A_PLAYLIST_IMPORT, IMPORT_TICKED);
+        oasis_update(38);
+        tap_text("Import 1 playlist");
         oasis_update(38);
         assert(demo_imports_many == 1 && !strcmp(demo_imported, "/mnt/sd_0/playlist_data/Night Drive.m3u") &&
                route.page == PLAYLISTS && !strcmp(notice, "Importing the playlist"));
@@ -27786,6 +27796,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(!find_text(root, name) && find_shown(root, name) == cut && !find_shown(root, "Northbound"));
         lv_obj_delete(cut);
     }
+    assert(!binds_unfit); /* every button drawn above carries its value whole (D367) */
     puts("OASIS_UI_TEST_OK native_callbacks scoped_flow pins queue playlists placement themes "
          "240_navigation_cycles words_in_full audiobooks podcasts wifi bluetooth services converter large_controls status_volume "
          "r3p2_screen ap80_screen m1plus_screen f28_screen");

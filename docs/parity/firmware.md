@@ -111,7 +111,7 @@ Source: oasis-core, read 2026-11-14 from the C source, not only the docs.
 | Playlist order | setting | Name A-Z / Z-A, Created newest / oldest, Modified newest / oldest, Manual; Name A to Z | yes | yes | yes | yes | yes | D32 |
 | Arrange playlists (Manual) by dragging | feature | — | yes | yes | yes | yes | yes | D157 |
 | Keep M3U files in step | setting | on/off; on | yes | yes | yes | yes | yes | Music settings › Library. Both ways with the card's Playlist folder; `playlist_data` read one way (D351). D154 |
-| Import a playlist (.m3u at the card's top, Playlist folder, stock player's) / Export | feature | — | yes | yes | yes | yes | yes | `playlist_import_page()`; one list with tick boxes, Select all and one Import for those ticked, those already there marked Already imported (D356, after D352). D154 |
+| Import a playlist (.m3u at the card's top, Playlist folder, stock player's) / Export | feature | — | yes | yes | yes | yes | yes | `playlist_import_page()`; one list with tick boxes, Select all and one Import for those ticked, those already there marked Already imported (D356, after D352); its Import ended Oasis until D367. D154 |
 | Playlists follow files moved with Files | feature | — | yes | yes | yes | yes | untested | D229 |
 | Favorites (`favorites.txt` kept) | feature | — | yes | yes | yes | yes | yes | D61 |
 | Ratings (stars) | feature | 0 to 5 | yes | yes | yes | yes | yes | A track's menu; kept in `ratings.txt`, carried by DAP sync (D290). Not tried on a player |
