@@ -7734,12 +7734,18 @@ static void files_page(void) {
     files_more = NULL;
     files_built = 0;
     /* The ticks are this folder's (D358): another folder ends them; here they follow the rows by name, so a file
-     * that came or went since the folder was last read moves none of them onto another row. */
-    if (files_ticks.on && files_ticks.id != route.id)
+     * that came or went since the folder was last read moves none of them onto another row. A folder drawn out of
+     * sight as a picture for Back's gesture, the one above 120 ms after each drawing (D366), is not gone to: the ticks
+     * stay as they are, as the library's do (D155). Ended there, a tap a folder down opened or played the row it
+     * meant to tick (issue 5). */
+    bool ticks_here = files_ticks.on && !drawing_preview;
+    if (ticks_here && files_ticks.id != route.id) {
         files_ticks_end();
+        ticks_here = false;
+    }
     char **ticked = NULL;
     int ticked_n = 0;
-    if (files_ticks.on && files_ticks.ticked) {
+    if (ticks_here && files_ticks.ticked) {
         ticked = calloc((size_t)files_ticks.ticked, sizeof(char *));
         for (int i = 0; ticked && i < files_ticks.count && i < files_list.count && ticked_n < files_ticks.ticked; i++)
             if (files_ticks.bits[i])
@@ -7747,7 +7753,7 @@ static void files_page(void) {
     }
     files_free(&files_list);
     bool read = files_read(folder, &files_list);
-    if (files_ticks.on) {
+    if (ticks_here) {
         free(files_ticks.bits);
         free(files_ticks.boxes);
         files_ticks.count = files_list.count;
@@ -23932,6 +23938,28 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                     assert(!access(made, F_OK) && !file_moving[0] && !file_moving_many && !strcmp(notice, "Moved 2 here"));
                     snprintf(made, sizeof(made), "%s/Many/mark.txt", demo_files_root);
                     assert(!access(made, F_OK));
+                    /* A folder down, the folder above drawn behind as 120 ms after the hold (D366): the ticks are still
+                     * this folder's, and a tap ticks rather than opens (issue 5: it played the song tapped). */
+                    char first[LIB_FOLDER_NAME], second[LIB_FOLDER_NAME]; /* the top rows: the folder's 200 go on past */
+                    snprintf(first, sizeof(first), "%s", files_list.entries[0].name);
+                    snprintf(second, sizeof(second), "%s", files_list.entries[1].name);
+                    lv_obj_send_event(lv_obj_get_parent(find_text(root, first)), LV_EVENT_LONG_PRESSED, NULL);
+                    oasis_update(38);
+                    assert(files_ticking() && files_ticks.ticked == 1);
+                    if (back_preview) { /* drawn afresh, as after any drawing */
+                        lv_draw_buf_destroy(back_preview);
+                        back_preview = NULL;
+                    }
+                    prepare_back_preview();
+                    assert(back_preview && files_ticking() && files_ticks.ticked == 1 && route.id == 1 &&
+                           files_ticks.count == files_list.count && find_text(root, second));
+                    lv_obj_send_event(lv_obj_get_parent(find_text(root, second)), LV_EVENT_SHORT_CLICKED, NULL);
+                    oasis_update(38);
+                    assert(route.page == FILES && route.id == 1 && files_ticking() && files_ticks.ticked == 2 &&
+                           find_text(tick_bar, "2 selected"));
+                    action(A_FILE_OPEN, FILE_OP_TICK_END);
+                    oasis_update(38);
+                    assert(!files_ticking() && !tick_bar);
                     action(A_BACK, 0);
                     finish_test_slide();
                     oasis_update(38);

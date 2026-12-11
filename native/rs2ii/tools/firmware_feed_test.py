@@ -162,7 +162,10 @@ def three_programs(work):
     check(r['build'] == 202612101500, f'three programs: build is the commit time ({r["build"]})')
     check(r['date'] == '2026-12-10T15:00:00Z', f'three programs: date ({r["date"]})')
     check(r['notes'] == NOTE, f'three programs: notes ({r.get("notes")!r})')
-    check({f['arch'] for f in r['files']} == {'hiby', 'm1plus', 'f28'}, 'three programs: one file each')
+    # The F28 is held back from the feeds (held_back below): its file is given, as a release's are, and left out.
+    check({f['arch'] for f in r['files']} == {'hiby', 'm1plus'}, 'three programs: one file each, the held-back one left out')
+    check('f28' in said and 'left out' in said, f'three programs: make says what it left out ({said.strip()})')
+    check(not list(out.glob('*f28*')), 'three programs: no named copy of the held-back file')
     check(all(f['kind'] == 'firmware' for f in r['files']), 'three programs: kind is firmware')
     for f in r['files']:
         want = f'Oasis-Core-Firmware-Beta-0.9.0-beta.2-{f["arch"]}.bin'
@@ -353,12 +356,105 @@ def withdrawing(work):
     check(rc != 0, 'withdrawing a version the feed does not have is refused')
 
 
+def signed_by_hand(out, feed, key, channel='beta'):
+    """A feed written and signed here, with the script's own two functions: the one way to have a feed that names a
+    held-back program's files, as the feeds made before December 11, 2026 did."""
+    sys.path.insert(0, str(HERE))
+    import firmware_feed, update_file
+    out.mkdir(parents=True, exist_ok=True)
+    data = firmware_feed.feed_bytes(feed)
+    (out / f'{channel}.json').write_bytes(data)
+    (out / f'{channel}.json.sig').write_text(firmware_feed.sign(data, update_file.read_private(str(key))) + '\n',
+                                             encoding='ascii')
+    return out / f'{channel}.json'
+
+
+def held_back(work):
+    """The F28 is out of the feeds: make leaves its file out and drops it from the releases carried over, and
+    hold-back takes it out of a feed already made, leaving every other field as it was."""
+    key = work / 'k6.private'
+    public = keygen(key)
+
+    def a_file(version, which):
+        return {'arch': which, 'kind': 'firmware', 'name': f'Oasis-Core-Firmware-Beta-{version}-{which}.bin',
+                'size': 100 + len(which), 'sha256': hashlib.sha256(f'{version} {which}'.encode()).hexdigest()}
+
+    old = {'schema': 1, 'app': 'com.hifioasis.firmware', 'channel': 'beta', 'releases': [
+        {'version': '0.9.0-beta.3', 'build': 202612090000, 'date': '2026-12-09T00:00:00Z', 'notes': NOTE,
+         'files': [a_file('0.9.0-beta.3', w) for w in ('f28', 'hiby', 'm1plus')]},
+        {'version': '0.9.0-beta.2.1', 'build': 202612080000, 'date': '2026-12-08T00:00:00Z', 'notes': NOTE,
+         'withdrawn': True, 'files': [a_file('0.9.0-beta.2.1', 'm1plus')]},
+        {'version': '0.9.0-beta.2', 'build': 202612070000, 'date': '2026-12-07T00:00:00Z', 'notes': NOTE,
+         'files': [a_file('0.9.0-beta.2', w) for w in ('f28', 'hiby')]},
+        {'version': '0.9.0-beta.1', 'build': 202612060000, 'date': '2026-12-06T00:00:00Z', 'notes': NOTE,
+         'files': [a_file('0.9.0-beta.1', 'f28')]}]}
+    before = signed_by_hand(work / 'old', old, key)
+    rc, said = run('check', before, '--public', public)
+    check(rc == 0, f'held back: the feed made by hand is one ({said.strip()[:80]})')
+
+    # hold-back: a feed already made, signed again without the held-back program.
+    out = work / 'out6'
+    rc, said = run('hold-back', before, '--key', key, '--out', out)
+    check(rc == 0, f'hold-back runs ({said.strip()[:120]})')
+    if rc:
+        return
+    after = feed_of(out)
+    check('f28' not in json.dumps(after), 'hold-back: the feed no longer names the program anywhere')
+    check([r['version'] for r in after['releases']] == ['0.9.0-beta.3', '0.9.0-beta.2.1', '0.9.0-beta.2'],
+          f'hold-back: a release left with no files goes, the rest stay in order ({[r["version"] for r in after["releases"]]})')
+    for now in after['releases']:
+        was = next(r for r in old['releases'] if r['version'] == now['version'])
+        check({k: v for k, v in now.items() if k != 'files'} == {k: v for k, v in was.items() if k != 'files'},
+              f'hold-back leaves a release\'s other fields as they were ({now["version"]})')
+        check(now['files'] == [f for f in was['files'] if f['arch'] != 'f28'],
+              f'hold-back leaves the other files as they were ({now["version"]})')
+    check({k: v for k, v in after.items() if k != 'releases'} == {k: v for k, v in old.items() if k != 'releases'},
+          'hold-back leaves the feed itself as it was')
+    check('3 files' in said and '1 release' in said, f'hold-back says what it took out ({said.strip()})')
+    rc, said = run('check', out / 'beta.json', '--public', public)
+    check(rc == 0, f'the feed is signed again ({said.strip()[:80]})')
+    rc, said = run('hold-back', before, '--key', keygen_only(work / 'other6.private'), '--out', work / 'out6b')
+    check(rc != 0, 'hold-back refuses a feed signed with another key')
+    rc, said = run('hold-back', out / 'beta.json', '--key', key, '--out', work / 'out6c')
+    check(rc == 0 and '0 files' in said, f'hold-back on a feed with nothing held back changes nothing ({said.strip()})')
+    check((work / 'out6c' / 'beta.json').read_bytes() == (out / 'beta.json').read_bytes(),
+          'hold-back: the same feed again, byte for byte')
+
+    # make: the releases carried over from a feed made before lose the held-back files too.
+    d = repo(work, '2026-12-10T15:00:00', 'v0.9.0-beta.4')
+    bins = [update_bin(work, '0.9.0-beta.4', w, key) for w in ('hiby', 'f28')]
+    out = work / 'out7'
+    rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, '--notes', good_note(work),
+                   '--earlier', before, *bins, cwd=d)
+    check(rc == 0, f'held back: a release on top of the old feed is made ({said.strip()[:120]})')
+    if rc == 0:
+        feed = feed_of(out)
+        check('f28' not in json.dumps(feed), 'held back: nothing carried over names the program')
+        check([r['version'] for r in feed['releases']] == ['0.9.0-beta.4', '0.9.0-beta.3', '0.9.0-beta.2.1', '0.9.0-beta.2'],
+              f'held back: the releases carried over ({[r["version"] for r in feed["releases"]]})')
+        rc, said = run('check', out / 'beta.json', '--public', public)
+        check(rc == 0, f'held back: that feed checks ({said.strip()[:80]})')
+
+    # make: a release of the held-back program alone has nothing to say.
+    d = repo(work, '2026-12-11T15:00:00', 'v0.9.0-beta.5')
+    only = update_bin(work, '0.9.0-beta.5', 'f28', key)
+    rc, said = run('make', '--channel', 'beta', '--out', work / 'out8', '--key', key, '--notes', good_note(work), only,
+                   cwd=d)
+    check(rc != 0 and 'held back' in said, f'held back: a release of that program alone is refused ({said.strip()[:120]})')
+    check(not (work / 'out8' / 'beta.json').exists(), 'held back: and no feed is written')
+
+
+def keygen_only(path):
+    keygen(path)
+    return path
+
+
 def main():
     if not FEED.is_file():
         sys.exit(f'FAIL no such module: {FEED}')
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(tempfile.mkdtemp(prefix='firmware-feed-test-'))
     root.mkdir(parents=True, exist_ok=True)
-    for case in (three_programs, refusals, trial, earlier, withdrawing, note_form):
+    for case in (three_programs, refusals, trial, earlier, withdrawing, held_back, note_form):
         work = root / case.__name__
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True)

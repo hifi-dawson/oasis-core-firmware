@@ -316,7 +316,7 @@ Source: oasis-core, read 2026-11-14 from the C source, not only the docs.
 | Browse the card's folders; play a file with its folder queued | feature | — | yes | yes | yes | yes | yes | D82 |
 | Open text (UTF-8/16, Windows-1252) and pictures (JPEG, PNG, GIF) | feature | — | yes | yes | yes | yes | yes | D82 |
 | Delete a file or folder (asks first) | feature | — | yes | untested | yes | yes | untested | D229; tried on the RS2 II and R3 Pro II |
-| Tick several files and folders (a hold), then Move or Delete them together | feature | — | untested | untested | untested | untested | untested | `files_pick_bar()`, D358 |
+| Tick several files and folders (a hold), then Move or Delete them together | feature | — | untested | untested | untested | untested | untested | `files_pick_bar()`, D358, D366 |
 | Move a file or folder (walk to the target, Move here) | feature | — | yes | untested | yes | yes | untested | D229 |
 | Rename, copy, new folder | feature | — | no | no | no | no | no | Left to a computer |
 

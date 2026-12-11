@@ -4,6 +4,7 @@
   firmware_feed.py make --channel stable|beta --out DIR --key PRIVATE [--earlier FEED] [--notes FILE] [--trial]
                         UPDATE.bin…
   firmware_feed.py withdraw FEED VERSION --key PRIVATE --out DIR
+  firmware_feed.py hold-back FEED --key PRIVATE --out DIR
   firmware_feed.py check FEED --public KEY
   firmware_feed.py notes FILE
 
@@ -47,6 +48,11 @@ test points `OASIS_UPDATE_KEYS_H` at a header of its own).
 `withdraw` marks one release `"withdrawn": true` and signs the feed again, leaving every other field as it was. An app
 offers no withdrawn release.
 
+A program in `HELD_BACK` (the F28, for now) is in no feed: `make` takes its file with the others, as a release's are
+given, leaves it out and says so, writes no named copy of it, and drops its files from the releases it carries over.
+`hold-back` does the same to a feed already made and signs it again, every other field as it was; a release left with
+no file goes. Both feeds are read by anyone, which is why.
+
 `check` says whether a feed is one, and signed by the key given: the `.sig` beside it, then every field, as Windows'
 reader judges them.
 
@@ -66,6 +72,10 @@ FILE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,199}')  # Windows' own rule
 HEX64 = re.compile(r'[0-9a-f]{64}')
 KEYS_H = Path(__file__).resolve().parent.parent / 'src' / 'update_keys.h'
 DEVELOPMENT = re.compile(r'\{\s*"development"\s*,\s*\{([^}]*)\}', re.S)
+# Programs whose files no feed names, for now (the owner's word of December 11, 2026; docs/BUILD-AND-TEST.md). `make`
+# leaves such a file out, and out of the releases it carries over; `hold-back` takes them out of a feed already made.
+# A player of such a program is updated from a file put on its card (session.py) until this is empty again.
+HELD_BACK = ('f28',)
 
 
 CHANGE = re.compile(r'- (New|Improved|Fixed): (\S.*)')
@@ -212,6 +222,20 @@ def judge(feed, where):
     return feed
 
 
+def without_held_back(releases):
+    """These releases with no file of a held-back program, every other field as it was: (releases, files taken out,
+    versions of the releases that had no other file and so are gone)."""
+    kept, taken, gone = [], 0, []
+    for r in releases:
+        files = [f for f in r['files'] if f.get('arch') not in HELD_BACK]
+        taken += len(r['files']) - len(files)
+        if files:
+            kept.append({**r, 'files': files})
+        else:
+            gone.append(r['version'])
+    return kept, taken, gone
+
+
 def file_name(channel, version, program):
     part = 'Oasis-Core-Firmware-' + ('' if channel == 'stable' else 'Beta-')
     tidy = re.sub(r'[^A-Za-z0-9._-]', '-', version)
@@ -231,6 +255,10 @@ def make(args):
         if program in said:
             raise Refused(f'two files say they are {program}: {said[program][0]} and {path}')
         said[program] = (Path(path), version)
+    left_out = sorted(p for p in said if p in HELD_BACK)
+    if left_out and len(left_out) == len(said):
+        raise Refused(f'{", ".join(left_out)} is held back from the feeds (HELD_BACK), and no other program\'s file '
+                      'was given: there is nothing for a feed to say')
     versions = {v for _, v in said.values()}
     if len(versions) != 1:
         raise Refused('the files say more than one version: ' + ', '.join(sorted(versions)))
@@ -256,7 +284,7 @@ def make(args):
                 raise Refused(f'this build, {build}, is not above {r["version"]}\'s, {r["build"]}, in {args.earlier}')
             if r['version'] == version:
                 raise Refused(f'{args.earlier} already has {version}')
-        releases = list(earlier['releases'])
+        releases, _, _ = without_held_back(earlier['releases'])
 
     release = {'version': version, 'build': build, 'date': date}
     if args.notes:
@@ -269,7 +297,7 @@ def make(args):
     release['files'] = []
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    for program in sorted(said):
+    for program in sorted(p for p in said if p not in HELD_BACK):
         path, _ = said[program]
         data = path.read_bytes()
         name = file_name(args.channel, version, program)
@@ -285,7 +313,25 @@ def make(args):
     (out / f'{args.channel}.json.sig').write_text(sign(data, key) + '\n', encoding='ascii')
     print(f'{args.channel}.json: {version}, build {build}, {len(release["files"])} '
           f'file{"" if len(release["files"]) == 1 else "s"}, {len(releases)} '
-          f'release{"" if len(releases) == 1 else "s"} kept' + (', trial' if args.trial else ''))
+          f'release{"" if len(releases) == 1 else "s"} kept' + (', trial' if args.trial else '')
+          + (f'; {", ".join(left_out)} left out: held back from the feeds' if left_out else ''))
+
+
+def hold_back(args):
+    key = update_file.read_private(args.key)
+    feed = read_feed(args.feed, update_file.public_of(key))
+    feed['releases'], taken, gone = without_held_back(feed['releases'])
+    if not feed['releases']:
+        raise Refused(f'{args.feed} names no file but those of {", ".join(HELD_BACK)}: nothing would be left of it')
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    name = Path(args.feed).name
+    data = feed_bytes(judge(feed, name))
+    (out / name).write_bytes(data)
+    (out / (name + '.sig')).write_text(sign(data, key) + '\n', encoding='ascii')
+    print(f'{name}: {taken} file{"" if taken == 1 else "s"} of {", ".join(HELD_BACK)} taken out, '
+          f'{len(gone)} release{"" if len(gone) == 1 else "s"} left with none and gone'
+          + (f' ({", ".join(gone)})' if gone else '') + f', {len(feed["releases"])} kept')
 
 
 def withdraw(args):
@@ -329,6 +375,10 @@ def main():
     p.add_argument('version')
     p.add_argument('--key', required=True)
     p.add_argument('--out', required=True)
+    p = sub.add_parser('hold-back')
+    p.add_argument('feed')
+    p.add_argument('--key', required=True)
+    p.add_argument('--out', required=True)
     p = sub.add_parser('check')
     p.add_argument('feed')
     p.add_argument('--public', required=True)
@@ -336,7 +386,7 @@ def main():
     p.add_argument('file')
     args = parser.parse_args()
     try:
-        {'make': make, 'withdraw': withdraw, 'check': check, 'notes': notes}[args.action](args)
+        {'make': make, 'withdraw': withdraw, 'hold-back': hold_back, 'check': check, 'notes': notes}[args.action](args)
     except (Refused, ValueError, OSError, json.JSONDecodeError) as e:
         sys.exit(f'firmware_feed.py: {e}')
 
