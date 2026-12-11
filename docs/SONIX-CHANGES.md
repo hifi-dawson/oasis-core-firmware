@@ -2,7 +2,7 @@
 
 `sonix-player/` and `sonix-packer/` are [Sonix Player](https://github.com/Tartarus6/sonix-player), by M4ttiA and contributors, under the GNU General Public License, version 3. Each starts from the upstream commit named below and was changed for the players Oasis Core runs on and for Oasis Core. These are the files changed, with lines added and taken out.
 
-## `sonix-player/`, as of `94c73f2`, last changed 2026-12-10
+## `sonix-player/`, as of `86e0e82`, last changed 2026-12-10
 
 From upstream `3f72a85` (2026-10-26).
 
@@ -166,14 +166,14 @@ From upstream `3f72a85` (2026-10-26).
 | 38 | 26 | `sonix-player/src/main.c` |
 | 327 | 22 | `sonix-player/src/system/audio/alsa-controls.c` |
 | 32 | 0 | `sonix-player/src/system/audio/alsa-controls.h` |
-| 126 | 4 | `sonix-player/src/system/audio/audio.c` |
+| 144 | 4 | `sonix-player/src/system/audio/audio.c` |
 | 6 | 0 | `sonix-player/src/system/audio/audio.h` |
 | 237 | 0 | `sonix-player/src/system/audio/darwin.c` |
 | 80 | 0 | `sonix-player/src/system/audio/darwin.h` |
 | 243 | 0 | `sonix-player/src/system/audio/darwinvol.c` |
 | 70 | 0 | `sonix-player/src/system/audio/darwinvol.h` |
-| 198 | 0 | `sonix-player/src/system/audio/es9069q.c` |
-| 56 | 0 | `sonix-player/src/system/audio/es9069q.h` |
+| 294 | 0 | `sonix-player/src/system/audio/es9069q.c` |
+| 65 | 0 | `sonix-player/src/system/audio/es9069q.h` |
 | 98 | 0 | `sonix-player/src/system/audio/jackpins.c` |
 | 25 | 0 | `sonix-player/src/system/audio/jackpins.h` |
 | 0 | 299 | `sonix-player/src/system/audio/metronome.c` |

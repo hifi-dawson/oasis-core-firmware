@@ -2,10 +2,13 @@
 
 #include "src/system/device/sysinfo.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/i2c-dev.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -156,6 +159,99 @@ void es9069q_power_down(void) {
 		printf("es9069q: powered down\n");
 	}
 	pthread_mutex_unlock(&lock);
+}
+
+// The bus the two chips sit on, from the drivers' own devices in sysfs ("<bus>-0048" named es9069q): -1 not looked
+// for yet, -2 not found.
+static int board_bus = -1;
+
+static int find_board_bus(void) {
+	if (board_bus != -1) {
+		return board_bus;
+	}
+	board_bus = -2;
+	DIR *dir = opendir("/sys/bus/i2c/devices");
+	if (!dir) {
+		return board_bus;
+	}
+	struct dirent *e;
+	while ((e = readdir(dir))) {
+		int bus;
+		unsigned addr;
+		char tail;
+		if (sscanf(e->d_name, "%d-%4x%c", &bus, &addr, &tail) != 2 || addr != 0x48) {
+			continue;
+		}
+		char path[300], name[32] = "";
+		snprintf(path, sizeof(path), "/sys/bus/i2c/devices/%s/name", e->d_name);
+		FILE *f = fopen(path, "r");
+		if (f) {
+			if (!fgets(name, sizeof(name), f)) {
+				name[0] = '\0';
+			}
+			fclose(f);
+		}
+		if (!strncmp(name, "es9069q", 7)) {
+			board_bus = bus;
+			break;
+		}
+	}
+	closedir(dir);
+	return board_bus;
+}
+
+// One byte read from a chip, alone: no register address first. The controller refuses the repeated start a register
+// read needs (above), but a bare read is a transfer of its own, and a chip that is there acknowledges its address.
+// 1 answers, 0 does not, -1 cannot tell.
+static int chip_answers(int fd, int addr) {
+	unsigned char b;
+	if (ioctl(fd, I2C_SLAVE_FORCE, addr) < 0) {
+		return -1;
+	}
+	return read(fd, &b, 1) == 1 ? 1 : 0;
+}
+
+// Oasis Core's D361: on the M1 Plus, kept powered through a sleep (D350), the board sometimes comes back from one
+// with neither the ES9069Q (0x48) nor the FPGA (0x0f) acknowledging on its bus, though every power line still reads
+// on. Every write the codec driver makes then fails with EIO and the stream never starts ("device wedged"): silence
+// until the player is switched off. Only a power-down and up again (the stock bring-up) brings it back.
+int es9069q_board_answers(void) {
+	int bus = find_board_bus();
+	if (bus < 0) {
+		return -1;
+	}
+	char dev[24];
+	snprintf(dev, sizeof(dev), "/dev/i2c-%d", bus);
+	int fd = open(dev, O_RDWR | O_CLOEXEC);
+	if (fd < 0) {
+		return -1;
+	}
+	int dac = chip_answers(fd, 0x48);
+	int fpga = dac < 0 ? -1 : chip_answers(fd, 0x0f);
+	close(fd);
+	if (dac < 0 || fpga < 0) {
+		return -1;
+	}
+	return dac && fpga;
+}
+
+bool es9069q_revive_if_silent(void) {
+	pthread_mutex_lock(&lock);
+	bool was_up = powered;
+	pthread_mutex_unlock(&lock);
+	if (!was_up || es9069q_board_answers() != 0) {
+		return false; // not up (the next setter powers it), answering, or no way to tell
+	}
+	fprintf(stderr, "es9069q: the board does not answer: powered down and up again\n");
+	pthread_mutex_lock(&lock);
+	put(DAC_POWER, 0, "power"); // whatever it says: what follows is a power-up from cold
+	powered = false;
+	cur_volume = cur_filter = cur_gain = cur_balanced = cur_mute = -1;
+	pthread_mutex_unlock(&lock);
+	bool ok = es9069q_power_up();
+	int now = ok ? es9069q_board_answers() : 0;
+	fprintf(stderr, "es9069q: after the power-up the board %s\n", now > 0 ? "answers" : now < 0 ? "cannot be asked" : "still does not answer");
+	return ok;
 }
 
 // A setter: notes what is asked for, powers the board first, skips a repeat, logs a change.

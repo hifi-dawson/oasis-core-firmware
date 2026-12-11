@@ -327,6 +327,16 @@ static void output_reinit_now(void) {
 	if (alsa_board_is_darwin()) {
 		darwin_reapply();
 	}
+#ifndef HOST_BUILD
+	// Only said, not acted on here (Oasis Core's D361): the M1 Plus's board kept powered through the sleep (D350)
+	// can come back silent, and the log is how to learn which sleeps do it. It is powered up again at the next play
+	// (open_pcm_device_now()), not at the wake: the FPGA reloaded as the screen comes back froze it once (D350).
+	if (alsa_board_is_es9069q()) {
+		int answers = es9069q_board_answers();
+		fprintf(stderr, "es9069q: after the wake the board %s\n",
+				answers > 0 ? "answers" : answers < 0 ? "cannot be asked" : "does not answer");
+	}
+#endif
 	fprintf(stderr, "audio: output re-init after resume done in %ld ms\n", log_ms() - start);
 }
 
@@ -1384,6 +1394,14 @@ static snd_pcm_t *open_pcm_device_now(int channels, int sample_rate, int bits_pe
 
 	// Not on the card while the route re-init after mem is powering it up.
 	alsa_wait_output_reinit();
+
+#ifndef HOST_BUILD
+	// The M1 Plus's board, silent on its bus after a sleep (Oasis Core's D361), powered up again before the stream
+	// is opened on it: the first play after a wake, and each rebuild of a wedged stream, come through here.
+	if (alsa_board_is_es9069q()) {
+		es9069q_revive_if_silent();
+	}
+#endif
 
 	release_external_output();
 

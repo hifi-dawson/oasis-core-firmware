@@ -45,6 +45,15 @@ bool es9069q_power_up(void);
 // with the values asked for before. Nothing if it is not up.
 void es9069q_power_down(void);
 
+// Whether the ES9069Q and the FPGA both acknowledge their addresses on the board's bus: 1 yes, 0 no, -1 cannot
+// tell (no bus found, no /dev/i2c-N). A bare one-byte read of each; nothing is written.
+int es9069q_board_answers(void);
+
+// Oasis Core's D361: the board up as far as this file knows, yet silent on its bus (as after some sleeps kept
+// powered, D350), is powered down and brought up again with what was asked for before. Nothing when it is not up,
+// answers, or cannot be asked. Returns true when it was powered up again. About two seconds when it acts.
+bool es9069q_revive_if_silent(void);
+
 // Both channels at the same index, 0..100.
 void es9069q_set_volume(int index);
 
