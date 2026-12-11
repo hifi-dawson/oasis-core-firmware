@@ -1505,3 +1505,9 @@
 1576=Přesouvají se soubory a složky (%d)
 1577=Přesouvají se soubory (%d)
 1578=%s a další (%d)
+1579=Používá %d z %d filtrů
+1580=Zaokrouhleno na celé dB
+1581=Některé body vynechány
+1582=Omezeno na 12 dB
+1583=Zkopírujte GraphicEQ.txt na kartu do složky .oasis/EQ a objeví se zde. Každá zde uložená předvolba je tam jako soubor.
+1584=%s (vaše)

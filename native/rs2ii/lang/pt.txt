@@ -1513,3 +1513,9 @@
 1576=Movendo %d arquivos e pastas
 1577=Movendo %d arquivos
 1578=%s e mais %d
+1579=Usa %d de %d filtros
+1580=Arredondado para dB inteiros
+1581=Alguns pontos omitidos
+1582=Limitado a 12 dB
+1583=Copie um GraphicEQ.txt para o cartão, na pasta .oasis/EQ, e ele aparece aqui. Cada predefinição salva aqui é um arquivo lá.
+1584=%s (seu)

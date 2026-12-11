@@ -1513,3 +1513,9 @@
 1576=Moviendo %d archivos y carpetas
 1577=Moviendo %d archivos
 1578=%s y %d más
+1579=Usa %d de %d filtros
+1580=Redondeado a dB enteros
+1581=Algunos puntos omitidos
+1582=Limitado a 12 dB
+1583=Copia un GraphicEQ.txt a la tarjeta, en la carpeta .oasis/EQ, y aparecerá aquí. Cada preajuste guardado aquí es un archivo allí.
+1584=%s (tuyo)

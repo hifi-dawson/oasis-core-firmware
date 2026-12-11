@@ -1520,6 +1520,20 @@ static bool sound_preset_load(int kind, const char *name, int *ignored) {
             return true;
     return false;
 }
+/* The demo's "Too many" is a file of 12 filters, 10 of them played (D362), as its load says 2 left out. */
+static bool sound_preset_filters(const char *name, int *used, int *total) {
+    bool many = !strcmp(name, "Too many");
+    *used = many ? 10 : 0;
+    *total = many ? 12 : 0;
+    return many;
+}
+/* The demo's graphic files (D363): "Half steps" has a half-dB value; "AutoEq curve GraphicEQ" is a curve read with points left
+ * out and a band held to 12 dB as well. */
+static int sound_preset_graphic(const char *name) {
+    return !strcmp(name, "Half steps")     ? SOUND_READ_ROUNDED
+           : !strcmp(name, "AutoEq curve GraphicEQ") ? SOUND_READ_ROUNDED | SOUND_READ_LEFT_OUT | SOUND_READ_CLAMPED
+                                           : 0;
+}
 static bool sound_preset_save(int kind, const char *name) {
     if (!name[0] || demo_saved_count[kind] >= SOUND_PRESETS_MAX)
         return false;
@@ -1709,6 +1723,8 @@ const LibBackend lib_demo = {
     .sound_preset_load = sound_preset_load,
     .sound_preset_save = sound_preset_save,
     .sound_preset_delete = sound_preset_delete,
+    .sound_preset_filters = sound_preset_filters,
+    .sound_preset_graphic = sound_preset_graphic,
     .files_root = files_root,
     .files_paths_moved = files_paths_moved,
     .files_podcast = files_podcast,

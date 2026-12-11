@@ -1576,3 +1576,9 @@ Delete these %d files? They are taken off the card for good.
 Moving %d files and folders
 Moving %d files
 %s and %d more
+Uses %d of %d filters
+Rounded to whole dB
+Some points left out
+Held to 12 dB
+Copy a GraphicEQ.txt to the card, in the folder .oasis/EQ, and it shows up here. Each preset saved here is a file there.
+%s (yours)

@@ -96,7 +96,7 @@ The steps, each one tried on the player before the next. A reboot is always Soni
 
 In SonixOS and not in Oasis. The user chose (November 2, 2026) to keep EQ, Files and Lyrics, and to let Books go:
 
-- **EQ, PEQ and MSEB, working (D78, D79).** Pages for all three, on Sonix's engine, with presets in `/.oasis`. AutoEq's search is left out, as there is no network.
+- **EQ, PEQ and MSEB, working (D78, D79).** Pages for all three, on Sonix's engine, with presets in `/.oasis`; the Equalizer's are GraphicEQ files in `/.oasis/EQ`, its import and export (D363). AutoEq's search is left out, as there is no network.
 - **Files, browse and open working (D82).** Folders, playing a folder, text and pictures. Read-only by the user's choice: rename, delete, move, copy and new folder are left to a computer, over USB. Since 2026-11-13 it deletes and moves (D229).
 - **Books**, not kept: the EPUB reader (`gui/ebook`).
 - **Lyrics, working (D81).** A page off Now Playing, timed or not, from `.lrc` and `.txt` files beside tracks and from the tags. Online search is left out, as there is no network.
@@ -139,4 +139,7 @@ in as it comes back) and host-tested, not yet built for a player, when this was 
 - **Sync with Oasis:** the sheet for a computer on the cable offers it first; the card goes as a sync, the computer
   syncs and ejects, and the player reads again only the folders `sync.json` lists, with a page saying what came.
 - Book places across the parts of a folder book, measured replay gain and presets back to the computer. Not recorded as done.
+  **Presets since:** the user's parametric and graphic EQ presets go to the computer with the snapshot and the
+  computer's agreed list comes back (D362, 2026-12-10), built and host-tested, not yet tried on a player or with a
+  computer; MSEB presets stay on the player.
 

@@ -10,6 +10,7 @@
 #include "loudness.h"
 #include "flow.h"
 #include "card_format.h"
+#include "oasis_presets.h"
 #include "version.h"
 #include <assert.h>
 #include <ctype.h>
@@ -7387,13 +7388,49 @@ static void sound_presets_page(int kind) {
         size_t length = strlen(shown), tail = strlen(T(" ParametricEQ"));
         if (length > tail && !strcmp(shown + length - tail, " ParametricEQ"))
             shown[length - tail] = 0;
-        grow(&g, NO_ICON, shown, NULL, END_THREE, false, NULL, A_SOUND_LOAD, i);
-        icon_button(g.card, IC_TRASH, (368 - WD), row_y + 8, 48, 48, A_SOUND_ASK_DELETE, i, muted);
+        length = strlen(shown), tail = strlen(" GraphicEQ"); /* AutoEq's name for a graphic file, as the apps' import drops it (D363) */
+        if (kind == SOUND_EQ && length > tail && !strcmp(shown + length - tail, " GraphicEQ"))
+            shown[length - tail] = 0;
+        /* One of the user's named as a built-in curve, in any case: both listed, the user's marked (D364). Its file
+         * keeps its name, or a sync would see one deleted and another added. */
+        char title[SOUND_PRESET_NAME + 48];
+        snprintf(title, sizeof(title), "%s", shown);
+        const char *builtin;
+        for (int b = 0; kind == SOUND_EQ && (builtin = lib->sound_builtin(b)); b++)
+            if (!strcasecmp(builtin, shown)) {
+                snprintf(title, sizeof(title), T("%s (yours)"), shown);
+                break;
+            }
+        /* A file with more filters than the ten it plays, or some it can't, says so under its name (D362): a
+         * preset from a computer goes whole, and only the first ten are heard. A graphic file read at whole dB says
+         * what that changed (D363); the file itself stays as it is. */
+        char filters[160] = "";
+        int used = 0, total = 0;
+        if (kind == SOUND_PARAM && lib->sound_preset_filters && lib->sound_preset_filters(sound_names[i], &used, &total))
+            snprintf(filters, sizeof(filters), T("Uses %d of %d filters"), used, total);
+        int reading = kind == SOUND_EQ && lib->sound_preset_graphic ? lib->sound_preset_graphic(sound_names[i]) : 0;
+        const char *said[3] = {reading & SOUND_READ_ROUNDED ? T("Rounded to whole dB") : NULL,
+                               reading & SOUND_READ_LEFT_OUT ? T("Some points left out") : NULL,
+                               reading & SOUND_READ_CLAMPED ? T("Held to 12 dB") : NULL};
+        for (int k = 0; k < 3; k++)
+            if (said[k]) {
+                size_t at = strlen(filters);
+                snprintf(filters + at, sizeof(filters) - at, "%s%s", at ? " · " : "", said[k]);
+            }
+        grow(&g, NO_ICON, title, filters[0] ? filters : NULL, END_THREE, false, NULL, A_SOUND_LOAD, i);
+        icon_button(g.card, IC_TRASH, (368 - WD), filters[0] ? row_y + (g.y - row_y - 48) / 2 : row_y + 8, 48, 48, A_SOUND_ASK_DELETE, i,
+                    muted);
     }
     grow(&g, IC_PLUS, T("Save these settings"), NULL, END_NONE, false, NULL, A_SOUND_NAME, kind);
     y = group_end(&g);
     if (kind == SOUND_PARAM) { /* no network here, so AutoEq's files come by card */
         lv_obj_t *words = label(body, T("Copy a ParametricEQ.txt from AutoEq to the card, in the folder .oasis/PEQ, and it shows up here."),
+                                4, y, (424 - WD), small, muted);
+        lv_label_set_long_mode(words, LV_LABEL_LONG_WRAP);
+        lv_obj_set_height(words, LV_SIZE_CONTENT);
+    }
+    if (kind == SOUND_EQ) { /* the card's folder is the Equalizer's import and export (D363) */
+        lv_obj_t *words = label(body, T("Copy a GraphicEQ.txt to the card, in the folder .oasis/EQ, and it shows up here. Each preset saved here is a file there."),
                                 4, y, (424 - WD), small, muted);
         lv_label_set_long_mode(words, LV_LABEL_LONG_WRAP);
         lv_obj_set_height(words, LV_SIZE_CONTENT);
@@ -13508,6 +13545,10 @@ static void action(int a, int v) {
             return;
         }
         if (naming_sound >= 0) {
+            /* A parametric or graphic preset's name made its own safe name where that only tidies it, so the sync
+             * never leaves it out (D364); a character the card can't take is still refused. */
+            if (naming_sound == SOUND_PARAM || naming_sound == SOUND_EQ)
+                oasis_presets_tidy_name(naming_text);
             if (!naming_text[0] || !lib->sound_preset_save(naming_sound, naming_text)) {
                 tell(naming_text[0] ? T("That name cannot be used") : T("Type a name first"));
                 break;
@@ -24166,6 +24207,11 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(lib->sound_preset_save(SOUND_PARAM, "Too many"));
         render();
         oasis_update(38);
+        /* A file of more filters than ten, as a computer's sync can bring (D362): its row says how many it plays. */
+        pending = true;
+        oasis_update(38);
+        assert(route.page == SOUND_PRESETS && find_text(root, "Too many") && find_text(root, "Uses 10 of 12 filters"));
+        capture("peq-presets-filters.ppm");
         action(A_SOUND_LOAD, 0);
         oasis_update(38);
         assert(route.page == SOUND_PAGE && find_text(root, "Some of its filters could not be used"));
@@ -24341,7 +24387,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         capture("eq-rock.ppm");
         action(A_SOUND_NAME, SOUND_EQ);
         oasis_update(38);
-        snprintf(naming_text, sizeof(naming_text), "Commute");
+        snprintf(naming_text, sizeof(naming_text), "  Commute "); /* saved as its own safe name, the spaces taken off (D364) */
         action(A_CREATE_PLAYLIST, 0);
         oasis_update(38);
         assert(route.page == SOUND_PAGE && naming_sound == -1);
@@ -24350,6 +24396,44 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         navigate(SOUND_PRESETS, SOUND_EQ);
         oasis_update(38);
         assert(find_text(root, "Commute"));
+        /* The card's folder is the Equalizer's import and export, and a file read at whole dB says what that changed,
+         * an AutoEq file's " GraphicEQ" dropped from its row (D363). */
+        assert(find_text(root, "Copy a GraphicEQ.txt to the card, in the folder .oasis/EQ, and it shows up here. Each preset saved here is a file there."));
+        assert(lib->sound_preset_save(SOUND_EQ, "Half steps") && lib->sound_preset_save(SOUND_EQ, "AutoEq curve GraphicEQ"));
+        pending = true;
+        oasis_update(38);
+        assert(route.page == SOUND_PRESETS && find_text(root, "Half steps") && find_text(root, "Rounded to whole dB") &&
+               find_text(root, "AutoEq curve") && !find_text(root, "AutoEq curve GraphicEQ") &&
+               find_text(root, "Rounded to whole dB · Some points left out · Held to 12 dB"));
+        capture("eq-presets-files.ppm");
+        if (getenv("OASIS_TEST_ALL_WORDS")) /* on the PC: the row notes and the page's words in full in every language,
+                                                Polish's note the longest (D363) */
+            for (int l = 0; l < WORD_LANGUAGE_COUNT; l++) {
+                word_language = &WORD_LANGUAGES[l];
+                render();
+                oasis_update(38);
+                lv_obj_update_layout(root);
+                assert(!cut_labels(root, "eq-presets"));
+                if (!strcmp(word_language->code, "pl"))
+                    capture("eq-presets-files-pl.ppm");
+            }
+        word_language = NULL;
+        render();
+        oasis_update(38);
+        assert(lib->sound_preset_delete(SOUND_EQ, "Half steps") && lib->sound_preset_delete(SOUND_EQ, "AutoEq curve GraphicEQ"));
+        pending = true;
+        oasis_update(38);
+        assert(!find_text(root, "Rounded to whole dB"));
+        /* One of the user's named as a built-in curve in another case: both listed, the user's marked (D364). */
+        assert(lib->sound_preset_save(SOUND_EQ, "rock"));
+        pending = true;
+        oasis_update(38);
+        assert(find_text(root, "Rock") && find_text(root, "rock (yours)") && find_text(root, "Commute"));
+        capture("eq-presets-yours.ppm");
+        assert(lib->sound_preset_delete(SOUND_EQ, "rock"));
+        pending = true;
+        oasis_update(38);
+        assert(!find_text(root, "rock (yours)"));
         action(A_SOUND_ASK_DELETE, 0);
         oasis_update(38);
         assert(modal == SOUND_DELETE_ASK && find_text(sheet, "Delete preset"));

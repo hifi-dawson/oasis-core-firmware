@@ -55,6 +55,7 @@ int main(void) {
     put(BASE "/usr/data/device_config.ini", "[sonix]\n");
     put(CARD "/.oasis/PEQ/Warm.txt", "peq warm\n");
     put(CARD "/.oasis/.local/eq/Rock.eq", "eq rock\n");
+    put(CARD "/.oasis/EQ/Mine.txt", "GraphicEQ: 31 1\n");
     put(CARD "/.oasis/library.db", "the library\n");
     put(CARD "/.oasis/favorites.txt", "fav 1\n");
     put(CARD "/.oasis/pins.txt", "pin=1\n");
@@ -83,6 +84,8 @@ int main(void) {
     assert(!there(path));
     snprintf(path, sizeof(path), CARD "/" BACKUP_FOLDER "/%s/card/.oasis/PEQ/Warm.txt", bare);
     assert(holds(path, "peq warm\n")); /* presets are settings */
+    snprintf(path, sizeof(path), CARD "/" BACKUP_FOLDER "/%s/card/.oasis/EQ/Mine.txt", bare);
+    assert(holds(path, "GraphicEQ: 31 1\n")); /* the Equalizer's too (D363) */
     OasisBackup list[8];
     int n = backup_list(&p, list, 8);
     assert(n == 3 && !strcmp(list[0].name, bare) && list[0].kind == BACKUP_DAILY && !list[0].library);

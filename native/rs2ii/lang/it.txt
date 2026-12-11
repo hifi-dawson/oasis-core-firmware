@@ -1508,3 +1508,9 @@
 1576=Spostamento di %d file e cartelle
 1577=Spostamento di %d file
 1578=%s e altri %d
+1579=Usa %d di %d filtri
+1580=Arrotondato a dB interi
+1581=Alcuni punti esclusi
+1582=Limitato a 12 dB
+1583=Copia un GraphicEQ.txt sulla scheda, nella cartella .oasis/EQ, e comparirà qui. Ogni preset salvato qui è un file in quella cartella.
+1584=%s (tuo)

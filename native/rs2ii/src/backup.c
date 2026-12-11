@@ -41,6 +41,7 @@ static const Item ITEMS[] = {
     {AT_CARD, ".oasis/.local/eq", false, true, false},
     {AT_CARD, ".oasis/.local/MSEB", false, true, false},
     {AT_CARD, ".oasis/PEQ", false, true, false},
+    {AT_CARD, ".oasis/EQ", false, true, false}, /* the Equalizer's presets as files (D363) */
     /* The library */
     {AT_CARD, ".oasis/library.db", true, false, true},
     {AT_CARD, ".oasis/audiobooks.db", true, false, true},

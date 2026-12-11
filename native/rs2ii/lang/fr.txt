@@ -1512,3 +1512,9 @@
 1576=Déplacement de %d fichiers et dossiers
 1577=Déplacement de %d fichiers
 1578=%s et %d autres
+1579=Utilise %d filtres sur %d
+1580=Arrondi au dB près
+1581=Certains points ignorés
+1582=Limité à 12 dB
+1583=Copiez un GraphicEQ.txt sur la carte, dans le dossier .oasis/EQ, et il apparaît ici. Chaque préréglage enregistré ici y devient un fichier.
+1584=%s (le vôtre)

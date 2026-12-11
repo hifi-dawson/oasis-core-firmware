@@ -60,6 +60,8 @@ typedef enum {
 enum { SOUND_EQ, SOUND_MSEB, SOUND_PARAM, SOUND_KINDS };
 #define SOUND_BANDS 10
 #define SOUND_PRESET_NAME 104 /* the engine takes names up to 100 */
+/* What reading a graphic preset's file changed (D363): a value rounded to whole dB, points left out, bands held to 12 dB. */
+enum { SOUND_READ_ROUNDED = 1, SOUND_READ_LEFT_OUT = 2, SOUND_READ_CLAMPED = 4 };
 #define SOUND_PRESETS_MAX 64
 typedef struct {
     bool enabled;
@@ -335,6 +337,12 @@ typedef struct {
     bool (*sound_preset_load)(int kind, const char *name, int *ignored); /* ignored: filters a file had that could not come along */
     bool (*sound_preset_save)(int kind, const char *name);
     bool (*sound_preset_delete)(int kind, const char *name);
+    /* A parametric preset whose file has filters it can't all play (D362): more than its ten, or ones it has no
+     * shape for. used: those it plays; total: the file's. False when it plays all of them, or can't be read. */
+    bool (*sound_preset_filters)(const char *name, int *used, int *total);
+    /* A graphic preset's file (D363), read at the Equalizer's whole dB: what the reading changed, SOUND_READ_*, 0 for
+     * nothing (or a file that can't be read). The file is never rewritten. */
+    int (*sound_preset_graphic)(const char *name);
     /* The parametric one (D79), which also goes by sound's switch, reset and
      * presets. Each set is a write of the settings file. The response is the
      * whole chain's at one frequency, in tenths of a dB. */

@@ -166,7 +166,7 @@ Source: oasis-core, read 2026-11-14 from the C source, not only the docs.
 | Harmonic controller | setting | on/off + level | yes | n-a | n-a | n-a | n-a | Darwin only |
 | DAC choices saved at once | feature | — | yes | **lag** | yes | yes | yes | `config_save()` in `set_dac` (D180/D181 row: "the R1 had lost choices too"); on ap80/m1plus branches only |
 | DSD output | setting | DoP / PCM; DoP | yes | yes | untested | untested | untested | Music settings › Sound. D170. No native DSD on any player |
-| Equalizer (10 bands, built-in curves, own presets) | setting | on/off; off | yes | yes | yes | yes | yes | D78. Bands typed on a keypad, with no slider (D355) |
+| Equalizer (10 bands, built-in curves, own presets) | setting | on/off; off | yes | yes | yes | yes | yes | D78. Bands typed on a keypad, with no slider (D355). Presets are GraphicEQ files in `/.oasis/EQ`, import and export by card (D363) |
 | Parametric EQ (10 filters, pre-gain, curve, APO presets from the card) | setting | on/off; off. Types Peak, Low/High shelf, Low/High-pass | yes | yes | yes | yes | yes | D79. Values typed on a keypad, with no slider (D353, D354). No AutoEq download |
 | MSEB (10 bands, presets) | setting | on/off; Range 20/40/100 | yes | yes | yes | yes | yes | D78. Bands typed on a keypad, with no slider (D355) |
 | Channel balance | setting | on/off; slider, 0.5 dB steps; off | yes | yes | yes | yes | yes | D114 |
@@ -212,7 +212,7 @@ Source: oasis-core, read 2026-11-14 from the C source, not only the docs.
 | Player ID | feature | name + serial; M1 Plus "W" + Wi-Fi address | yes | yes | yes | untested | yes | D225 |
 | Sync with Oasis (one tap; computer syncs and ejects) | feature | offered first when the card has `.oasis-sync/card.json` | yes | untested | untested | untested | untested | D224. Tried with Oasis Core Beta on a Mac |
 | Quiet folder scan after a small sync | feature | 8 folders or fewer | yes | yes | yes | untested | yes | D229 |
-| Ratings, presets, measured replay gain back to the computer | feature | — | no | no | no | no | no | ROADMAP: not recorded as done |
+| Ratings, presets, measured replay gain back to the computer | feature | — | no | no | no | no | no | ROADMAP: not recorded as done. EQ presets both ways built (D362), untested on any player |
 | Wi-Fi sync | feature | off; Settings › Connections | n-a | untested | untested | untested | untested | `S/wifi_sync.c`, `S/wifi_sync_pages.inc`. D297. Passed Windows' whole sync test from the PC; not tried on a player |
 | Pick music on the player | feature | Settings › Connections, beside Wi-Fi sync | n-a | untested | untested | untested | untested | `S/shared_*.c`, `S/picks.c`, `S/picks_pages.inc`. D327. Host tests, and the wire against Windows' stand-in library; not tried on a player |
 

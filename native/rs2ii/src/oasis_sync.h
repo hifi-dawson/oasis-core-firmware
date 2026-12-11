@@ -9,6 +9,12 @@
  *   <card>/.oasis-sync/sync.json                   the computer's record: the folders its last sync changed, and the
  *                                                  request it answered with what it did (read only)
  *
+ * The equalizer presets (D362) are oasis_presets.c's, written and taken in beside these:
+ *
+ *   <card>/.oasis/sync/<player ID>-presets.json          this player's user PEQ and graphic EQ presets, and its limits
+ *   <card>/.oasis/sync/<player ID>-presets-took-in.txt   the presets.json last taken in (its "written")
+ *   <card>/.oasis-sync/presets.json                      the computer's agreed presets and what to delete (read only)
+ *
  * Oasis writes only under .oasis (D21). This file knows nothing of the library: the backend gives it what to write
  * and takes what is read through a callback. Paths here are from the card's root, with "/". */
 #ifndef OASIS_SYNC_H

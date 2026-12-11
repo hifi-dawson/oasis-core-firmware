@@ -41,6 +41,13 @@ grep -v '^OASIS_BACKUP' "$OUT/backup-test.log"
 gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/oasis-sync-test.c"   "$HERE/src/oasis_sync.c" -o "$OUT/oasis-sync-test" && rm -rf "$OUT/oasis-sync" && mkdir -p "$OUT/oasis-sync" &&
   "$OUT/oasis-sync-test" "$OUT/oasis-sync" > "$OUT/oasis-sync-test.log" 2>&1 || { cat "$OUT/oasis-sync-test.log"; rc=1; }
 tail -1 "$OUT/oasis-sync-test.log"
+# Equalizer presets in DAP sync (oasis_presets.c, D362): this player's presets file, presets.json taken in, a PEQ file's
+# filters counted as the engine counts them, and every row of the spec's graphic-eq-text.json.
+gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/oasis-presets-test.c" \
+  "$HERE/src/oasis_presets.c" "$HERE/src/ws_json.c" -lm -o "$OUT/oasis-presets-test" && rm -rf "$OUT/oasis-presets" && mkdir -p "$OUT/oasis-presets" &&
+  "$OUT/oasis-presets-test" "$OUT/oasis-presets" "$HERE/tools/graphic-eq-text.json" > "$OUT/oasis-presets-test.log" 2>&1 ||
+  { cat "$OUT/oasis-presets-test.log"; rc=1; }
+tail -1 "$OUT/oasis-presets-test.log"
 # m3u_sync.c on its own (D154).
 gcc -g -O1 -Wall -Wextra -Wno-format-truncation -fsanitize=address,undefined -pthread -I "$HERE/src" "$HERE/tools/m3u-sync-test.c" "$HERE/src/m3u_sync.c" \
   -o "$OUT/m3u-sync-test" && "$OUT/m3u-sync-test" || rc=1

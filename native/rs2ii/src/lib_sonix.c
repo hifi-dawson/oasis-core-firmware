@@ -14,6 +14,7 @@
 #include "m3u_sync.h"
 #include "paths_follow.h"
 #include "card_paths.h"
+#include "oasis_presets.h"
 #include "oasis_sync.h"
 #include "ratings.h"
 #include "lib_tools.h"
@@ -6099,6 +6100,7 @@ bool lib_sonix_probe(const char *card_root, const char *data_dir) {
 }
 /* The whole backend for a session; the installed player must be paused. */
 static char files_card[256];
+static char sound_dir[256]; /* where the engine keeps its presets: PEQ/ and .local/eq/ under it */
 const char *lib_sonix_fallback_dir;
 bool lib_sonix_fell_back;
 bool lib_sonix_open(const char *card_root, const char *data_dir) {
@@ -6122,9 +6124,12 @@ bool lib_sonix_open(const char *card_root, const char *data_dir) {
     podcasts_look(); /* what the computer has put there since */
     playlist_set_mode((playback_mode_t)config_get_int("player", "playback_mode", 0));
     eq_init();
-    eq_presets_set_dir(data_dir); /* Oasis's own, beside its library (D78) */
+    /* The Equalizer's presets are files in <data>/EQ, Oasis's own (D363): Sonix's .local/eq moved there once, and its
+     * own preset functions given no folder, so nothing writes the .ini folder again. */
+    oasis_presets_eq_migrate(data_dir);
     mseb_presets_set_dir(data_dir);
     peq_presets_set_dir(data_dir);
+    snprintf(sound_dir, sizeof(sound_dir), "%s", data_dir);
     audio_set_gapless(config_get_int("audio", "gapless", 0) != 0);
     audio_set_fade(config_get_bool("audio", "fade", false), (int)config_get_int("audio", "fade_seconds", 3)); /* D168 */
     audio_set_dre(config_get_bool("audio", "dre", true)); /* D170: the converter starts with it on */
@@ -6271,22 +6276,56 @@ static bool sound_name(const char *name, void *user) {
 static int sound_presets(int kind, char (*names)[SOUND_PRESET_NAME], int max) {
     SoundNames n = {names, 0, max};
     if (kind == SOUND_EQ)
-        eq_preset_for_each(sound_name, &n);
-    else if (kind == SOUND_MSEB)
+        return oasis_presets_eq_list(sound_dir, names, max);
+    if (kind == SOUND_MSEB)
         mseb_preset_for_each(sound_name, &n);
     else
         peq_preset_for_each(sound_name, &n);
     return n.count;
 }
+_Static_assert(SOUND_PRESET_NAME == OASIS_PRESETS_NAME, "the Equalizer's preset names are oasis_presets.c's");
+/* A graphic preset (D363): its file read at whole dB onto the ten bands and set as the page sets a band; the file is
+ * left as it is. */
 static bool sound_preset_load(int kind, const char *name, int *ignored) {
     *ignored = 0;
-    return kind == SOUND_EQ ? eq_preset_load(name) : kind == SOUND_MSEB ? mseb_preset_load(name) : peq_preset_load(name, ignored);
+    if (kind == SOUND_EQ) {
+        int gains[OASIS_PRESETS_BANDS];
+        if (!oasis_presets_eq_load(sound_dir, name, gains, NULL))
+            return false;
+        for (int i = 0; i < OASIS_PRESETS_BANDS && i < EQ_BANDS; i++)
+            eq_set_band(i, gains[i]);
+        return true;
+    }
+    return kind == SOUND_MSEB ? mseb_preset_load(name) : peq_preset_load(name, ignored);
 }
 static bool sound_preset_save(int kind, const char *name) {
-    return kind == SOUND_EQ ? eq_preset_save(name) : kind == SOUND_MSEB ? mseb_preset_save(name) : peq_preset_save(name);
+    if (kind == SOUND_EQ) {
+        int gains[OASIS_PRESETS_BANDS] = {0};
+        for (int i = 0; i < OASIS_PRESETS_BANDS && i < EQ_BANDS; i++)
+            gains[i] = eq_get_band(i);
+        return oasis_presets_eq_save(sound_dir, name, gains);
+    }
+    return kind == SOUND_MSEB ? mseb_preset_save(name) : peq_preset_save(name);
 }
 static bool sound_preset_delete(int kind, const char *name) {
-    return kind == SOUND_EQ ? eq_preset_delete(name) : kind == SOUND_MSEB ? mseb_preset_delete(name) : peq_preset_delete(name);
+    return kind == SOUND_EQ ? oasis_presets_eq_delete(sound_dir, name) : kind == SOUND_MSEB ? mseb_preset_delete(name) : peq_preset_delete(name);
+}
+/* What reading a graphic preset's file at whole dB changes (D363): SOUND_READ_*, 0 for nothing. */
+static int sound_preset_graphic(const char *name) {
+    int gains[OASIS_PRESETS_BANDS];
+    OasisGraphicReading what;
+    if (!oasis_presets_eq_load(sound_dir, name, gains, &what))
+        return 0;
+    return (what.rounded ? SOUND_READ_ROUNDED : 0) | (what.left_n ? SOUND_READ_LEFT_OUT : 0) | (what.clamped_n ? SOUND_READ_CLAMPED : 0);
+}
+/* A parametric preset's file with filters it can't play all of (D362): read as the engine reads it, in the folder
+ * peq_presets_set_dir was given (sound_dir, set as the backend opens). */
+static bool sound_preset_filters(const char *name, int *used, int *total) {
+    *used = *total = 0;
+    char path[700];
+    if (!sound_dir[0] || !name || !name[0] || snprintf(path, sizeof(path), "%s/PEQ/%s.txt", sound_dir, name) >= (int)sizeof(path))
+        return false;
+    return oasis_presets_peq_filters(path, used, total) && *total > *used;
 }
 /* The card as files (D82). */
 static const char *files_root(void) { return files_card; }
@@ -6807,6 +6846,8 @@ const LibBackend lib_sonix = {
     .sound_preset_load = sound_preset_load,
     .sound_preset_save = sound_preset_save,
     .sound_preset_delete = sound_preset_delete,
+    .sound_preset_filters = sound_preset_filters,
+    .sound_preset_graphic = sound_preset_graphic,
     .files_root = files_root,
     .files_paths_moved = files_paths_moved,
     .files_podcast = files_podcast,
@@ -7109,6 +7150,9 @@ bool lib_sonix_sync_snapshot(const char *card) {
     }
     bool ok = oasis_sync_write(card, &who, l.t, l.n, played, played_n, (long long)time(NULL));
     printf("OASIS_SYNC snapshot ok=%d id=%s tracks=%d history=%d\n", ok, id, l.n, played_n);
+    /* The equalizer presets beside it (D362): the user's own, for the computer to merge with its own. */
+    bool presets = oasis_presets_write(card, id, who.model, (long long)time(NULL));
+    printf("OASIS_SYNC presets snapshot ok=%d\n", presets);
     sync_free(&l);
     for (int i = 0; i < played_n; i++)
         free((char *)played[i].path);
@@ -7142,6 +7186,11 @@ int lib_sonix_sync_take_in(const char *card) {
         return -1;
     SyncTake k = {.card = card, .got = {.root = card, .root_len = strlen(card)}};
     int n = oasis_sync_take_in(card, id, sync_take, &k);
+    /* The computer's agreed equalizer presets (D362), once per presets.json; its own snapshot written again after. What
+     * plays is left alone, even when the preset loaded on the Presets page was replaced. */
+    int peq_written = 0, peq_removed = 0, peq_passed = 0;
+    int presets = oasis_presets_take_in(card, id, who.model, (long long)time(NULL), &peq_written, &peq_removed, &peq_passed);
+    printf("OASIS_SYNC presets take-in %d written=%d removed=%d passed=%d\n", presets, peq_written, peq_removed, peq_passed);
     int plays = 0, favorites = 0, places = 0, rated = 0;
     char full[800];
     /* Plays: the computer's count, which takes in this player's (never fewer than it has). Counted as for favourites:

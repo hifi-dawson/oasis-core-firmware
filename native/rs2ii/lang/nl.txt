@@ -1498,3 +1498,9 @@
 1576=%d bestanden en mappen worden verplaatst
 1577=%d bestanden worden verplaatst
 1578=%s en nog %d
+1579=Gebruikt %d van %d filters
+1580=Afgerond op hele dB
+1581=Sommige punten weggelaten
+1582=Begrensd op 12 dB
+1583=Kopieer een GraphicEQ.txt naar de kaart, in de map .oasis/EQ, en hij verschijnt hier. Elke voorinstelling die je hier bewaart, is daar een bestand.
+1584=%s (van jou)

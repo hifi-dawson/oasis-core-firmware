@@ -1506,3 +1506,9 @@
 1576=Przenoszenie plików i folderów (%d)
 1577=Przenoszenie plików (%d)
 1578=%s i inne (%d)
+1579=Używa %d z %d filtrów
+1580=Zaokrąglono do pełnych dB
+1581=Pominięto niektóre punkty
+1582=Ograniczono do 12 dB
+1583=Skopiuj GraphicEQ.txt na kartę, do folderu .oasis/EQ, a pojawi się tutaj. Każde zapisane tu ustawienie trafia tam jako plik.
+1584=%s (twoje)
