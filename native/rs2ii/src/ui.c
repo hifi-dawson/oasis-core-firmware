@@ -359,7 +359,7 @@ enum {
     A_BACKUP_OPEN,    /* v: the backup's place in the list */
     A_BACKUP_RESTORE, /* v: 1 with the library */
     A_BACKUP_DELETE,
-    A_PLAYLIST_FILES, /* D154 */
+    A_PLAYLIST_FILES, /* v 0: D154; FILES_OWN: Oasis's own folders in Files, shown or not (D371), as the byte is full */
     A_PLAYLIST_IMPORT, /* v: the file's place in the list, its tick turned; IMPORT_ALL, every tick; IMPORT_TICKED, read in (D356) */
     A_PLAYLISTS_EXPORT,
     A_CLEAR_PLAYLISTS, /* the Clear sheet's tick */
@@ -548,6 +548,7 @@ enum {
     A_CONV_DSD,       /* v: 0 off, then 1 to 6 dB */
     A_EXIT            /* the last that fits the event's top byte: a new action takes a value of an old one */
 };
+#define FILES_OWN 1 /* A_PLAYLIST_FILES's value for Oasis's own folders in Files (D371) */
 /* What can be done with ticked rows (D155). Past the top byte an event has for its action, so each is
  * sent as A_TICKS and becomes itself as action() begins. */
 enum { A_TICK_ALL = 256, A_TICK_END, A_TICKED_PLAY, A_TICKED_NEXT, A_TICKED_QUEUE, A_TICKED_PLAYLIST,
@@ -6047,8 +6048,8 @@ static int backup_sheet_top(void) {
     return top < 196 ? 196 : top;
 }
 /* Import a playlist (D154): the .m3u files on the card that can be read in. One list, by name, each with a tick box,
- * and one ticked already in your playlists says so under its name; Select all over them, and the button above reads in
- * those ticked, together (D356). */
+ * and one already in your playlists says so under its name; Select all over them, for those that are not (D368), and the
+ * button above reads in those ticked, together (D356). */
 #define IMPORTABLE_MAX 60
 enum { IMPORT_ALL = -1, IMPORT_TICKED = IMPORTABLE_MAX }; /* past every row's place: a tap carries nothing under -1 (bind) */
 static LibImportable importable[IMPORTABLE_MAX];
@@ -6059,6 +6060,21 @@ static int import_ticks(void) {
     for (int i = 0; i < importable_count; i++)
         n += import_ticked[i];
     return n;
+}
+/* Those not in the playlists yet, which Select all ticks (D368): how many, and how many of them are ticked. */
+static int import_new(int *ticked) {
+    int n = 0;
+    *ticked = 0;
+    for (int i = 0; i < importable_count; i++)
+        if (!importable[i].exists) {
+            n++;
+            *ticked += import_ticked[i];
+        }
+    return n;
+}
+static bool import_all_new(void) {
+    int on, n = import_new(&on);
+    return n && on == n;
 }
 static void playlist_import_page(void) {
     int had = importable_count;
@@ -6087,7 +6103,7 @@ static void playlist_import_page(void) {
     if (importable_count > 1) {
         int top = g.y; /* the row's height is where the group has got to since */
         lv_obj_t *all = grow(&g, UNDER_ICON, T("Select all"), NULL, END_NONE, false, NULL, A_PLAYLIST_IMPORT, IMPORT_ALL);
-        bool every = ticked == importable_count;
+        bool every = import_all_new();
         small_icon(all, every ? IC_BOX_CHECK : IC_BOX, 20, (g.y - top - 24) / 2, every ? accent : muted);
     }
     for (int i = 0; i < importable_count; i++) {
@@ -6293,6 +6309,8 @@ static void music_settings(void) {
     grow(&g, IC_ARTIST, T("Album counts for artists"), NULL, END_SWITCH, oasis.artist_counts, NULL, A_ARTIST_COUNTS, 0);
     grow(&g, IC_SORT, T("Playlist order"), NULL, END_VALUE, false, T(playlist_orders[oasis.playlist_order]), A_PAGE,
          PLAYLIST_ORDER_PAGE);
+    grow(&g, IC_FOLDER, T("Oasis's folders in Files"), T("Its library, sync record and backups on the card"), END_SWITCH,
+         oasis.files_own, NULL, A_PLAYLIST_FILES, FILES_OWN); /* D371 */
     y = group_end(&g);
     section(body, T(FLOW_HEADING), y); /* D190, D192, D259 */
     g = group(body, y + 28);
@@ -7514,16 +7532,32 @@ static const char *files_title(void) {
     snprintf(title, sizeof(title), "%.255s", slash ? slash + 1 : folder);
     return title;
 }
-/* Oasis's own folders at the card's top, its library's and a computer's sync record (D21, D220): never deleted or
- * moved from here, as Oasis is using them. */
+/* Oasis's own folders at the card's top: its library's, a computer's sync record (D21, D220) and the backups (D153).
+ * Nothing of theirs is deleted or moved from here, as Oasis is using them; a backup is deleted on its own page. Not
+ * listed either, unless Music settings says so (D371). */
+static const char *const FILES_OWN_NAMES[] = {".oasis", ".oasis-sync", "Oasis Backups"};
+static bool file_own_name(const char *name, size_t len) {
+    for (size_t i = 0; i < sizeof(FILES_OWN_NAMES) / sizeof(FILES_OWN_NAMES[0]); i++)
+        if (strlen(FILES_OWN_NAMES[i]) == len && !strncasecmp(name, FILES_OWN_NAMES[i], len))
+            return true;
+    return false;
+}
+static void files_hide_own(FileList *list) {
+    int shown = 0;
+    for (int i = 0; i < list->count; i++)
+        if (list->entries[i].dir && file_own_name(list->entries[i].name, strlen(list->entries[i].name)))
+            free(list->entries[i].name);
+        else
+            list->entries[shown++] = list->entries[i];
+    list->count = shown;
+}
 static bool file_kept(const char *path) {
     const char *root = lib->files_root();
     size_t n = strlen(root);
     if (strncmp(path, root, n) || path[n] != '/')
         return false;
     const char *top = path + n + 1;
-    size_t len = strcspn(top, "/");
-    return (len == 6 && !strncasecmp(top, ".oasis", 6)) || (len == 11 && !strncasecmp(top, ".oasis-sync", 11));
+    return file_own_name(top, strcspn(top, "/"));
 }
 static bool files_ticking(void) {
     return files_ticks.on && route.page == FILES && route.id == files_ticks.id;
@@ -7761,6 +7795,8 @@ static void files_page(void) {
     }
     files_free(&files_list);
     bool read = files_read(folder, &files_list);
+    if (!oasis.files_own && !strcmp(folder, lib->files_root())) /* the card's top (D371) */
+        files_hide_own(&files_list);
     if (ticks_here) {
         free(files_ticks.bits);
         free(files_ticks.boxes);
@@ -14028,6 +14064,10 @@ static void action(int a, int v) {
             tell(oasis_backup_busy ? T("A backup is already being made") : T("That can't be done here"));
         break;
     case A_PLAYLIST_FILES:
+        if (v == FILES_OWN) {
+            oasis.files_own = !oasis.files_own;
+            break;
+        }
         oasis.playlist_files = !oasis.playlist_files;
         if (lib->playlist_files_set)
             lib->playlist_files_set(oasis.playlist_files);
@@ -14038,22 +14078,35 @@ static void action(int a, int v) {
             break;
         }
         if (v == IMPORT_ALL) {
-            bool every = import_ticks() == importable_count;
+            /* Those not imported yet (D368): one that is would be replaced by its file, which is asked for one by one.
+             * With all of them ticked, every tick goes. */
+            int on;
+            if (!import_new(&on)) {
+                tell(T("Every playlist here is already imported"));
+                break;
+            }
+            bool every = import_all_new();
             for (int i = 0; i < importable_count; i++)
-                import_ticked[i] = !every;
+                import_ticked[i] = !every && (import_ticked[i] || !importable[i].exists);
             break;
         }
         if (v == IMPORT_TICKED) {
             const char *paths[IMPORTABLE_MAX];
-            int n = 0;
+            int n = 0, left = 0;
             for (int i = 0; i < importable_count; i++)
                 if (import_ticked[i])
                     paths[n++] = importable[i].path;
+                else
+                    left++;
+            /* With every new one ticked, those left are the ones already imported, said as skipped. A few picked by hand
+             * skip nothing: the rest were not asked for. */
+            if (!import_all_new())
+                left = 0;
             if (!n) {
                 tell(T("Tick the playlists to import"));
                 break;
             }
-            if (lib->playlist_import_many && lib->playlist_import_many(paths, n)) {
+            if (lib->playlist_import_many && lib->playlist_import_many(paths, n, left)) {
                 memset(import_ticked, 0, sizeof(import_ticked));
                 tell(n == 1 ? T("Importing the playlist") : T("Importing the playlists"));
                 action(A_BACK, 0);
@@ -15674,6 +15727,23 @@ bool oasis_update(unsigned left) {
             scan_asked = lib->scan(SCAN_ORGANIZE, NULL, 0);
             pending = pending || scan_asked;
         }
+    }
+    if (lib_imported.due) { /* playlists ticked on the Import page are in (D368) */
+        char said[160], part[160];
+        lib_imported.due = false;
+        if (lib_imported.imported == 1)
+            snprintf(said, sizeof(said), "%s", T("1 playlist imported"));
+        else
+            say(said, sizeof(said), T("%d playlists imported"), lib_imported.imported);
+        if (lib_imported.skipped) {
+            snprintf(part, sizeof(part), "%s", said);
+            say(said, sizeof(said), T("%s, %d skipped"), part, lib_imported.skipped);
+        }
+        if (lib_imported.failed) {
+            snprintf(part, sizeof(part), "%s", said);
+            say(said, sizeof(said), T("%s, %d couldn't be read"), part, lib_imported.failed);
+        }
+        tell(said);
     }
     if (lib_library_changed) { /* a scan changed the library: the page is drawn from the new one (D60) */
         lib_library_changed = false;
@@ -19413,21 +19483,38 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         action(A_PLAYLIST_IMPORT, 0);
         oasis_update(38);
         assert(import_ticked[0] && find_text(root, "Import 1 playlist") && route.page == PLAYLIST_IMPORT_PAGE);
+        /* D368: Select all ticks those not imported yet, and leaves alone a tick put by hand on one that is */
         tap_text("Select all");
         oasis_update(38);
+        assert(import_ticks() == 2 && import_ticked[0] && !import_ticked[1] && import_ticked[2] && find_text(root, "Import 2 playlists"));
+        tap_text("Night Drive");
+        oasis_update(38);
         assert(import_ticks() == 3 && find_text(root, "Import 3 playlists"));
-        tap_text("Select all"); /* all ticked: Select all clears them */
+        tap_text("Select all"); /* all those ticked: it clears every one */
         oasis_update(38);
         assert(!import_ticks() && !find_text(root, "Import 3 playlists"));
-        action(A_PLAYLIST_IMPORT, 0);
-        action(A_PLAYLIST_IMPORT, 2);
+        tap_text("Night Drive"); /* by hand first, then the rest */
+        tap_text("Select all");
         oasis_update(38);
-        assert(import_ticks() == 2 && find_text(root, "Import 2 playlists"));
+        assert(import_ticks() == 3);
+        tap_text("Select all");
+        tap_text("Select all");
+        oasis_update(38);
+        assert(import_ticks() == 2 && !import_ticked[1] && find_text(root, "Import 2 playlists"));
         capture("playlist-import.ppm");
         tap_text("Import 2 playlists");
         oasis_update(38);
-        assert(demo_imports_many == 2 && !strcmp(demo_imported, "/mnt/sd_0/Playlist/Morning Run.m3u") && route.page == PLAYLISTS &&
+        assert(demo_imports_many == 2 && demo_import_skipped == 1 && !strcmp(demo_imported, "/mnt/sd_0/Playlist/Morning Run.m3u") && route.page == PLAYLISTS &&
                !strcmp(notice, "Importing the playlists"));
+        lib_imported = (LibImported){true, 2, 1, 0}; /* the backend's word, when it is done */
+        oasis_update(38);
+        assert(!lib_imported.due && !strcmp(notice, "2 playlists imported, 1 skipped"));
+        lib_imported = (LibImported){true, 1, 0, 0};
+        oasis_update(38);
+        assert(!strcmp(notice, "1 playlist imported"));
+        lib_imported = (LibImported){true, 1, 2, 3};
+        oasis_update(38);
+        assert(!strcmp(notice, "1 playlist imported, 2 skipped, 3 couldn't be read"));
         action(A_PAGE, PLAYLIST_IMPORT_PAGE); /* opened again, nothing ticked */
         oasis_update(38);
         assert(!import_ticks());
@@ -19435,8 +19522,19 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_update(38);
         tap_text("Import 1 playlist");
         oasis_update(38);
-        assert(demo_imports_many == 1 && !strcmp(demo_imported, "/mnt/sd_0/playlist_data/Night Drive.m3u") &&
+        assert(demo_imports_many == 1 && !demo_import_skipped && !strcmp(demo_imported, "/mnt/sd_0/playlist_data/Night Drive.m3u") &&
                route.page == PLAYLISTS && !strcmp(notice, "Importing the playlist"));
+        demo_import_all_there = true; /* issue 6: nothing here is new, so Select all says so and ticks nothing */
+        action(A_PAGE, PLAYLIST_IMPORT_PAGE);
+        oasis_update(38);
+        tap_text("Select all");
+        oasis_update(38);
+        assert(!import_ticks() && !strcmp(notice, "Every playlist here is already imported") && route.page == PLAYLIST_IMPORT_PAGE);
+        tap_text("Road Trip"); /* one by one they still can be */
+        oasis_update(38);
+        assert(import_ticks() == 1 && find_text(root, "Import 1 playlist"));
+        demo_import_all_there = false;
+        memset(import_ticked, 0, sizeof(import_ticked));
         notice[0] = 0;
         route = kept;
         depth = kept_depth;
@@ -23895,9 +23993,34 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                 action(A_BACK, 0);
                 finish_test_slide();
                 oasis_update(38);
+                /* Oasis's own folders, the backups' among them: not listed at the card's top unless asked for, and never
+                 * deleted or moved when they are (D371); one so named a folder down is nobody's. */
+                {
+                    char backups[600], deeper[600];
+                    snprintf(made, sizeof(made), "%s/.oasis", demo_files_root);
+                    snprintf(backups, sizeof(backups), "%s/Oasis Backups", demo_files_root);
+                    snprintf(deeper, sizeof(deeper), "%s/Many/Oasis Backups", demo_files_root);
+                    mkdir(made, 0755);
+                    mkdir(backups, 0755);
+                    mkdir(deeper, 0755);
+                    render();
+                    assert(!oasis.files_own && !find_text(root, ".oasis") && !find_text(root, "Oasis Backups") && find_text(root, "wide.txt"));
+                    files_hide_own(&files_list); /* none left to hide */
+                    int listed = files_list.count;
+                    action(A_PLAYLIST_FILES, FILES_OWN);
+                    oasis_update(38);
+                    assert(oasis.files_own && files_list.count == listed + 2 && find_text(root, "Oasis Backups"));
+                    lv_obj_send_event(lv_obj_get_parent(find_text(root, "Oasis Backups")), LV_EVENT_LONG_PRESSED, NULL);
+                    oasis_update(38);
+                    assert(modal == NONE && !strcmp(notice, "Oasis keeps its own files there") && !files_ticking());
+                    char inside[600];
+                    snprintf(inside, sizeof(inside), "%.560s/2026-12-12", backups);
+                    assert(file_kept(backups) && file_kept(inside) && !file_kept(deeper));
+                    rmdir(backups);
+                    rmdir(deeper);
+                    notice[0] = 0;
+                }
                 /* Oasis's own folder: never offered. */
-                snprintf(made, sizeof(made), "%s/.oasis", demo_files_root);
-                mkdir(made, 0755);
                 render();
                 lv_obj_send_event(lv_obj_get_parent(find_text(root, ".oasis")), LV_EVENT_LONG_PRESSED, NULL);
                 oasis_update(38);
@@ -24005,6 +24128,8 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                 }
                 snprintf(made, sizeof(made), "%s/.oasis", demo_files_root);
                 rmdir(made);
+                action(A_PLAYLIST_FILES, FILES_OWN);
+                assert(!oasis.files_own);
                 render();
                 /* Into the card's own folders (D321): offered for what is in none of them, the folder made, the
                  * music's scan of where it was, then the books' own; refused where the name is taken; and none
@@ -25721,6 +25846,12 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(route.page == BT_RECEIVER && r.on && r.active && find_text(root, "iPhone") && find_text(root, "Teardrop") &&
                find_text(root, "AAC · 44.1 kHz") && find_text(root, "Massive Attack · Mezzanine"));
         capture("bt-receiver.ppm");
+        /* Found by other devices while this page is open, as while the Bluetooth page is, and on neither's leaving (D369):
+         * opening this one had hidden the player a moment later, as the Bluetooth page was left for it. */
+        for (int i = 0; i < 3; i++) {
+            oasis_update(38);
+            assert(oasis_bt_demo_visible);
+        }
         action(A_TOGGLE_PLAY, 0); /* the phone's, not the player's own */
         oasis_update(38);
         oasis_bt->receiver(&r);
@@ -25733,6 +25864,15 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_update(38);
         oasis_bt->receiver(&r);
         assert(route.page == BT_PAGE && !r.on && !r.active);
+        oasis_update(38);
+        assert(oasis_bt_demo_visible); /* back on the Bluetooth page */
+        action(A_BACK, 0);
+        oasis_update(38);
+        oasis_update(38);
+        assert(route.page != BT_PAGE && !oasis_bt_demo_visible); /* and on no other */
+        action(A_BT_PAGE, 0);
+        oasis_update(38);
+        assert(oasis_bt_demo_visible);
         action(A_BT_SWITCH, 0);
         oasis_update(38);
         oasis_bt = NULL;

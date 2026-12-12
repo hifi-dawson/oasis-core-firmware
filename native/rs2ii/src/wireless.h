@@ -116,7 +116,8 @@ typedef struct {
     int (*paired)(OasisBtDevice *out, int max);
     int (*found)(OasisBtDevice *out, int max);
     void (*set_on)(bool on);
-    void (*scan)(bool on);        /* and visible to other devices while it looks (the page is open) */
+    void (*scan)(bool on);
+    void (*visible)(bool on);     /* whether other devices can find this player: bt_poll's to say, and nobody else's (D369) */
     void (*pair)(const char *mac);
     void (*connect)(const char *mac);
     void (*disconnect)(const char *mac);
@@ -126,8 +127,7 @@ typedef struct {
     void (*set_volume_sync)(bool on);
     int (*done)(char *name, int size); /* BT_DONE_*, once each, for the last thing asked */
     /* The receiver: a phone or a computer sending its music to this player, which plays it out of its
-     * own DAC (btreceiver.h). Only while its page is open: receive(true) lets phones connect and find
-     * this player, receive_tick() starts the stream when one has, receive(false) ends it all. */
+     * own DAC (btreceiver.h). Only while its page is open: receive(true) lets phones connect, receive_tick() starts the stream when one has, receive(false) ends it all. */
     void (*receive)(bool on);
     void (*receive_tick)(void);
     void (*receiver)(OasisBtReceiver *out);
@@ -144,6 +144,7 @@ typedef struct {
 extern const OasisBtOps *oasis_bt;
 extern const OasisBtOps oasis_bt_demo;
 void oasis_bt_demo_reset(void);
+extern bool oasis_bt_demo_visible; /* whether other devices would find it (D369) */
 
 /* What runs over Wi-Fi, through Sonix's own code: AirPlay (system/remote/airplay.c, a phone playing
  * to this player), Wi-Fi transfer (system/net/wifitransfer.c, the card from a browser), DLNA

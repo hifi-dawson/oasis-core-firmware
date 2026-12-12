@@ -16,6 +16,7 @@ const LibBackend *lib = &lib_demo;
 volatile bool lib_covers_changed;
 bool lib_subtitles_changed;
 bool lib_library_changed;
+LibImported lib_imported;
 volatile uint32_t lib_list_moved_ms;
 volatile uint32_t lib_list_fast_ms;
 volatile uint32_t lib_flow_moved_ms;
@@ -1311,7 +1312,8 @@ static void scan_tick(void) {
 }
 /* Playlists and .m3u files (D154), for the test: three files to read in, and what was asked. */
 bool demo_playlist_files, demo_cleared_playlists;
-int demo_exports, demo_imports_many; /* the files the last Import read in together (D356) */
+int demo_exports, demo_imports_many, demo_import_skipped; /* the files the last Import read in together (D356), and left out */
+bool demo_import_all_there;
 char demo_imported[400];
 void demo_playlist_back(int p) {
     if (p >= 0 && p < PLAYLIST_COUNT)
@@ -1323,16 +1325,19 @@ static int playlist_importable(LibImportable *out, int max) {
                                           {"Night Drive", "/mnt/sd_0/playlist_data/Night Drive.m3u", LIB_M3U_STOCK, true},
                                           {"Morning Run", "/mnt/sd_0/Playlist/Morning Run.m3u", LIB_M3U_PLAYLIST_FOLDER, false}};
     int n = 0;
-    for (; n < 3 && n < max; n++)
+    for (; n < 3 && n < max; n++) {
         out[n] = FILES[n];
+        out[n].exists = out[n].exists || demo_import_all_there;
+    }
     return n;
 }
 static bool playlist_import(const char *path) {
     snprintf(demo_imported, sizeof(demo_imported), "%s", path);
     return true;
 }
-static bool playlist_import_many(const char *const *paths, int n) {
+static bool playlist_import_many(const char *const *paths, int n, int skipped) {
     demo_imports_many = n;
+    demo_import_skipped = skipped;
     if (n > 0)
         snprintf(demo_imported, sizeof(demo_imported), "%s", paths[n - 1]);
     return n > 0;

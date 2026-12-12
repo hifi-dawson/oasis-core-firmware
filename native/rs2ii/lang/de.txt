@@ -1516,3 +1516,10 @@
 1582=Auf 12 dB begrenzt
 1583=Kopiere eine GraphicEQ.txt auf die Karte in den Ordner .oasis/EQ, dann erscheint sie hier. Jede hier gespeicherte Voreinstellung ist dort eine Datei.
 1584=%s (deine)
+1586=1 Playlist importiert
+1587=%d Playlists importiert
+1588=%s, %d übersprungen
+1589=%s, %d nicht lesbar
+1585=Alle Playlists hier sind schon importiert
+1590=Oasis-Ordner in Dateien
+1591=Bibliothek, Sync-Protokoll und Sicherungen auf der Karte

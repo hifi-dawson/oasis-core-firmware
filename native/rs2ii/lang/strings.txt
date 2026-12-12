@@ -1582,3 +1582,10 @@ Some points left out
 Held to 12 dB
 Copy a GraphicEQ.txt to the card, in the folder .oasis/EQ, and it shows up here. Each preset saved here is a file there.
 %s (yours)
+Every playlist here is already imported
+1 playlist imported
+%d playlists imported
+%s, %d skipped
+%s, %d couldn't be read
+Oasis's folders in Files
+Its library, sync record and backups on the card

@@ -1519,3 +1519,10 @@
 1582=Limitado a 12 dB
 1583=Copia un GraphicEQ.txt a la tarjeta, en la carpeta .oasis/EQ, y aparecerá aquí. Cada preajuste guardado aquí es un archivo allí.
 1584=%s (tuyo)
+1586=1 lista importada
+1587=%d listas importadas
+1588=%s, %d omitidas
+1589=%s, %d no se pudieron leer
+1585=Todas las listas de aquí ya están importadas
+1590=Carpetas de Oasis en Archivos
+1591=Su biblioteca, registro de sincronización y copias en la tarjeta

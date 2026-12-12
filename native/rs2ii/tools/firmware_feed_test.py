@@ -95,6 +95,12 @@ def feed_of(out, channel='beta'):
     return json.loads((out / f'{channel}.json').read_text(encoding='utf-8'))
 
 
+def words_of(feed):
+    """A feed as text without its files' sums: those are new every run, and now and then one has "f28" in it by chance."""
+    return json.dumps([feed[k] for k in feed if k != 'releases'] + [
+        {**r, 'files': [{k: v for k, v in f.items() if k != 'sha256'} for f in r['files']]} for r in feed['releases']])
+
+
 # ---- the cases ----
 
 NOTE = 'Wi-Fi comes back after sleep\n\n- New: Format card in Settings.\n- Fixed: Wi-Fi came back.'
@@ -399,7 +405,7 @@ def held_back(work):
     if rc:
         return
     after = feed_of(out)
-    check('f28' not in json.dumps(after), 'hold-back: the feed no longer names the program anywhere')
+    check('f28' not in words_of(after), 'hold-back: the feed no longer names the program anywhere')
     check([r['version'] for r in after['releases']] == ['0.9.0-beta.3', '0.9.0-beta.2.1', '0.9.0-beta.2'],
           f'hold-back: a release left with no files goes, the rest stay in order ({[r["version"] for r in after["releases"]]})')
     for now in after['releases']:
@@ -429,7 +435,7 @@ def held_back(work):
     check(rc == 0, f'held back: a release on top of the old feed is made ({said.strip()[:120]})')
     if rc == 0:
         feed = feed_of(out)
-        check('f28' not in json.dumps(feed), 'held back: nothing carried over names the program')
+        check('f28' not in words_of(feed), 'held back: nothing carried over names the program')
         check([r['version'] for r in feed['releases']] == ['0.9.0-beta.4', '0.9.0-beta.3', '0.9.0-beta.2.1', '0.9.0-beta.2'],
               f'held back: the releases carried over ({[r["version"] for r in feed["releases"]]})')
         rc, said = run('check', out / 'beta.json', '--public', public)

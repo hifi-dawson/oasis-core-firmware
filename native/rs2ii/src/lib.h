@@ -509,8 +509,10 @@ typedef struct {
     void (*playlist_files_set)(bool on);
     int (*playlist_importable)(LibImportable *out, int max);
     bool (*playlist_import)(const char *path);
-    /* The files ticked on the Import page, read in together in the order given and told once (D356). */
-    bool (*playlist_import_many)(const char *const *paths, int n);
+    /* The files ticked on the Import page, read in together in the order given and told once, in lib_imported (D356,
+     * D368): of two ticked that give one playlist, the one changed last, the other counted among the skipped, as are the
+     * `skipped` the page left out itself. */
+    bool (*playlist_import_many)(const char *const *paths, int n, int skipped);
     void (*playlists_export)(void);
     /* Audiobooks (D67): Oasis's own index of the card's Audiobooks folder,
      * scanned with SCAN_BOOKS; how many it holds (-1 before it is read). */
@@ -567,7 +569,8 @@ extern char demo_scanned[256]; /* the folders the demo's last scan was asked to 
 extern bool demo_no_podcasts;  /* for the test: a card with no Podcast folder */
 extern bool demo_album_artists_fewer; /* for the test: an artist who only guests, in All artists and not Artists (D269) */
 extern bool demo_playlist_files, demo_cleared_playlists; /* for the test: what was asked of playlists (D154) */
-extern int demo_exports, demo_imports_many;
+extern int demo_exports, demo_imports_many, demo_import_skipped;
+extern bool demo_import_all_there; /* the checks: every file on the Import page is in already (D368) */
 extern char demo_imported[400];
 void demo_playlist_back(int playlist); /* one the test deleted, there again (D155) */
 extern int demo_tools_state;    /* for the test: how far Statistics and Duplicates have got (D291) */
@@ -633,6 +636,13 @@ extern bool lib_subtitles_changed;
 /* Set (on the UI thread) when a scan ended and the library is not what it was:
  * the UI clears it and draws the page again from the new library (D60). */
 extern bool lib_library_changed;
+/* What an import of several playlists came to (D368). Set (on the UI thread) when it is done; the UI clears `due` and
+ * says it, in the language it speaks. */
+typedef struct {
+    bool due;
+    int imported, skipped, failed;
+} LibImported;
+extern LibImported lib_imported;
 /* When a list last moved (CLOCK_MONOTONIC, ms), set by the UI: the backend
  * makes covers once it has been still a moment, so decoding them never takes
  * the processor a scroll needs (D49). */

@@ -50,4 +50,19 @@ void m3u_deleted(const M3uSync *s, const char *name);
 int m3u_clear(const M3uSync *s);
 /* The folder looked at, and what changed there brought in; then the source, if there is one (D351). */
 M3uLook m3u_look(const M3uSync *s);
+/* Files to be read in together (D368): which of them to read, so each playlist comes from one file, the one changed
+ * last, or of two as old as each other the first; how many that is. A file's playlist is its name without the ending,
+ * in any case, as the library takes it. */
+int m3u_newest(const char *const *paths, int n, bool *keep);
+/* The copy an import writes beside the playlist it replaces, until it takes its place (D370): never shown, and not left
+ * behind. Its name begins as no playlist's can. */
+#define M3U_IMPORTING ".importing "
+static inline bool m3u_importing(const char *name) { return name[0] == '.'; }
+/* A playlist found at the start, when no import is running, that a restart may have left of one. The name of the playlist
+ * it was for, or NULL when it is no such copy; and what to do with it: `there`, whether that playlist is there, `rows`,
+ * whether the copy has any track. Before D370 a copy was "<name> (import)", which a person may have called a playlist
+ * too, so only an empty one beside the playlist of its name is taken for one. */
+typedef enum { M3U_LEFT_NONE, M3U_LEFT_CLEAR, M3U_LEFT_TAKE_PLACE } M3uLeft;
+const char *m3u_left_base(const char *name, char *base, size_t size);
+M3uLeft m3u_left(const char *name, bool there, bool rows);
 #endif

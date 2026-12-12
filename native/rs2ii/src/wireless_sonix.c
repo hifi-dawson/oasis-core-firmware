@@ -129,7 +129,6 @@ static void bt_set_on(bool on) {
     bluetooth_set_enabled(on);
 }
 static void bt_scan(bool on) {
-    bluetooth_set_discoverable(on); /* found by others only while the page is open, as SonixOS has it */
     if (on)
         bluetooth_scan_start();
     else
@@ -146,8 +145,7 @@ static int bt_done(char *name, int size) {
     bt_op_t op = bluetooth_take_op_result(name, size);
     return op == BT_OP_OK ? BT_DONE_OK : op == BT_OP_FAILED ? BT_DONE_FAILED : BT_DONE_NONE;
 }
-/* The receiver, as SonixOS's receiver page drives it (btreceiverpage.c): the sink profile, and being
- * found, only while it is open; the stream started when a sender has connected, and not again for
+/* The receiver, as SonixOS's receiver page drives it (btreceiverpage.c): the sink profile only while it is open; the stream started when a sender has connected, and not again for
  * the same one after an error, or a failing stream would restart every half second. */
 static bool receiving;
 static char started_for[OASIS_BT_MAC];
@@ -159,7 +157,6 @@ static void bt_receive(bool on) {
     if (!on)
         btreceiver_stop();
     bluetooth_set_receiver_profile(on);
-    bluetooth_set_discoverable(on);
 }
 static void bt_receive_tick(void) {
     if (!receiving || btreceiver_is_active())
@@ -235,7 +232,7 @@ static void bt_airpods_cycle(int modes) { airpods_set_noise_cycle((uint8_t)modes
 static bool bt_receiver_key(int key) {
     return btreceiver_key(key == 0 ? BTRECEIVER_PLAY_PAUSE : key == 1 ? BTRECEIVER_NEXT : BTRECEIVER_PREV);
 }
-static const OasisBtOps sonix_bt = {bt_get, bt_paired, bt_found, bt_set_on, bt_scan, bluetooth_pair, bluetooth_connect,
+static const OasisBtOps sonix_bt = {bt_get, bt_paired, bt_found, bt_set_on, bt_scan, bluetooth_set_discoverable, bluetooth_pair, bluetooth_connect,
                                     bluetooth_disconnect, bluetooth_forget, bt_codecs, bluetooth_set_codec,
                                     bluetooth_set_volume_sync, bt_done,
                                     bt_receive, bt_receive_tick, bt_receiver, bluetooth_receiver_command,
@@ -448,19 +445,26 @@ static bool wifi_in_use(void) {
  *
  * At power-on, from the AP80's image (D186), HiBy's bt_init is still bringing Bluetooth up in the background as Oasis
  * starts, and goes on starting its daemons after anything taken down before it is done: it is waited for, by the
- * file it leaves at its end (/tmp/bt_init_ok), for as long as it takes, at most 30 s. */
+ * file it leaves at its end (/tmp/bt_init_ok), for as long as it takes, at most 30 s.
+ *
+ * With Bluetooth on in Oasis it is waited for too (D372): the last thing bt_init does is switch the adapter off, some
+ * seconds after Oasis has switched it on, and it starts its own pairing agent on the way. So once it is done the
+ * bring-up is run again, as after a sleep: every step finds what is there and puts right what is not. */
 #define BT_INIT_OK "/tmp/bt_init_ok"
-static bool stock_wifi_down, stock_bluetooth_down;
+static bool stock_wifi_down, stock_bluetooth_down, stock_bluetooth_late;
 static void *stock_radios_down(void *unused) {
     (void)unused;
-    if (stock_bluetooth_down) {
+    if (stock_bluetooth_down || stock_bluetooth_late) {
         int waited = 0;
         for (; access(BT_INIT_OK, F_OK) && waited < 300; waited++)
             usleep(100000);
         if (waited)
             printf("OASIS_WIRELESS waited %d ms for the player's own Bluetooth start%s\n", waited * 100,
                    access(BT_INIT_OK, F_OK) ? ", which did not end" : "");
-        bluetooth_power_down_stack();
+        if (bluetooth_get_enabled()) /* as it is now: the switch may have been turned meanwhile */
+            bluetooth_notify_resume();
+        else
+            bluetooth_power_down_stack();
     }
     FILE *f = fopen("/sys/class/net/wlan0/flags", "r");
     unsigned flags = 0;
@@ -499,8 +503,9 @@ void oasis_wireless_start(void) {
     }
     stock_wifi_down = model->stock_name && oasis_wifi && !wifi_get_enabled();
     stock_bluetooth_down = model->stock_name && oasis_bt && !bluetooth_get_enabled();
+    stock_bluetooth_late = model->stock_name && oasis_bt && bluetooth_get_enabled() && access(BT_INIT_OK, F_OK);
     pthread_t t;
-    if ((stock_wifi_down || stock_bluetooth_down) && !pthread_create(&t, NULL, stock_radios_down, NULL))
+    if ((stock_wifi_down || stock_bluetooth_down || stock_bluetooth_late) && !pthread_create(&t, NULL, stock_radios_down, NULL))
         pthread_detach(t);
     printf("OASIS_WIRELESS wifi=%d on=%d bluetooth=%d on=%d\n", oasis_wifi != NULL, oasis_wifi ? wifi_get_enabled() : 0,
            oasis_bt != NULL, oasis_bt ? bluetooth_get_enabled() : 0);

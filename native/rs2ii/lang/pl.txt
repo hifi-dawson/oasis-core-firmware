@@ -1512,3 +1512,10 @@
 1582=Ograniczono do 12 dB
 1583=Skopiuj GraphicEQ.txt na kartę, do folderu .oasis/EQ, a pojawi się tutaj. Każde zapisane tu ustawienie trafia tam jako plik.
 1584=%s (twoje)
+1586=Zaimportowano 1 playlistę
+1587=Zaimportowane playlisty: %d
+1588=%s, pominięto: %d
+1589=%s, nie udało się odczytać: %d
+1585=Wszystkie playlisty tutaj są już zaimportowane
+1590=Foldery Oasis w Plikach
+1591=Biblioteka, zapis synchronizacji i kopie zapasowe na karcie

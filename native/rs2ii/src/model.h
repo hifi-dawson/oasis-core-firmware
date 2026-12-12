@@ -129,6 +129,7 @@ typedef struct {
     bool rg_files;     /* and written into FLAC and MP3 files (D149) */
     bool backup_library, backup_daily; /* backups with the library, and one made each day (D153) */
     bool playlist_files; /* playlists kept in step with .m3u files on the card, both ways (D154) */
+    bool files_own;      /* Oasis's own folders listed in Files (D371) */
     int quick[QUICK_MAX], quick_count; /* the pull-down's tiles, in the user's order (D84) */
     int prefs_version; /* the settings file's version as read, 0 with none (D167) */
     bool artist_counts;  /* artists say how many albums they have */

@@ -175,6 +175,7 @@ static void bt_device_page(void) {
  * is open. Leaving it ends the stream, as SonixOS's does. */
 static OasisBtReceiver rx_shown;
 static bool bt_receiving; /* the page let phones connect */
+static bool bt_visible;   /* other devices were told they can find this player (D369) */
 static char rx_codec_list[OASIS_BT_CODECS][OASIS_BT_CODEC];
 static int rx_codec_count;
 static void bt_receiver_page(void) {
@@ -376,13 +377,21 @@ static void bt_poll(void) {
         return;
     OasisBt b;
     oasis_bt->get(&b);
-    if (bt_looking && route.page != BT_PAGE) { /* left the page: no more looking, and no longer to be found */
+    if (bt_looking && route.page != BT_PAGE) { /* left the page: no more looking */
         oasis_bt->scan(false);
         bt_looking = false;
     }
     if (bt_receiving && route.page != BT_RECEIVER) { /* left the receiver: the stream ends, as SonixOS's does */
         oasis_bt->receive(false);
         bt_receiving = false;
+    }
+    /* Found by other devices while either page is open, and on no other, as SonixOS has it: one answer, here, where
+     * looking and receiving each gave their own, and leaving the Bluetooth page for the receiver's took back what the
+     * receiver had just asked for (D369). */
+    bool visible = b.on && (route.page == BT_PAGE || route.page == BT_RECEIVER);
+    if (visible != bt_visible) {
+        oasis_bt->visible(visible);
+        bt_visible = visible;
     }
     if (route.page == BT_RECEIVER) {
         oasis_bt->receive_tick(); /* a phone that has connected meanwhile starts playing here */

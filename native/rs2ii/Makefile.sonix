@@ -267,6 +267,17 @@ $(OUT)/sonix/system/playback/playlist.o: $(PLAYLIST) $(HERE)/Makefile.sonix
 	grep -q '^		if (!playlist_is_playable_file(de->d_name) && !oasis_folder_plays(folder, de->d_name))$$' $(OUT)/playlist-oasis.c
 	grep -q '^bool oasis_folder_plays(const char \*folder, const char \*name);$$' $(OUT)/playlist-oasis.c
 	$(CC) $(CFLAGS) -I$(dir $<) -c $(OUT)/playlist-oasis.c -o $@
+# D370: an import that replaces a playlist writes it beside the old one first, under a name of its own. Sonix calls that
+# "<name> (import)", a name a person could give too; here it begins with a dot, which no playlist's name can
+# (name_is_usable), so lib_sonix.c can leave it out of every list and clear one a restart left (M3U_IMPORTING, m3u_sync.h).
+PLAYLISTS = $(SONIX)/src/system/library/playlists.c
+$(OUT)/sonix/system/library/playlists.o: $(PLAYLISTS) $(HERE)/Makefile.sonix
+	@mkdir -p $(dir $@)
+	test "$$(grep -c '^		snprintf(name, sizeof(name), "%.180s (import)", stem);$$' $<)" = 1
+	sed 's/^		snprintf(name, sizeof(name), "%.180s (import)", stem);$$/		snprintf(name, sizeof(name), ".importing %.180s", stem);/' \
+	    $< > $(OUT)/playlists-oasis.c
+	grep -q '^		snprintf(name, sizeof(name), ".importing %.180s", stem);$$' $(OUT)/playlists-oasis.c
+	$(CC) $(CFLAGS) -I$(dir $<) -c $(OUT)/playlists-oasis.c -o $@
 # D250: the charging screen writes the battery's level in Sonix's bold font, which it looks for in the image's
 # resource folder alone. The AP80 Pro Max's image is Hidizs' own, with no Sonix folder in it: there the font is the
 # one beside Oasis in the player's own storage, tried after the image's. The count stops the build if the line

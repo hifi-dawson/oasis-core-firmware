@@ -228,6 +228,42 @@ int main(void) {
     put(SOURCE "/Mix.m3u", "m3.flac\n");
     l = m3u_look(&s);
     assert(l.imported == 1 && holds(DB "/Mix", "m3.flac\n"));
+    /* Files ticked together on the Import page (D368): of two that give one playlist, the one changed last, and as the
+     * library takes a name whatever its case; of two as old as each other, the first. One that is gone loses to one there. */
+    {
+        assert(!system("mkdir -p " BASE "/two"));
+        static const char *const FILES[] = {FOLDER "/Same.m3u", SOURCE "/same.m3u8", FOLDER "/Alone.m3u", FOLDER "/Even.m3u", SOURCE "/Even.m3u",
+                                            SOURCE "/Gone.m3u", BASE "/two/Gone.m3u"};
+        static const long AT[] = {1000, 2000, 5, 3000, 3000, 0, 10};
+        for (int i = 0; i < 7; i++)
+            if (AT[i]) {
+                put(FILES[i], "x.flac\n");
+                assert(!utime(FILES[i], &(struct utimbuf){AT[i], AT[i]}));
+            }
+        bool keep[7];
+        assert(m3u_newest(FILES, 7, keep) == 4);
+        assert(!keep[0] && keep[1] && keep[2] && keep[3] && !keep[4] && !keep[5] && keep[6]);
+        assert(!utime(FILES[0], &(struct utimbuf){2001, 2001})); /* edited in Oasis since: its copy is the one */
+        assert(m3u_newest(FILES, 7, keep) == 4 && keep[0] && !keep[1]);
+        assert(m3u_newest(FILES, 0, keep) == 0);
+    }
+    /* What a restart left of an import (D370): which names are such copies, and what becomes of each. */
+    {
+        char base[M3U_NAME];
+        assert(m3u_importing(".importing Mix") && !m3u_importing("Mix") && !m3u_importing("Mix (import)"));
+        assert(!strcmp(m3u_left_base(".importing 80's", base, sizeof(base)), "80's"));
+        assert(!strcmp(m3u_left_base("80's (import)", base, sizeof(base)), "80's"));
+        assert(!m3u_left_base("80's", base, sizeof(base)) && !m3u_left_base(" (import)", base, sizeof(base)) &&
+               !m3u_left_base(M3U_IMPORTING, base, sizeof(base)) && !m3u_left_base("Mix (import) 2", base, sizeof(base)));
+        assert(m3u_left(".importing Mix", true, true) == M3U_LEFT_CLEAR);  /* cut short before the old one went */
+        assert(m3u_left(".importing Mix", true, false) == M3U_LEFT_CLEAR); /* or before its tracks were in */
+        assert(m3u_left(".importing Mix", false, true) == M3U_LEFT_TAKE_PLACE); /* the old one gone, this not named yet */
+        assert(m3u_left(".importing Mix", false, false) == M3U_LEFT_CLEAR);
+        assert(m3u_left("Mix (import)", true, false) == M3U_LEFT_CLEAR); /* an older version's: empty, beside its playlist */
+        assert(m3u_left("Mix (import)", true, true) == M3U_LEFT_NONE);   /* with tracks it may be somebody's own */
+        assert(m3u_left("Mix (import)", false, false) == M3U_LEFT_NONE);
+        assert(m3u_left("Mix", true, false) == M3U_LEFT_NONE);
+    }
     puts("m3u sync: all as it should be");
     return 0;
 }

@@ -328,3 +328,61 @@ M3uLook m3u_look(const M3uSync *s) {
     pthread_mutex_unlock(&lock);
     return done;
 }
+
+/* ---- Several files read in together (D368) ---- */
+
+/* A path's playlist name: its file's, without the ending. Its length, as it is not a string of its own. */
+static const char *path_stem(const char *path, size_t *length) {
+    const char *slash = strrchr(path, '/'), *name = slash ? slash + 1 : path, *dot = strrchr(name, '.');
+    *length = dot ? (size_t)(dot - name) : strlen(name);
+    return name;
+}
+static long long path_time(const char *path) {
+    struct stat st;
+    return stat(path, &st) ? -1 : (long long)st.st_mtime;
+}
+int m3u_newest(const char *const *paths, int n, bool *keep) {
+    int kept = 0;
+    for (int i = 0; i < n; i++) {
+        size_t length, other;
+        const char *name = path_stem(paths[i], &length);
+        keep[i] = true;
+        for (int j = 0; j < i && keep[i]; j++) {
+            if (!keep[j])
+                continue;
+            const char *before = path_stem(paths[j], &other);
+            if (length != other || strncasecmp(name, before, length))
+                continue;
+            if (path_time(paths[i]) > path_time(paths[j])) {
+                keep[j] = false;
+                kept--;
+            } else
+                keep[i] = false;
+        }
+        kept += keep[i];
+    }
+    return kept;
+}
+
+/* ---- What a restart left of an import (D370) ---- */
+
+const char *m3u_left_base(const char *name, char *base, size_t size) {
+    static const char OLD[] = " (import)"; /* what these copies were called before */
+    size_t n = strlen(name), mark = strlen(M3U_IMPORTING), old = strlen(OLD);
+    if (!strncmp(name, M3U_IMPORTING, mark) && n > mark)
+        snprintf(base, size, "%s", name + mark);
+    else if (n > old && !strcmp(name + n - old, OLD))
+        snprintf(base, size, "%.*s", (int)(n - old), name);
+    else
+        return NULL;
+    return base;
+}
+M3uLeft m3u_left(const char *name, bool there, bool rows) {
+    char base[M3U_NAME];
+    if (!m3u_left_base(name, base, sizeof(base)))
+        return M3U_LEFT_NONE;
+    if (!m3u_importing(name))
+        return there && !rows ? M3U_LEFT_CLEAR : M3U_LEFT_NONE;
+    /* Its tracks go in all at once, and only then does the old playlist go: with that one gone, this one is whole. */
+    return !there && rows ? M3U_LEFT_TAKE_PLACE : M3U_LEFT_CLEAR;
+}

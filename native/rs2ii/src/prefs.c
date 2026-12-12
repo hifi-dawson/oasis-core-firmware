@@ -62,7 +62,7 @@ int prefs_write(const Model *m, char *out, size_t size) {
                  {"rg_measure", m->rg_measure},
                  {"rg_files", m->rg_files},
                  {"backup_library", m->backup_library}, {"backup_daily", m->backup_daily},
-                 {"playlist_files", m->playlist_files},
+                 {"playlist_files", m->playlist_files}, {"files_own", m->files_own},
                  {"flow_all", m->flow_all},           {"flow_artist", m->flow_artist},
                  {"flow_immersive", m->flow_immersive},
                  {"day", m->day},                     {"black", m->black},
@@ -156,6 +156,7 @@ static void read_line(Model *m, char *line, bool *pins_cleared) {
                  : !strcmp(name, "backup_library") ? &m->backup_library
                  : !strcmp(name, "backup_daily")   ? &m->backup_daily
                  : !strcmp(name, "playlist_files") ? &m->playlist_files
+                 : !strcmp(name, "files_own")      ? &m->files_own
                  : !strcmp(name, "detailed")       ? &m->detailed
                  : !strcmp(name, "flow_all")       ? &m->flow_all
                  : !strcmp(name, "flow_artist")    ? &m->flow_artist

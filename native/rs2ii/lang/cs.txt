@@ -1511,3 +1511,10 @@
 1582=Omezeno na 12 dB
 1583=Zkopírujte GraphicEQ.txt na kartu do složky .oasis/EQ a objeví se zde. Každá zde uložená předvolba je tam jako soubor.
 1584=%s (vaše)
+1586=1 playlist importován
+1587=Importované playlisty: %d
+1588=%s, přeskočeno: %d
+1589=%s, nešlo načíst: %d
+1585=Všechny playlisty tady už jsou importované
+1590=Složky Oasis v Souborech
+1591=Knihovna, záznam synchronizace a zálohy na kartě

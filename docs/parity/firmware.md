@@ -111,7 +111,7 @@ Source: oasis-core, read 2026-11-14 from the C source, not only the docs.
 | Playlist order | setting | Name A-Z / Z-A, Created newest / oldest, Modified newest / oldest, Manual; Name A to Z | yes | yes | yes | yes | yes | D32 |
 | Arrange playlists (Manual) by dragging | feature | — | yes | yes | yes | yes | yes | D157 |
 | Keep M3U files in step | setting | on/off; on | yes | yes | yes | yes | yes | Music settings › Library. Both ways with the card's Playlist folder; `playlist_data` read one way (D351). D154 |
-| Import a playlist (.m3u at the card's top, Playlist folder, stock player's) / Export | feature | — | yes | yes | yes | yes | yes | `playlist_import_page()`; one list with tick boxes, Select all and one Import for those ticked, those already there marked Already imported (D356, after D352); its Import ended Oasis until D367. D154 |
+| Import a playlist (.m3u at the card's top, Playlist folder, stock player's) / Export | feature | — | yes | yes | yes | yes | yes | `playlist_import_page()`; one list with tick boxes, Select all and one Import for those ticked, those already there marked Already imported (D356, after D352); its Import ended Oasis until D367; Select all for the new ones, and a count of those imported and skipped (D368). D154 |
 | Playlists follow files moved with Files | feature | — | yes | yes | yes | yes | untested | D229 |
 | Favorites (`favorites.txt` kept) | feature | — | yes | yes | yes | yes | yes | D61 |
 | Ratings (stars) | feature | 0 to 5 | yes | yes | yes | yes | yes | A track's menu; kept in `ratings.txt`, carried by DAP sync (D290). Not tried on a player |
@@ -189,7 +189,7 @@ Source: oasis-core, read 2026-11-14 from the C source, not only the docs.
 | Bluetooth: switch, My devices, Other devices, pair, connect, Forget | feature | off at first | n-a | yes | yes | untested (stack up; no headphones tried) | untested (up, search; no pairing tried) | `S/bluetooth_pages.inc`. D140, D182, D213 |
 | Bluetooth codec choice per connection | setting | codecs both ends have | n-a | yes | yes | untested | untested | D140 |
 | Shared volume | setting | on/off; on | n-a | yes | yes | untested | untested | D140 |
-| Receive from a phone (player as headphones) | feature | — | n-a | untested | untested | untested | untested | D141; PC only |
+| Receive from a phone (player as headphones) | feature | — | n-a | untested | untested | yes | untested | D141; found by others while its page is open (D369) |
 | AirPods page (batteries, noise control, press-and-hold modes) | feature | — | n-a | untested | untested | untested | untested | D141; PC only |
 | AirPlay | feature | switch; stays on | n-a | untested | starts and stops; no phone tried | untested | **no (hidden)** | D142. Needs `/usr/bin/shairport` + scripts: in SonixOS and in the AP80's HiBy image, not in Shanling's (D212 row) |
 | DLNA | feature | switch | n-a | untested | starts and stops; no phone tried | untested | **no (hidden)** | D142. Needs `/usr/bin/dmrd` + `sys_server` |

@@ -1504,3 +1504,10 @@
 1582=Begrensd op 12 dB
 1583=Kopieer een GraphicEQ.txt naar de kaart, in de map .oasis/EQ, en hij verschijnt hier. Elke voorinstelling die je hier bewaart, is daar een bestand.
 1584=%s (van jou)
+1586=1 lijst geïmporteerd
+1587=%d lijsten geïmporteerd
+1588=%s, %d overgeslagen
+1589=%s, %d niet te lezen
+1585=Alle lijsten hier zijn al geïmporteerd
+1590=Mappen van Oasis in Bestanden
+1591=De bibliotheek, het synclogboek en de back-ups op de kaart

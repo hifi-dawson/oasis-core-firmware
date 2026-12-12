@@ -119,7 +119,9 @@ static int bt_result;
 static char bt_result_name[OASIS_BT_NAME];
 static const char *const BT_CODECS[] = {"SBC", "AAC", "LDAC"};
 
+bool oasis_bt_demo_visible;
 void oasis_bt_demo_reset(void) {
+    oasis_bt_demo_visible = false;
     bt_now = (OasisBt){.on = false, .state = BT_OFF, .volume_sync = true, .serial = 1};
     snprintf(bt_now.local_name, sizeof(bt_now.local_name), "HiBy R1");
     bt_devices[0].paired = bt_devices[1].paired = bt_devices[2].paired = true;
@@ -150,6 +152,7 @@ static void bt_set_on(bool on) {
     bt_now.audio = false;
     bt_now.serial++;
 }
+static void bt_visible_set(bool on) { oasis_bt_demo_visible = on; }
 static void bt_scan(bool on) {
     bt_now.scanning = on && bt_now.on;
     bt_now.serial++;
@@ -350,7 +353,7 @@ static bool sv_key(int which, int key) {
 }
 const OasisServicesOps oasis_services_demo = {sv_get, sv_set, sv_tick, sv_accent, sv_command, sv_key};
 
-const OasisBtOps oasis_bt_demo = {bt_get, bt_paired, bt_found, bt_set_on, bt_scan, bt_pair, bt_connect,
+const OasisBtOps oasis_bt_demo = {bt_get, bt_paired, bt_found, bt_set_on, bt_scan, bt_visible_set, bt_pair, bt_connect,
                                   bt_disconnect, bt_forget, bt_codecs, bt_set_codec, bt_set_volume_sync, bt_done,
                                   rx_receive, rx_tick, rx_get, rx_command, rx_codecs, rx_set_codec, rx_key,
                                   pods_get, pods_noise, pods_cycle};

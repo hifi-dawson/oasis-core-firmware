@@ -443,8 +443,13 @@ static void refresh_playlists(void) {
         library_playlist_names_free(playlist_name_list, playlist_name_count);
     playlist_name_list = NULL;
     playlist_name_count = library_playlist_names(&playlist_name_list);
-    if (playlist_name_count < 0)
-        playlist_name_count = 0;
+    int shown = 0;
+    for (int i = 0; i < playlist_name_count; i++) /* not the copy an import is writing (D370) */
+        if (m3u_importing(playlist_name_list[i]))
+            free(playlist_name_list[i]);
+        else
+            playlist_name_list[shown++] = playlist_name_list[i];
+    playlist_name_count = shown;
     for (int i = 0; i < playlist_name_count; i++)
         playlist_id(playlist_name_list[i]);
     sort_playlists();
@@ -3696,6 +3701,7 @@ static pthread_cond_t m3u_job_cond = PTHREAD_COND_INITIALIZER;
 /* The files ticked on the Import page (D356), one path a line, waiting for the worker; a job's string has room
  * for one path, not sixty. Taken whole by the first M3U_IMPORT_MANY to reach it, under the job lock. */
 static char *m3u_import_list;
+static int m3u_import_skipped; /* and how many the page left out, with them (D368) */
 static bool m3u_worker_started, m3u_set_once;
 static unsigned m3u_held; /* looks asked for while the log was put back, done after it (D162) */
 static M3uSync m3u;
@@ -3706,6 +3712,8 @@ typedef struct {
 } M3uNames;
 static bool m3u_name_kept(const char *name, void *user) {
     M3uNames *c = user;
+    if (m3u_importing(name)) /* the copy an import was writing: no file of its own (D370) */
+        return true;
     if (c->n >= c->max)
         return false;
     snprintf(c->out[c->n++], M3U_NAME, "%s", name);
@@ -3740,7 +3748,15 @@ static bool m3u_read_in(const char *path, char *name, size_t size, int *found, i
     playlists_import_result_t got;
     memset(&got, 0, sizeof(got));
     bool ok = playlists_import(path, true, &got);
-    if (!ok && m3u_file_empty(path)) { /* an empty playlist, kept or put back empty, not tried again at every look */
+    if (ok && m3u_importing(got.name)) { /* written, but not put in the old one's place (D370) */
+        char base[M3U_NAME];
+        ok = m3u_left_base(got.name, base, sizeof(base)) && library_playlist_rename(got.name, base);
+        if (ok)
+            snprintf(got.name, sizeof(got.name), "%s", base);
+        else /* the old one is still there, and stays */
+            library_playlist_drop(got.name);
+        printf("OASIS_M3U the copy of %s %s\n", path, ok ? "took its place at the second try" : "could not take its place");
+    } else if (!ok && m3u_file_empty(path)) { /* an empty playlist, kept or put back empty, not tried again at every look */
         char stem[M3U_NAME];
         const char *slash = strrchr(path, '/');
         snprintf(stem, sizeof(stem), "%s", slash ? slash + 1 : path);
@@ -3794,6 +3810,17 @@ static void m3u_after(void *user) {
     forget_list(LIST_PLAYLISTS);
     lib_library_changed = true;
 }
+/* What an import of several came to, handed to the screen, which says it in its own language (D368). */
+static void m3u_imported(void *user) {
+    LibImported *got = user;
+    if (lib_imported.due) { /* one before it not said yet: both as one */
+        got->imported += lib_imported.imported;
+        got->skipped += lib_imported.skipped;
+        got->failed += lib_imported.failed;
+    }
+    lib_imported = *got;
+    free(got);
+}
 static void *m3u_worker(void *arg) {
     (void)arg;
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
@@ -3836,34 +3863,54 @@ static void *m3u_worker(void *arg) {
             } else
                 snprintf(text, sizeof(text), "That playlist couldn't be read");
         } else if (op == M3U_IMPORT_MANY) {
-            /* The ticked files (D356), each replacing the playlist of its name, as one alone does; told once. */
+            /* The ticked files (D356), each replacing the playlist of its name, as one alone does; told once. Of two
+             * that give one playlist only the one changed last is read (D368): the other undid it, or was undone. */
             pthread_mutex_lock(&m3u_job_lock);
             char *list = m3u_import_list;
+            LibImported got = {true, 0, m3u_import_skipped, 0};
             m3u_import_list = NULL;
+            m3u_import_skipped = 0;
             pthread_mutex_unlock(&m3u_job_lock);
-            int read = 0, failed = 0;
-            for (char *path = list, *next; path && *path; path = next) {
-                next = strchr(path, '\n');
-                if (next)
-                    *next++ = 0;
-                else
-                    next = path + strlen(path);
-                char name[M3U_NAME];
-                int found = 0, total = 0;
-                if (m3u_read_in(path, name, sizeof(name), &found, &total)) {
-                    read++;
-                    if (m3u_on)
-                        m3u_changed(&m3u, name);
-                } else
-                    failed++;
-            }
+            int count = list ? 1 : 0;
+            for (const char *c = list; c && (c = strchr(c, '\n')); c++)
+                count++;
+            const char **paths = count ? calloc((size_t)count, sizeof(*paths)) : NULL;
+            bool *wanted = count ? calloc((size_t)count, sizeof(*wanted)) : NULL;
+            if (paths && wanted) {
+                char *at = list;
+                for (int i = 0; i < count; i++) {
+                    paths[i] = at;
+                    at += strcspn(at, "\n");
+                    if (*at)
+                        *at++ = 0;
+                }
+                got.skipped += count - m3u_newest(paths, count, wanted);
+                for (int i = 0; i < count; i++) {
+                    char name[M3U_NAME];
+                    int found = 0, total = 0;
+                    if (!wanted[i])
+                        printf("OASIS_M3U %s: not read, another of its name is newer\n", paths[i]);
+                    else if (m3u_read_in(paths[i], name, sizeof(name), &found, &total)) {
+                        got.imported++;
+                        if (m3u_on)
+                            m3u_changed(&m3u, name);
+                    } else
+                        got.failed++;
+                }
+            } else
+                got.failed = count;
             if (list) {
-                changed = read > 0;
-                if (failed)
-                    snprintf(text, sizeof(text), "%d read in, %d couldn't be read", read, failed);
-                else
-                    snprintf(text, sizeof(text), read == 1 ? "1 playlist read in" : "%d playlists read in", read);
+                changed = got.imported > 0;
+                printf("OASIS_M3U import: imported=%d skipped=%d failed=%d\n", got.imported, got.skipped, got.failed);
+                LibImported *told = malloc(sizeof(*told));
+                if (told) {
+                    *told = got;
+                    if (!gui_post(m3u_imported, told))
+                        free(told);
+                }
             }
+            free(paths);
+            free(wanted);
             free(list);
         } else if (op == M3U_CLEAR) {
             printf("OASIS_M3U cleared: %d playlists and their files\n", m3u_clear(&m3u));
@@ -3931,6 +3978,32 @@ static void m3u_replayed(void) {
     if (held & (1u << M3U_LOOK))
         m3u_ask(M3U_LOOK, NULL);
 }
+/* Copies an import was writing when the player stopped (D370), cleared before anything lists the playlists. One whose
+ * old playlist had already gone has every track and takes its place, so nothing is lost. */
+static bool playlist_has_rows(const char *name) {
+    library_playlist_row_t *row = malloc(sizeof(*row)); /* two kilobytes: not on the stack */
+    bool any = !row || library_playlist_page(name, 0, 1, row) > 0; /* not known: taken for yes, which clears less */
+    free(row);
+    return any;
+}
+static void playlists_left(void) {
+    char **names = NULL;
+    int n = library_playlist_names(&names);
+    for (int i = 0; i < n; i++) {
+        char base[M3U_NAME];
+        if (!m3u_left_base(names[i], base, sizeof(base)))
+            continue;
+        M3uLeft left = m3u_left(names[i], library_playlist_exists(base), playlist_has_rows(names[i]));
+        if (left == M3U_LEFT_NONE)
+            continue;
+        bool ok = left == M3U_LEFT_TAKE_PLACE ? library_playlist_rename(names[i], base) : library_playlist_drop(names[i]);
+        if (ok && !m3u_importing(names[i])) /* its empty file too, or the next look reads it back */
+            m3u_deleted(&m3u, names[i]);
+        printf("OASIS_M3U left by an import: %s %s%s\n", names[i], left == M3U_LEFT_TAKE_PLACE ? "takes its place" : "cleared",
+               ok ? "" : ", not done");
+    }
+    library_playlist_names_free(names, n);
+}
 static void m3u_setup(const char *data_dir) {
     static char source[600], source_record[600];
     snprintf(m3u_record, sizeof(m3u_record), "%s/playlist-files.txt", data_dir);
@@ -3974,7 +4047,7 @@ static bool playlist_import(const char *path) {
     m3u_ask(M3U_IMPORT, path);
     return m3u.folder != NULL;
 }
-static bool playlist_import_many(const char *const *paths, int n) {
+static bool playlist_import_many(const char *const *paths, int n, int skipped) {
     if (!m3u.folder || n <= 0)
         return false;
     size_t size = 1;
@@ -3990,6 +4063,7 @@ static bool playlist_import_many(const char *const *paths, int n) {
         for (int i = 0; i < n; i++)
             at += sprintf(at, i ? "\n%s" : "%s", paths[i]);
         m3u_import_list = list;
+        m3u_import_skipped += skipped;
     }
     pthread_mutex_unlock(&m3u_job_lock);
     if (!list)
@@ -6072,6 +6146,7 @@ static bool open_library(const char *card_root, const char *data_dir) {
     infos_load();
     playlist_art_open(data_dir); /* D267 */
     m3u_setup(data_dir); /* D154 */
+    playlists_left();    /* D370 */
     pthread_t replay;
     m3u_replaying = fresh; /* before any look can be asked for (D162) */
     if (fresh && pthread_create(&replay, NULL, replay_worker, NULL) == 0)
