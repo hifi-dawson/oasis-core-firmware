@@ -43,6 +43,10 @@ typedef struct {
 	bool connected;
 	bool trusted;
 	int rssi; // scan results only, 0 when unknown
+	// It sends sound and takes none: a phone or a computer, which streams to
+	// the receiver, not something to play to. False for headphones, and for a
+	// device that has not said.
+	bool sends;
 } bt_device_t;
 
 typedef enum {
@@ -99,6 +103,9 @@ int bluetooth_get_found(bt_device_t *out, int max);
 // The device on the other end right now, if there is one.
 bool bluetooth_connected_device(bt_device_t *out);
 
+// Stopping ends a search that is running within a tenth of a second: the
+// search holds the worker, and what is asked next must not wait out the rest
+// of it.
 void bluetooth_scan_start(void);
 void bluetooth_scan_stop(void);
 bool bluetooth_scan_running(void);
@@ -107,6 +114,9 @@ bool bluetooth_scan_running(void);
 // only for the moments the interface wants a fresh answer immediately.
 void bluetooth_refresh(void);
 
+// Connecting a device that only sends (bt_device_t's `sends`) asks it to stream
+// here, which needs the receiver profile on; with it off the connection fails
+// at once, and pairing one pairs it and no more.
 void bluetooth_pair(const char *mac);
 void bluetooth_connect(const char *mac);
 void bluetooth_disconnect(const char *mac);
@@ -270,8 +280,10 @@ typedef struct {
 } bt_track_t;
 
 // The codecs the sending device offered on the link that is up, and the one it
-// is using. Read on the spot rather than cached: only the receiver page asks.
-// Returns how many names landed in `out`.
+// is using. A copy of what the worker read with the stream's format, safe from
+// any thread: asking bluealsa from here would share the worker's D-Bus
+// connection, which holds one call at a time. Returns how many names landed in
+// `out`.
 int bluetooth_receiver_codecs(char out[][BT_CODEC_MAX], int max, char *selected, int selected_size);
 
 // What the sending device says it is playing, out of AVRCP's track metadata.
@@ -328,6 +340,20 @@ void bluetooth_notify_volume(int percent);
 // playing are asked for their stream again, and a phone or computer already
 // linked is asked to stream here when it goes on.
 void bluetooth_set_receiver_profile(bool on);
+
+// Whether a phone can stream here yet. Asking for the profile is not having it:
+// the worker may be busy, bluealsa has to come back, and its endpoints are
+// registered with bluez after that. A phone that pairs before finds nothing on
+// this device to stream to, drops the link, and may remember that answer, so
+// this device is to be shown to others only once this says READY.
+typedef enum {
+	BT_RECEIVER_OFF = 0,  // not asked for, or Bluetooth is off
+	BT_RECEIVER_STARTING, // asked for, not there yet
+	BT_RECEIVER_READY,	  // bluez offers this device's A2DP sink
+	BT_RECEIVER_FAILED,	  // it did not come up; the log says what was missing
+} bt_receiver_state_t;
+#define BLUETOOTH_HAS_RECEIVER_STATE 1
+bt_receiver_state_t bluetooth_receiver_state(void);
 
 // Turns on bluetoothd's debug lines if it is running, for the Bluetooth log
 // (btlog.h). They stay on until bluetoothd is next started; with the log off

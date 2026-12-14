@@ -146,6 +146,19 @@ fi
 # Bluetooth's radio put down when nothing uses it (bt_radio.c, D296), against a made-up rfkill switch and /proc.
 gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/bt-radio-test.c" \
   "$HERE/src/bt_radio.c" -Wl,--wrap=fopen -o "$OUT/bt-radio-test" && "$OUT/bt-radio-test" "$OUT/bt-radio" || rc=1
+# Receiving from a phone (D375, D376): Sonix's own bluetooth.c on a made-up bluez, with stand-ins for the daemons it
+# starts. Only where the Sonix checkout says when the receiver is ready (the fork's bt-receiver-ready).
+if grep -q BLUETOOTH_HAS_RECEIVER_STATE "$SONIX/src/system/bluetooth/bluetooth.h"; then
+  gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -DLV_CONF_INCLUDE_SIMPLE=1 -DASK_BACK_MS=2500 '-DBT_STORAGE_DIR="bt-storage"' -I "$SONIX" \
+    -I "$SONIX/lvgl" \
+    "$HERE/tools/bt-receiver-test.c" "$SONIX/src/system/bluetooth/bluetooth.c" -lpthread \
+    -Wl,--wrap=execv,--wrap=kill,--wrap=ioctl,--wrap=fopen,--wrap=mknod,--wrap=mkdir,--wrap=unlink,--wrap=socket,--wrap=bind -o "$OUT/bt-receiver-test" &&
+    mkdir -p "$OUT/bt-receiver" && "$OUT/bt-receiver-test" "$OUT/bt-receiver" > "$OUT/bt-receiver-test.log" 2> "$OUT/bt-receiver-test.err" ||
+    { cat "$OUT/bt-receiver-test.log"; tail -40 "$OUT/bt-receiver-test.err"; rc=1; }
+  tail -1 "$OUT/bt-receiver-test.log"
+else
+  echo "bt-receiver-test: skipped, $SONIX does not say when the receiver is ready (D375)"
+fi
 # The last start's log kept on the card (log_card.c, D299).
 gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/log-card-test.c" \
   "$HERE/src/log_card.c" -o "$OUT/log-card-test" && "$OUT/log-card-test" "$OUT/log-card" || rc=1

@@ -104,16 +104,19 @@ static int done(char *ssid, int size) {
 }
 const OasisWifiOps oasis_wifi_demo = {get, networks, set_on, scan, join, leave, forget, done};
 
-/* Bluetooth's stand-in: two paired, two to be found, connected at once. */
+/* Bluetooth's stand-in: two paired, two to be found, connected at once; and a phone, which plays to the player (D376). */
 static OasisBtDevice bt_devices[] = {
-    {"00:1B:66:00:00:01", "Sennheiser Momentum 4", true, false},
-    {"00:1B:66:00:00:02", "Car Stereo", true, false},
-    {"00:1B:66:00:00:05", "AirPods Pro", true, false},
-    {"00:1B:66:00:00:03", "WH-1000XM5", false, false},
-    {"00:1B:66:00:00:04", "Kitchen Speaker", false, false},
+    {"00:1B:66:00:00:01", "Sennheiser Momentum 4", true, false, false},
+    {"00:1B:66:00:00:02", "Car Stereo", true, false, false},
+    {"00:1B:66:00:00:05", "AirPods Pro", true, false, false},
+    {"00:1B:66:00:00:03", "WH-1000XM5", false, false, false},
+    {"00:1B:66:00:00:04", "Kitchen Speaker", false, false, false},
+    {"00:1B:66:00:00:06", "Pixel 9 Pro", true, false, true},
+    {"00:1B:66:00:00:07", "Galaxy S26", false, false, true},
 };
 #define BT_DEVICE_COUNT ((int)(sizeof(bt_devices) / sizeof(bt_devices[0])))
 static void rx_reset(void);
+static bool rx_ready(void);
 static OasisBt bt_now;
 static int bt_result;
 static char bt_result_name[OASIS_BT_NAME];
@@ -124,8 +127,8 @@ void oasis_bt_demo_reset(void) {
     oasis_bt_demo_visible = false;
     bt_now = (OasisBt){.on = false, .state = BT_OFF, .volume_sync = true, .serial = 1};
     snprintf(bt_now.local_name, sizeof(bt_now.local_name), "HiBy R1");
-    bt_devices[0].paired = bt_devices[1].paired = bt_devices[2].paired = true;
-    bt_devices[3].paired = bt_devices[4].paired = false;
+    bt_devices[0].paired = bt_devices[1].paired = bt_devices[2].paired = bt_devices[5].paired = true;
+    bt_devices[3].paired = bt_devices[4].paired = bt_devices[6].paired = false;
     for (int i = 0; i < BT_DEVICE_COUNT; i++)
         bt_devices[i].connected = false;
     bt_result = BT_DONE_NONE;
@@ -179,8 +182,18 @@ static void bt_told(int result, const char *name) {
     bt_result = result;
     snprintf(bt_result_name, sizeof(bt_result_name), "%s", name);
 }
+static void rx_from(const char *name);
 static void bt_pair(const char *mac) {
     OasisBtDevice *d = bt_find(mac);
+    if (d && d->sends) { /* paired, and asked to play here where the receiver can take it */
+        bool was = d->paired;
+        d->paired = true;
+        bt_now.serial++;
+        if (rx_ready())
+            rx_from(d->name);
+        bt_told(rx_ready() || !was ? BT_DONE_OK : BT_DONE_FAILED, d->name);
+        return;
+    }
     if (d && !strcmp(d->name, "Kitchen Speaker")) /* refuses, for the test of a failure */
         bt_told(BT_DONE_FAILED, d->name);
     else if (d) {
@@ -230,15 +243,35 @@ static int bt_done(char *name, int size) {
 }
 /* The receiver's stand-in: a phone that connects as soon as the page lets it, and plays. */
 static OasisBtReceiver rx;
-static void rx_reset(void) { rx = (OasisBtReceiver){0}; }
+static int rx_says = BT_RX_READY;
+static bool rx_phone = true;
+static void rx_reset(void) {
+    rx = (OasisBtReceiver){0};
+    rx_says = BT_RX_READY;
+    rx_phone = true;
+}
+static bool rx_ready(void) { return rx.on && rx.ready == BT_RX_READY; }
+void oasis_bt_demo_receiver(int ready, bool phone) {
+    rx_says = ready;
+    rx_phone = phone;
+    if (rx.on)
+        rx.ready = ready;
+    rx.serial++;
+}
+void oasis_bt_demo_again(void) {
+    rx.serial++;
+    bt_now.serial++;
+}
 static void rx_receive(bool on) {
-    rx = (OasisBtReceiver){.on = on, .serial = rx.serial + 1};
+    rx = (OasisBtReceiver){.on = on, .ready = on ? rx_says : BT_RX_OFF, .serial = rx.serial + 1};
 }
 static void rx_tick(void) {
-    if (!rx.on || rx.active)
-        return;
+    if (rx_ready() && rx_phone && !rx.active)
+        rx_from("iPhone");
+}
+static void rx_from(const char *name) {
     rx.active = rx.streaming = rx.playing = true;
-    snprintf(rx.sender, sizeof(rx.sender), "iPhone");
+    snprintf(rx.sender, sizeof(rx.sender), "%s", name);
     snprintf(rx.codec, sizeof(rx.codec), "AAC");
     rx.rate = 44100;
     rx.bits = 16;

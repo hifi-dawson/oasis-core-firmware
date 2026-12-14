@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +15,7 @@
 #include <strings.h>
 #include <signal.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -133,6 +135,13 @@ static void rtk_restart(void) {
 // bluealsa keeps per-device volume in /usr/data/bluealsa. Both daemons create
 // those directories themselves.
 //
+// With a directory for each adapter in it, and in that cache/<address> for each
+// device met.
+#ifndef BT_STORAGE_DIR
+#define BT_STORAGE_DIR "/usr/data/bluetooth"
+#endif
+#define BT_STORAGE_DIR_M1PLUS "/mnt/data/bluetooth"
+//
 // The bluealsa built for this player is pointed at the same /usr/data/bluealsa
 // (see firmware/build/build-daemon.sh): upstream would compute
 // /usr/var/lib/bluealsa, which on a read-only rootfs cannot be created at all.
@@ -159,6 +168,7 @@ static void rtk_restart(void) {
 #define WAIT_TRANSPORT_MS 12000	 // the chip's firmware over a 3 Mbaud UART
 #define WAIT_BLUETOOTHD_MS 8000	 // to claim org.bluez and find the controller
 #define WAIT_BLUEALSA_MS 6000	 // to claim org.bluealsa
+#define WAIT_SINK_MS 5000		 // and then to register its sink with bluez
 #define WAIT_STOCK_BRINGUP_MS 20000 // if the firmware's own is still in flight
 #define WAIT_RTK_ATTACH_MS 5000		// the same for a Realtek attach (rtk_restart)
 
@@ -168,8 +178,7 @@ static void rtk_restart(void) {
 typedef enum {
 	JOB_NONE = 0,
 	JOB_POWER, // arg_int: 1 on, 0 park off, -1 deliberate off
-	JOB_SCAN,
-	JOB_SCAN_STOP,
+	JOB_SCAN, // arg_int: the search it is, see g_scan_id
 	JOB_REFRESH,
 	JOB_PAIR,
 	JOB_CONNECT,
@@ -213,6 +222,10 @@ static int queue_head, queue_count;
 static bool g_enabled;
 static bool g_busy;
 static bool g_scanning;
+// Which search is wanted. Moves on every start and every stop, so a search in
+// progress, or still in the queue, can tell that it has been called off, even
+// when another has been asked for since.
+static int g_scan_id;
 static bool g_discoverable; // what the Bluetooth list page asked for, last
 static int g_seen_count;   // device objects bluez held at the last refresh
 static int g_hidden_count; // ...of which nameless and not audio gear
@@ -255,6 +268,7 @@ static bool g_bluealsa_restarted;	 // worker only: the next sink is a new daemon
 // Whether bluealsa carries the A2DP sink endpoints: only while the receiver page
 // is open. Under `lock`.
 static bool g_receiver_profile;
+static bt_receiver_state_t g_receiver_state; // see bluetooth_receiver_state()
 static char g_a2dp_mac[BT_MAC_MAX];
 // The rate the stream to the headphones runs at, as bluealsa last said; 0 when
 // it has not. Read by the worker, which owns the D-Bus connection, so that the
@@ -277,6 +291,8 @@ static int g_pending_volume = -1; // coalesces a held volume key into one write
 // carrying. Filled on the worker, read by the receiver page and by the capture
 // loop, neither of which may block on D-Bus.
 static bt_stream_t g_rx_stream;
+static char g_rx_codecs[BT_MAX_CODECS][BT_CODEC_MAX];
+static int g_rx_codec_count;
 static unsigned g_rx_serial; // moves every time the worker reads the line above
 
 static void post_job(const job_t *job);
@@ -492,6 +508,17 @@ static bool stop_process(const char *name) {
 // reach it, and it is the only place anybody ever reads them from on this
 // device. bluetoothd prints nothing there: it writes to syslog, which only the
 // Bluetooth log (btlog.h) listens to.
+//
+// And it does not take this thread's scheduling with it. The worker runs at
+// SCHED_IDLE, which a fork and an exec both keep: bluealsa, started from here,
+// would encode and decode only when nothing else on the one core wanted to
+// run, and the sound would break up whenever the interface drew.
+static void leave_the_background(void) {
+	struct sched_param normal = {0};
+	sched_setscheduler(0, SCHED_OTHER, &normal);
+	setpriority(PRIO_PROCESS, 0, 0);
+}
+
 static bool spawn_daemon(const char *path, char *const argv[]) {
 	pid_t pid = fork();
 	if (pid < 0) {
@@ -503,6 +530,7 @@ static bool spawn_daemon(const char *path, char *const argv[]) {
 			_exit(0); // the middle process leaves at once; init adopts the daemon
 		}
 		setsid();
+		leave_the_background();
 		int devnull = open("/dev/null", O_RDONLY);
 		if (devnull >= 0) {
 			dup2(devnull, STDIN_FILENO);
@@ -604,6 +632,116 @@ static bool hci_up(void) {
 }
 
 static void hci_down(void) { (void)hci_ioctl(BT_HCIDEVDOWN); }
+
+// Bluetooth Low Energy off, over the kernel's management channel, as btmgmt
+// does it. bluetoothd switches it on as it starts, on a controller that has it,
+// and nothing here uses it.
+//
+// With it on, a phone that has just paired asks over the same link for a key
+// for Low Energy as well, and gets no answer. Nothing comes of that while the
+// link lasts; but Android takes the link ending meanwhile for a failed pairing
+// and deletes all of it, the part that was finished too. This end still has its
+// half, and every connection after that is refused ("PIN or Key Missing": a
+// Galaxy Z Fold 7 and an R3 Pro II, whenever the receiver was left soon after
+// pairing). Without Low Energy there is nothing to ask for.
+//
+//   [bluetooth]
+//   low_energy = 1   leave it as bluetoothd has it
+#define MGMT_CHANNEL 3
+#define MGMT_NO_INDEX 0xffff
+#define MGMT_READ_INFO 0x0004
+#define MGMT_SET_LE 0x000d
+#define MGMT_EV_COMPLETE 0x0001
+#define MGMT_EV_STATUS 0x0002
+#define MGMT_HEADER 6
+#define MGMT_NOT_SUPPORTED 0x0c
+#define MGMT_WAIT_MS 2000
+// In the answer to MGMT_READ_INFO, after the address, the version and the
+// manufacturer: what the controller can do, then what is switched on.
+#define MGMT_INFO_CURRENT 13
+#define MGMT_SETTING_LE 0x0200
+
+static int mgmt_open(void) {
+	int fd = socket(BT_AF_BLUETOOTH, SOCK_RAW, BT_PROTO_HCI);
+	if (fd < 0) {
+		return -1;
+	}
+	(void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+	struct {
+		uint16_t family, device, channel;
+	} where = {BT_AF_BLUETOOTH, MGMT_NO_INDEX, MGMT_CHANNEL};
+	if (bind(fd, (const struct sockaddr *)&where, sizeof(where)) != 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+// One command to hci0 and its answer: the status, 0 for done, or -1 for none.
+// What comes with the answer goes to `out`. Every field of the protocol is
+// little-endian, whatever the machine: the command, the controller it is for,
+// the length of what follows. Other things the kernel has to say come the same
+// way; the answer is an event that names the command.
+static int mgmt_ask(int fd, unsigned code, const uint8_t *with, unsigned length, uint8_t *out, size_t size) {
+	uint8_t command[MGMT_HEADER + 4] = {(uint8_t)code, (uint8_t)(code >> 8), BT_HCI_DEVICE, 0, (uint8_t)length, 0};
+	memcpy(command + MGMT_HEADER, with, length);
+	if (write(fd, command, MGMT_HEADER + length) != (ssize_t)(MGMT_HEADER + length)) {
+		return -1;
+	}
+	uint32_t began = now_ms();
+	while (now_ms() - began < MGMT_WAIT_MS) {
+		struct pollfd ready = {.fd = fd, .events = POLLIN};
+		if (poll(&ready, 1, MGMT_WAIT_MS) <= 0) {
+			return -1;
+		}
+		uint8_t event[512];
+		ssize_t got = read(fd, event, sizeof(event));
+		if (got <= 0) {
+			return -1;
+		}
+		unsigned kind = event[0] | (unsigned)event[1] << 8;
+		if (got < MGMT_HEADER + 3 || (kind != MGMT_EV_COMPLETE && kind != MGMT_EV_STATUS) ||
+			(event[MGMT_HEADER] | (unsigned)event[MGMT_HEADER + 1] << 8) != code) {
+			continue;
+		}
+		size_t rest = (size_t)got - (MGMT_HEADER + 3);
+		if (out && size) {
+			memset(out, 0, size);
+			memcpy(out, event + MGMT_HEADER + 3, rest < size ? rest : size);
+		}
+		return event[MGMT_HEADER + 2];
+	}
+	return -1;
+}
+
+// Asked first and switched off only where it is on, so it can be called at any
+// time. It has to be, more than once: bluetoothd switches it on again as it
+// finishes starting, some time after its adapter is there to be asked, which
+// undid it when it was done only then.
+static void low_energy_off(const char *when) {
+	static int said; // worker only: the last trouble, so that it is said once
+	if (said == MGMT_NOT_SUPPORTED || config_get_int("bluetooth", "low_energy", 0) != 0) {
+		return;
+	}
+	int fd = mgmt_open();
+	if (fd < 0) {
+		return;
+	}
+	uint8_t info[MGMT_INFO_CURRENT + 4];
+	int status = mgmt_ask(fd, MGMT_READ_INFO, (const uint8_t *)"", 0, info, sizeof(info));
+	bool on = status == 0 && ((info[MGMT_INFO_CURRENT] | (unsigned)info[MGMT_INFO_CURRENT + 1] << 8) & MGMT_SETTING_LE);
+	if (on) {
+		const uint8_t off = 0;
+		status = mgmt_ask(fd, MGMT_SET_LE, &off, 1, NULL, 0);
+	}
+	close(fd);
+	if (status != 0 && status != said) {
+		fprintf(stderr, "bluetooth: Low Energy could not be switched off %s (%d)\n", when, status);
+	} else if (on && status == 0) {
+		fprintf(stderr, "bluetooth: Low Energy was on %s; off\n", when);
+	}
+	said = status;
+}
 
 // ---------------------------------------------------------------------------
 // uinput
@@ -1179,6 +1317,18 @@ static bool receiver_profile_wanted(void) {
 	return wanted;
 }
 
+// Where the receiver has got to. Nothing is recorded once it is no longer
+// wanted, or with Bluetooth off: both have already said OFF, and a worker that
+// finishes a step late must not undo that.
+static void receiver_state_set(bt_receiver_state_t state) {
+	pthread_mutex_lock(&lock);
+	if (g_receiver_profile && g_enabled && g_receiver_state != state) {
+		g_receiver_state = state;
+		g_serial++;
+	}
+	pthread_mutex_unlock(&lock);
+}
+
 static void sink_in_cmdline(pid_t pid, void *user) {
 	char path[64];
 	snprintf(path, sizeof(path), "/proc/%d/cmdline", (int)pid);
@@ -1643,6 +1793,46 @@ static bool anonymous_is_audio(const btstack_device_t *dev) {
 	return dev->audio_sink || ((dev->cod >> 8) & 0x1f) == COD_MAJOR_AUDIO;
 }
 
+// Whether a device sends sound and takes none: a phone or a computer. What it
+// advertises says so; before bluez has read that, its class does. One that also
+// takes sound (a computer set up as a speaker) is something to play to, and is
+// treated as it always was.
+#define COD_MAJOR_COMPUTER 0x01
+#define COD_MAJOR_PHONE 0x02
+static bool only_sends(const btstack_device_t *dev) {
+	unsigned major = (dev->cod >> 8) & 0x1f;
+	return !dev->audio_sink && (dev->audio_source || major == COD_MAJOR_COMPUTER || major == COD_MAJOR_PHONE);
+}
+
+// With the receiver open, a phone or a computer that has paired from its own
+// side and connected is trusted, as one paired from here already is: bluez then
+// takes its later connections without asking the agent, which is one thing
+// fewer that has to be right at that moment. The user said yes to it by opening
+// the receiver. A refusal is not asked again until the receiver is next opened.
+static char trust_refused[BT_MAC_MAX]; // worker only
+
+static void trust_senders(const btstack_device_t *devices, int count) {
+	if (!receiver_profile_wanted()) {
+		return;
+	}
+	char sender[BT_MAC_MAX];
+	bool has_sender = btstack_audio_source(sender, sizeof(sender));
+	for (int i = 0; i < count; i++) {
+		const btstack_device_t *dev = &devices[i];
+		bool streaming = has_sender && strcasecmp(dev->address, sender) == 0;
+		if (!dev->paired || !dev->connected || dev->trusted || !(streaming || only_sends(dev)) ||
+			strcasecmp(dev->address, trust_refused) == 0) {
+			continue;
+		}
+		bool ok = btstack_trust(dev->address, true);
+		fprintf(stderr, "bluetooth: %s connected to the receiver; trusting it -> %s\n", dev->address,
+				ok ? "ok" : "refused");
+		if (!ok) {
+			snprintf(trust_refused, sizeof(trust_refused), "%.*s", BT_MAC_MAX - 1, dev->address);
+		}
+	}
+}
+
 // Re-reads everything bluez knows and splits it into the two lists the
 // interface shows.
 static void refresh_devices(void) {
@@ -1664,6 +1854,7 @@ static void refresh_devices(void) {
 		row.connected = devices[i].connected;
 		row.trusted = devices[i].trusted;
 		row.rssi = devices[i].rssi;
+		row.sends = only_sends(&devices[i]);
 
 		// bluez hands back the address as the alias when it has nothing better,
 		// sometimes with dashes instead of colons, and that is the same as
@@ -1731,6 +1922,7 @@ static void refresh_devices(void) {
 	g_serial++;
 	pthread_mutex_unlock(&lock);
 
+	trust_senders(devices, count);
 	refresh_audio_state();
 }
 
@@ -1776,35 +1968,52 @@ static void apply_renames(void) {
 // rather than all at once at the end.
 #define SCAN_SECONDS 10
 
-static void do_scan(void) {
+// How long a search called off can still hold the worker.
+#define SCAN_STEP_MS 100
+
+static bool scan_wanted(int id) {
+	pthread_mutex_lock(&lock);
+	bool wanted = g_enabled && g_scan_id == id;
+	pthread_mutex_unlock(&lock);
+	return wanted;
+}
+
+static void do_scan(int id) {
+	if (!scan_wanted(id)) {
+		return; // called off while it was still in the queue
+	}
 	if (!btstack_discovery(true)) {
 		// Said here as well as at the end, because this is the branch a user with
 		// no radio takes: with no line here their log carries nothing about the
 		// search, which reads as a search that ran and found nothing.
 		fprintf(stderr, "bluetooth: the search could not be started; bluez did not take the discovery\n");
 		pthread_mutex_lock(&lock);
-		g_scanning = false;
+		if (g_scan_id == id) {
+			g_scanning = false;
+		}
 		pthread_mutex_unlock(&lock);
 		return;
 	}
 
-	for (int second = 0; second < SCAN_SECONDS; second++) {
-		sleep_ms(1000);
-		pthread_mutex_lock(&lock);
-		bool abandon = !g_enabled || !g_scanning;
-		pthread_mutex_unlock(&lock);
-		if (abandon) {
+	for (int waited = SCAN_STEP_MS; waited <= SCAN_SECONDS * 1000; waited += SCAN_STEP_MS) {
+		sleep_ms(SCAN_STEP_MS);
+		if (!scan_wanted(id)) {
+			fprintf(stderr, "bluetooth: the search was called off after %d ms\n", waited);
 			break;
 		}
 		// Every second, so the list grows in front of the user instead of
 		// appearing when the sweep is over.
-		refresh_devices();
-		apply_renames();
+		if (waited % 1000 == 0) {
+			refresh_devices();
+			apply_renames();
+		}
 	}
 
 	btstack_discovery(false);
 	pthread_mutex_lock(&lock);
-	g_scanning = false;
+	if (g_scan_id == id) {
+		g_scanning = false;
+	}
 	pthread_mutex_unlock(&lock);
 	refresh_devices();
 
@@ -1815,13 +2024,6 @@ static void do_scan(void) {
 	fprintf(stderr, "bluetooth: scan over, bluez holds %d devices, %d paired, %d in the list, %d nameless and dropped\n",
 			g_seen_count, g_paired_count, g_found_count, g_hidden_count);
 	pthread_mutex_unlock(&lock);
-}
-
-static void do_scan_stop(void) {
-	pthread_mutex_lock(&lock);
-	g_scanning = false;
-	pthread_mutex_unlock(&lock);
-	btstack_discovery(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -1946,6 +2148,9 @@ static bool user_job_waiting(void) {
 		case JOB_FORGET:
 			waiting = true;
 			break;
+		case JOB_RECEIVER_PROFILE:
+			waiting = g_receiver_profile; // the receiver opened; closing it can wait
+			break;
 		default:
 			break;
 		}
@@ -1986,7 +2191,150 @@ static bool connect_was_refused(const char *why) {
 	return strstr(why, "org.bluez.Error.Failed") != NULL && strstr(why, "Host is down") == NULL;
 }
 
+// Whether bluez says this device only sends, asked now: what a device does is
+// read after it has paired, so the lists on screen can be behind.
+static bool device_only_sends(const char *mac) {
+	btstack_device_t devices[BT_MAX_DEVICES];
+	int count = btstack_devices(devices, BT_MAX_DEVICES);
+	for (int i = 0; i < count; i++) {
+		if (strcasecmp(devices[i].address, mac) == 0) {
+			return only_sends(&devices[i]);
+		}
+	}
+	return false;
+}
+
+// A phone or a computer is not played to, it is asked to stream here. The
+// Device1.Connect headphones get leaves nothing to play to or from on one, and
+// an A2DP sink it does not have cannot be asked for. Nor is it written down as
+// the last device: that is the headphones to go back to at the next start.
+static void best_receiver_codec(const char *mac);
+static bool end_link(const char *mac);
+
+static bool device_is_connected(const char *mac) {
+	btstack_device_t devices[BT_MAX_DEVICES];
+	int count = btstack_devices(devices, BT_MAX_DEVICES);
+	for (int i = 0; i < count; i++) {
+		if (devices[i].connected && strcasecmp(devices[i].address, mac) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// What bluez remembers of a device's A2DP endpoints, dropped, so that it goes by
+// what the device says it has. Only while there is no link to it.
+//
+// bluez keeps the numbers in the [Endpoints] of cache/<address>, adds those it
+// finds at each connection and never drops one, not even with the device
+// forgotten. Asked to connect, it takes the first that fits a codec. A phone
+// numbers them anew after a change of its own, so the first can be one it no
+// longer has: it answers "Bad Acceptor SEID", bluez says "Input/output error",
+// and so every time. A Galaxy Z Fold 7 had 1 to 5, with 13 to 17 remembered
+// before them: LDAC went well and aptX never did.
+#define ENDPOINTS "[Endpoints]"
+static void forget_endpoints(const char *mac) {
+	const char *root = BT_STORAGE_DIR;
+	DIR *dir = opendir(root);
+	if (!dir) {
+		root = BT_STORAGE_DIR_M1PLUS;
+		dir = opendir(root);
+	}
+	struct dirent *adapter;
+	while (dir && (adapter = readdir(dir)) != NULL) {
+		char path[320];
+		char fresh[330];
+		if (!strchr(adapter->d_name, ':') ||
+			snprintf(path, sizeof(path), "%s/%s/cache/%s", root, adapter->d_name, mac) >= (int)sizeof(path)) {
+			continue;
+		}
+		FILE *in = fopen(path, "r");
+		if (!in) {
+			continue;
+		}
+		char *line = NULL;
+		size_t size = 0;
+		bool any = false;
+		while (!any && getline(&line, &size, in) > 0) {
+			any = strncmp(line, ENDPOINTS, strlen(ENDPOINTS)) == 0;
+		}
+		rewind(in);
+		// Written beside it and moved over it, as bluez itself does: cut off at
+		// any moment, one of the two is whole.
+		snprintf(fresh, sizeof(fresh), "%s.new", path);
+		int fd = any ? open(fresh, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600) : -1;
+		FILE *out = fd >= 0 ? fdopen(fd, "w") : NULL;
+		if (!out) {
+			if (fd >= 0) {
+				close(fd);
+			}
+			free(line);
+			fclose(in);
+			continue;
+		}
+		bool dropping = false;
+		while (getline(&line, &size, in) > 0) {
+			if (line[0] == '[') {
+				dropping = strncmp(line, ENDPOINTS, strlen(ENDPOINTS)) == 0;
+			}
+			if (!dropping) {
+				fputs(line, out);
+			}
+		}
+		bool whole = !ferror(in) && !ferror(out) && fflush(out) == 0 && fsync(fd) == 0;
+		free(line);
+		fclose(in);
+		whole = fclose(out) == 0 && whole;
+		if (!whole || rename(fresh, path) != 0) {
+			unlink(fresh);
+		}
+	}
+	if (dir) {
+		closedir(dir);
+	}
+}
+
+static bool connect_sender(const char *mac) {
+	char sender[BT_MAC_MAX];
+	if (btstack_audio_source(sender, sizeof(sender)) && strcasecmp(sender, mac) == 0) {
+		fprintf(stderr, "bluetooth: %s is already streaming here\n", mac);
+		return true;
+	}
+	bt_receiver_state_t state = bluetooth_receiver_state();
+	if (state != BT_RECEIVER_READY) {
+		fprintf(stderr, "bluetooth: %s only sends sound, and the receiver is %s; not connecting it\n", mac,
+				state == BT_RECEIVER_OFF ? "closed" : "not ready");
+		return false;
+	}
+	// Linked with no stream: what it knows of this device, and this device of
+	// it, can be from before the receiver was here. Started afresh.
+	if (device_is_connected(mac)) {
+		end_link(mac);
+	}
+	forget_endpoints(mac);
+	fprintf(stderr, "bluetooth: asking %s to stream here\n", mac);
+	bool ok = btstack_connect_a2dp_source(mac, CONNECT_TIMEOUT_MS);
+	bool here = false;
+	for (int waited = 0; ok && waited < A2DP_CONFIRM_MS && !here && bluetooth_still_wanted(); waited += 100) {
+		here = btstack_audio_source(sender, sizeof(sender)) && strcasecmp(sender, mac) == 0;
+		if (!here) {
+			sleep_ms(100);
+		}
+	}
+	fprintf(stderr, "bluetooth: stream from %s %s\n", mac,
+			here ? "is there" : ok ? "did NOT come up though it took the request" : "was refused");
+	if (here) {
+		best_receiver_codec(mac);
+	}
+	refresh_devices();
+	return here;
+}
+
 static bool connect_device(const char *mac) {
+	if (device_only_sends(mac)) {
+		return connect_sender(mac);
+	}
+
 	// Never on top of a link that is already up.
 	//
 	// Headphones often come back by themselves the instant the adapter is
@@ -2122,6 +2470,11 @@ static bool pair_and_connect(const char *mac) {
 	// to ask.
 	btstack_trust(mac, true);
 
+	if (!receiver_profile_wanted() && device_only_sends(mac)) {
+		fprintf(stderr, "bluetooth: %s paired; it only sends sound, which is the receiver's to take\n", mac);
+		return true;
+	}
+
 	fprintf(stderr, "bluetooth: %s paired, connecting\n", mac);
 	return connect_device(mac);
 }
@@ -2232,6 +2585,14 @@ static void reconnect_last(void) {
 		return;
 	}
 
+	// A phone written down as the headphones by an earlier version: nothing to
+	// go back to, at this start or any other.
+	if (device_only_sends(mac)) {
+		fprintf(stderr, "bluetooth: %s only sends sound; not going back to it\n", mac);
+		forget_last_device(mac);
+		return;
+	}
+
 	// First, a moment to come back by themselves -- which is what headphones do
 	// the instant the adapter is powered. Waiting costs nothing when they do not
 	// come back, and when they do it is the difference between a working link
@@ -2277,6 +2638,10 @@ static void reconnect_last(void) {
 // ---------------------------------------------------------------------------
 
 static void on_bus_change(void);
+static void settle_receiver(void);
+static void invite_sources(void);
+static void let_senders_go(void);
+static char let_go[BT_MAC_MAX];
 
 // The whole sequence, in order, with a wait on each step rather than a sleep.
 static bool bring_stack_up(void) {
@@ -2304,7 +2669,6 @@ static bool bring_stack_up(void) {
 		return false;
 	}
 	btstack_register_agent();
-
 	if (ensure_bluealsa()) {
 		// The PCM objects that already existed were never announced to a
 		// connection that had not opened yet.
@@ -2345,6 +2709,7 @@ static bool bring_stack_up(void) {
 	snprintf(alias, sizeof(alias), "%s", g_local_name);
 	pthread_mutex_unlock(&lock);
 	btstack_set_alias(alias);
+	low_energy_off("at the start");
 
 	fprintf(stderr, "bluetooth: stack up in %u ms\n", now_ms() - began);
 	return true;
@@ -2372,6 +2737,8 @@ static void bring_stack_down(bool deliberate) {
 			sleep_ms(100);
 		}
 	}
+	let_senders_go();
+	let_go[0] = '\0';
 
 	// Nothing may be holding a PCM on bluealsa when bluealsa goes away. This
 	// closes the one the gapless path keeps open and waits for the playback
@@ -2462,12 +2829,15 @@ static void do_power(bool on, bool deliberate) {
 		// them has been through a power cycle and answers nothing. Every step
 		// guards itself, so there is almost nothing to do when there is nothing
 		// to do.
+		receiver_state_set(BT_RECEIVER_STARTING); // if its page is open
 		if (!bring_stack_up()) {
+			receiver_state_set(BT_RECEIVER_FAILED);
 			pthread_mutex_lock(&lock);
 			g_state = BT_STATE_OFF;
 			pthread_mutex_unlock(&lock);
 			return;
 		}
+		settle_receiver();
 
 		pthread_mutex_lock(&lock);
 		g_state = BT_STATE_ON;
@@ -2711,13 +3081,7 @@ bool bluetooth_receiver_device(char *mac_out, int mac_size, char *name_out, int 
 // state once bluealsa has settled.
 static void do_read_receiver(void);
 
-static void do_set_receiver_codec(const char *codec) {
-	char mac[BT_MAC_MAX];
-	if (!codec || !codec[0] || !btstack_audio_source(mac, sizeof(mac))) {
-		set_op(BT_OP_FAILED, NULL);
-		return;
-	}
-
+static bool move_sender_to(const char *mac, const char *codec) {
 	// The level the sending device had set, carried over by hand: the PCM the
 	// renegotiation builds is a new object at bluealsa's default volume, and the
 	// phone does not send its level again, so without this its volume keys stop
@@ -2740,7 +3104,142 @@ static void do_set_receiver_codec(const char *codec) {
 	}
 
 	do_read_receiver();
-	set_op(done ? BT_OP_OK : BT_OP_FAILED, codec);
+	return done;
+}
+
+static void do_set_receiver_codec(const char *codec) {
+	char mac[BT_MAC_MAX];
+	if (!codec || !codec[0] || !btstack_audio_source(mac, sizeof(mac))) {
+		set_op(BT_OP_FAILED, NULL);
+		return;
+	}
+	set_op(move_sender_to(mac, codec) ? BT_OP_OK : BT_OP_FAILED, codec);
+}
+
+// As a receiver the codec is the phone's to choose, when it makes the
+// connection. When this device asks it to stream, bluez does the choosing, and
+// takes the first of its endpoints the phone has a match for: aptX, with a
+// phone that has LDAC. So a stream asked for from here is moved to the best
+// both ends have, by the ranks headphones get, before it plays. What the phone
+// offers comes a moment after the stream does.
+#define RX_OFFER_MS 2000
+
+static void best_receiver_codec(const char *mac) {
+	char offered[BT_MAX_CODECS][BT_CODEC_MAX];
+	char selected[BT_CODEC_MAX] = "";
+	int count = 0;
+	for (int waited = 0; waited <= RX_OFFER_MS && count < 2; waited += 200) {
+		if (waited) {
+			sleep_ms(200);
+		}
+		count = btstack_codecs_dir(mac, true, offered, BT_MAX_CODECS, selected, sizeof(selected));
+	}
+	int best = -1;
+	for (int i = 0; i < count; i++) {
+		if (codec_rank(offered[i]) > (best < 0 ? codec_rank(selected) : codec_rank(offered[best]))) {
+			best = i;
+		}
+	}
+	if (best < 0) {
+		fprintf(stderr, "bluetooth: %s streams %s, the best of the %d it offers\n", mac,
+				selected[0] ? selected : "something unnamed", count);
+		return;
+	}
+	fprintf(stderr, "bluetooth: %s offers %s; asking for it instead of %s -> %s\n", mac, offered[best],
+			selected[0] ? selected : "what it has", move_sender_to(mac, offered[best]) ? "ok" : "refused");
+}
+
+// Ends the link to a phone or a computer, and waits for it to have gone.
+#define LINK_END_MS 3000
+
+static bool end_link(const char *mac) {
+	btstack_disconnect(mac);
+	for (int waited = 0; waited < LINK_END_MS; waited += 100) {
+		char sender[BT_MAC_MAX];
+		bool streaming = btstack_audio_source(sender, sizeof(sender)) && strcasecmp(sender, mac) == 0;
+		if (!streaming && !device_is_connected(mac)) {
+			return true;
+		}
+		sleep_ms(100);
+	}
+	fprintf(stderr, "bluetooth: the link to %s is still there after %d ms\n", mac, LINK_END_MS);
+	return false;
+}
+
+// The phones and computers sending here, let go before bluealsa is.
+//
+// bluealsa taken away under a stream leaves the link up and the phone none the
+// wiser: it keeps its codec as in use, bluez then leaves that codec out of what
+// the phone has, and the next stream, the link still up, can only be in another
+// one, while the phone shows the first (a Galaxy Z Fold 7 left on LDAC came back
+// in aptX, which broke up). Ended properly, with bluealsa still there to close
+// the stream, the phone starts afresh.
+//
+// The one that was streaming is asked back if the receiver opens again soon:
+// leaving its page and returning is one thing to the person doing it. Not
+// later, when the phone may well be playing to something else.
+#ifndef ASK_BACK_MS
+#define ASK_BACK_MS 60000
+#endif
+static char let_go[BT_MAC_MAX]; // worker only
+static uint32_t let_go_at;
+
+static void let_senders_go(void) {
+	char sender[BT_MAC_MAX];
+	bool has_sender = btstack_audio_source(sender, sizeof(sender));
+	btstack_device_t devices[BT_MAX_DEVICES];
+	int count = btstack_devices(devices, BT_MAX_DEVICES);
+	for (int i = 0; i < count; i++) {
+		const char *mac = devices[i].address;
+		bool streaming = has_sender && strcasecmp(mac, sender) == 0;
+		if (!devices[i].connected || !(streaming || only_sends(&devices[i])) || sonixlink_bt_is_peer(mac)) {
+			continue;
+		}
+		fprintf(stderr, "bluetooth: letting %s go before bluealsa%s\n", mac, streaming ? ", in mid-stream" : "");
+		end_link(mac);
+		if (streaming || !let_go[0]) {
+			snprintf(let_go, sizeof(let_go), "%.*s", BT_MAC_MAX - 1, mac);
+			let_go_at = now_ms();
+		}
+	}
+}
+
+// What the sender offers, read once for each stream and format rather than at
+// every reading: it does not change while they do not. A stream that does not
+// answer is asked a few times and then left.
+#define RX_CODECS_TRIES 3
+
+static void read_receiver_codecs(const char *mac, const btstack_stream_t *info) {
+	static char asked_for[BT_MAC_MAX + BT_CODEC_MAX + 16]; // worker only
+	static int tries;
+	char now_for[sizeof(asked_for)] = "";
+	if (info) {
+		snprintf(now_for, sizeof(now_for), "%s %s %u", mac, info->codec, info->rate);
+	}
+	pthread_mutex_lock(&lock);
+	int known = g_rx_codec_count;
+	pthread_mutex_unlock(&lock);
+	if (strcmp(now_for, asked_for) != 0) {
+		snprintf(asked_for, sizeof(asked_for), "%s", now_for);
+		tries = 0;
+		known = 0;
+	}
+	if (info && (known || tries >= RX_CODECS_TRIES)) {
+		return;
+	}
+	tries++;
+
+	char codecs[BT_MAX_CODECS][BT_CODEC_MAX];
+	int count = info ? btstack_codecs_dir(mac, true, codecs, BT_MAX_CODECS, NULL, 0) : 0;
+	pthread_mutex_lock(&lock);
+	for (int i = 0; i < count; i++) {
+		snprintf(g_rx_codecs[i], BT_CODEC_MAX, "%.*s", BT_CODEC_MAX - 1, codecs[i]);
+	}
+	if (count != g_rx_codec_count || count) {
+		g_serial++;
+	}
+	g_rx_codec_count = count;
+	pthread_mutex_unlock(&lock);
 }
 
 static void do_read_receiver(void) {
@@ -2748,6 +3247,7 @@ static void do_read_receiver(void) {
 	btstack_stream_t info;
 	bool sending = btstack_audio_source(mac, sizeof(mac));
 	bool have = sending && btstack_stream_info(mac, true, &info);
+	read_receiver_codecs(mac, have ? &info : NULL);
 
 	// What the sender is doing, read outright: bluez announces every later
 	// change, but nothing has been announced yet at the moment the link comes
@@ -2761,17 +3261,24 @@ static void do_read_receiver(void) {
 		btstack_forget_media();
 	}
 
-	pthread_mutex_lock(&lock);
+	bt_stream_t fresh;
+	memset(&fresh, 0, sizeof(fresh));
 	if (have) {
-		snprintf(g_rx_stream.codec, sizeof(g_rx_stream.codec), "%s", info.codec);
-		g_rx_stream.rate = info.rate;
-		g_rx_stream.channels = info.channels;
-		g_rx_stream.bits = info.bits;
-	} else {
-		memset(&g_rx_stream, 0, sizeof(g_rx_stream));
+		snprintf(fresh.codec, sizeof(fresh.codec), "%s", info.codec);
+		fresh.rate = info.rate;
+		fresh.channels = info.channels;
+		fresh.bits = info.bits;
 	}
+	pthread_mutex_lock(&lock);
+	// The reading is numbered whatever it says: the capture loop waits for one
+	// that came after it asked. The lists' number moves only for a change, or
+	// the page would be drawn again at every reading, once a second.
 	g_rx_serial++;
-	g_serial++;
+	if (strcmp(fresh.codec, g_rx_stream.codec) != 0 || fresh.rate != g_rx_stream.rate ||
+		fresh.channels != g_rx_stream.channels || fresh.bits != g_rx_stream.bits) {
+		g_rx_stream = fresh;
+		g_serial++;
+	}
 	pthread_mutex_unlock(&lock);
 }
 
@@ -2818,10 +3325,12 @@ bool bluetooth_receiver_stream(bt_stream_t *out) {
 	return out->codec[0] != '\0';
 }
 
-// What the phone offered on the link that is up, and which of them it is using.
-// Unlike the headphone direction this is read on the spot rather than cached:
-// the list is only ever wanted while the receiver page is open, and a poll for
-// it would be a D-Bus round trip every half second for nothing.
+// What the phone offered on the link that is up, and which of them it is using,
+// as the worker last read them. Never asked of bluealsa here: this is the
+// interface's thread, the connection holds one call at a time, and a question
+// put while the worker waits for an answer takes that answer away from it --
+// "the GetManagedObjects reply stopped parsing after 0 devices", "bluealsa did
+// not say what it is decoding", or eight seconds of waiting for nothing.
 int bluetooth_receiver_codecs(char out[][BT_CODEC_MAX], int max, char *selected, int selected_size) {
 	if (selected && selected_size) {
 		selected[0] = '\0';
@@ -2830,11 +3339,19 @@ int bluetooth_receiver_codecs(char out[][BT_CODEC_MAX], int max, char *selected,
 		return 0;
 	}
 
-	char mac[BT_MAC_MAX];
-	if (!btstack_audio_source(mac, sizeof(mac))) {
+	if (!btstack_audio_source(NULL, 0)) {
 		return 0;
 	}
-	return btstack_codecs_dir(mac, true, out, max, selected, selected_size ? (size_t)selected_size : 0);
+	pthread_mutex_lock(&lock);
+	int count = g_rx_codec_count < max ? g_rx_codec_count : max;
+	for (int i = 0; i < count; i++) {
+		memcpy(out[i], g_rx_codecs[i], BT_CODEC_MAX);
+	}
+	if (selected && selected_size) {
+		snprintf(selected, (size_t)selected_size, "%s", g_rx_stream.codec);
+	}
+	pthread_mutex_unlock(&lock);
+	return count;
 }
 
 bool bluetooth_receiver_track(bt_track_t *out) {
@@ -2969,7 +3486,9 @@ static bool queue_has(job_type_t type) {
 
 static void post_job(const job_t *job) {
 	pthread_mutex_lock(&lock);
-	bool duplicate = job->type == JOB_REFRESH && queue_has(JOB_REFRESH);
+	// A reading of the receiver's stream too: one still waiting will be made
+	// after it was asked for again, which is all that is asked of it.
+	bool duplicate = (job->type == JOB_REFRESH || job->type == JOB_RX_INFO) && queue_has(job->type);
 	bool queued = duplicate || queue_count < JOB_QUEUE_LEN;
 	if (!duplicate && queued) {
 		queue[(queue_head + queue_count) % JOB_QUEUE_LEN] = *job;
@@ -2995,7 +3514,9 @@ static void restart_bluealsa(const char *why) {
 	pthread_mutex_unlock(&lock);
 
 	fprintf(stderr, "bluetooth: restarting bluealsa: %s\n", why);
+	receiver_state_set(BT_RECEIVER_STARTING);
 	g_bluealsa_restarted = playing[0] != '\0';
+	let_senders_go();
 	stop_process("bluealsa");
 	sleep_ms(300);
 	codec_auto_done[0] = '\0'; // the new daemon negotiates again
@@ -3014,20 +3535,96 @@ static void restart_bluealsa(const char *why) {
 	}
 }
 
-// With the receiver just opened: a phone or a computer already linked to this
-// device found no sink here when it connected, so its A2DP stream is asked for
-// now rather than left to the user to reconnect. Headphones are skipped.
+// Waits for the receiver to be real, when it is wanted: the sink among what
+// bluez offers on this device, which comes after bluealsa's name on the bus.
+// Until then a phone that pairs finds nothing to stream to. What was missing is
+// said when it does not come, as from the outside every case looks the same: a
+// phone that connects and drops.
+#define SINK_REST_MS 300 // for the other codecs' endpoints, which follow the first at once
+
+static void settle_receiver(void) {
+	if (!receiver_profile_wanted()) {
+		return;
+	}
+	// Opened while bluealsa was coming back without the sink, for a receiver
+	// closed a moment before: there is none to wait for in that one, and the
+	// job the opening posted starts the next.
+	if (process_running("bluealsa") && !bluealsa_has_sink()) {
+		return;
+	}
+	low_energy_off("with the receiver opening"); // before a phone is let find this device
+	uint32_t began = now_ms();
+	bool registered = btstack_sink_registered();
+	while (!registered && now_ms() - began < WAIT_SINK_MS) {
+		if (!receiver_profile_wanted() || !bluetooth_still_wanted()) {
+			return; // closed again, or Bluetooth off: nothing to say about it
+		}
+		sleep_ms(100);
+		registered = btstack_sink_registered();
+	}
+	if (registered) {
+		sleep_ms(SINK_REST_MS);
+		receiver_state_set(BT_RECEIVER_READY);
+		fprintf(stderr, "bluetooth: the receiver is ready: bluez offers this device's A2DP sink (%u ms)\n",
+				(unsigned)(now_ms() - began));
+		return;
+	}
+	receiver_state_set(BT_RECEIVER_FAILED);
+	fprintf(stderr,
+			"bluetooth: the receiver did NOT come up: no A2DP sink in bluez after %d ms (bluealsa %s, %s on the "
+			"bus, started %s the sink)\n",
+			WAIT_SINK_MS, process_running("bluealsa") ? "running" : "NOT running",
+			btstack_service_ready("org.bluealsa") ? "is" : "NOT", bluealsa_has_sink() ? "with" : "WITHOUT");
+}
+
+// The receiver opened or closed: bluealsa with the sink, or without it. Closed
+// counts as much as opened when no daemon is running: headphones need one.
+static void do_receiver_profile(void) {
+	bool want = receiver_profile_wanted();
+	trust_refused[0] = '\0';
+	if (!bluetooth_still_wanted()) {
+		return; // the bring-up starts bluealsa as it is wanted then
+	}
+	if (!btstack_adapter_ready()) {
+		receiver_state_set(BT_RECEIVER_FAILED);
+		fprintf(stderr, "bluetooth: the receiver %s with no adapter in bluez; nothing to do it on\n",
+				want ? "opened" : "closed");
+		return;
+	}
+	bool started = false;
+	if (!process_running("bluealsa")) {
+		fprintf(stderr, "bluetooth: bluealsa is not running; starting it: receiver %s\n", want ? "open" : "closed");
+		started = ensure_bluealsa();
+		btstack_refresh_audio();
+	} else if (bluealsa_has_sink() != want) {
+		restart_bluealsa(want ? "receiver open" : "receiver closed");
+		started = true;
+	}
+	settle_receiver();
+	if (want && started && bluetooth_receiver_state() == BT_RECEIVER_READY) {
+		invite_sources();
+	}
+}
+
+// With the receiver just opened: a phone or a computer that was linked to this
+// device, from a visit a moment ago or having found no sink here when it
+// connected, was let go for the restart, and is asked to stream now rather than
+// left to the user to reconnect. Headphones are skipped.
 static void invite_sources(void) {
 	btstack_device_t devices[BT_MAX_DEVICES];
 	int count = btstack_devices(devices, BT_MAX_DEVICES);
-	bool waited = false;
-	for (int i = 0; i < count; i++) {
-		if (!devices[i].connected || devices[i].audio_sink) {
-			continue;
+	if (let_go[0] && (uint32_t)(now_ms() - let_go_at) < ASK_BACK_MS) {
+		char mac[BT_MAC_MAX];
+		snprintf(mac, sizeof(mac), "%s", let_go);
+		let_go[0] = '\0';
+		if (connect_sender(mac)) {
+			return; // one at a time is heard here
 		}
-		if (!waited) {
-			sleep_ms(800); // the new daemon registers its endpoints after its name
-			waited = true;
+	}
+	let_go[0] = '\0';
+	for (int i = 0; i < count; i++) {
+		if (!devices[i].connected || devices[i].audio_sink || only_sends(&devices[i])) {
+			continue;
 		}
 		fprintf(stderr, "bluetooth: asking %s to stream here\n", devices[i].address);
 		btstack_connect_a2dp_source(devices[i].address, CONNECT_TIMEOUT_MS);
@@ -3118,11 +3715,7 @@ static void *bluetooth_worker(void *arg) {
 				break;
 
 			case JOB_SCAN:
-				do_scan();
-				break;
-
-			case JOB_SCAN_STOP:
-				do_scan_stop();
+				do_scan(job.arg_int);
 				break;
 
 			case JOB_REFRESH:
@@ -3161,6 +3754,9 @@ static void *bluetooth_worker(void *arg) {
 				btstack_disconnect(job.mac);
 				set_op(btstack_remove(job.mac) ? BT_OP_OK : BT_OP_FAILED, name);
 				forget_last_device(job.mac);
+				if (strcasecmp(let_go, job.mac) == 0) {
+					let_go[0] = '\0'; // nobody to ask back
+				}
 				refresh_devices();
 				break;
 
@@ -3173,19 +3769,13 @@ static void *bluetooth_worker(void *arg) {
 					char why[48];
 					snprintf(why, sizeof(why), "LDAC %s", bluetooth_ldac_quality());
 					restart_bluealsa(why);
+					settle_receiver();
 				}
 				break;
 
-			case JOB_RECEIVER_PROFILE: {
-				bool want = receiver_profile_wanted();
-				if (process_running("bluealsa") && bluealsa_has_sink() != want) {
-					restart_bluealsa(want ? "receiver open" : "receiver closed");
-					if (want) {
-						invite_sources();
-					}
-				}
+			case JOB_RECEIVER_PROFILE:
+				do_receiver_profile();
 				break;
-			}
 
 			case JOB_DISCOVERABLE:
 				btstack_set_discoverable(job.arg_int != 0);
@@ -3255,6 +3845,7 @@ static void *bluetooth_worker(void *arg) {
 					btstack_refresh_audio();
 				}
 			}
+			low_energy_off("since");
 			refresh_devices();
 		}
 	}
@@ -3321,10 +3912,12 @@ static void set_enabled(bool on, bool remember) {
 	}
 	g_enabled = on;
 	g_busy = true;
+	g_receiver_state = on && g_receiver_profile ? BT_RECEIVER_STARTING : BT_RECEIVER_OFF;
 	if (!on) {
 		g_state = BT_STATE_OFF;
 		g_found_count = 0;
 		g_scanning = false;
+		g_scan_id++;
 		g_serial++;
 
 		// Everything queued concerns a radio that is going off, and whatever the
@@ -3458,20 +4051,28 @@ void bluetooth_scan_start(void) {
 	bool skip = g_scanning || !g_enabled || g_busy;
 	if (!skip) {
 		g_scanning = true;
+		g_scan_id++;
 	}
+	int id = g_scan_id;
 	pthread_mutex_unlock(&lock);
 
 	if (skip) {
 		return;
 	}
 
-	job_t job = {.type = JOB_SCAN};
+	job_t job = {.type = JOB_SCAN, .arg_int = id};
 	post_job(&job);
 }
 
+// Said where the search looks for it, and not posted: the search runs on the
+// worker, and a job behind it would be read only once it was over.
 void bluetooth_scan_stop(void) {
-	job_t job = {.type = JOB_SCAN_STOP};
-	post_job(&job);
+	pthread_mutex_lock(&lock);
+	if (g_scanning) {
+		g_scanning = false;
+		g_scan_id++;
+	}
+	pthread_mutex_unlock(&lock);
 }
 
 bool bluetooth_scan_running(void) {
@@ -3723,11 +4324,22 @@ void bluetooth_set_receiver_profile(bool on) {
 	pthread_mutex_lock(&lock);
 	bool changed = g_receiver_profile != on;
 	g_receiver_profile = on;
+	if (changed) {
+		g_receiver_state = on && g_enabled ? BT_RECEIVER_STARTING : BT_RECEIVER_OFF;
+		g_serial++;
+	}
 	pthread_mutex_unlock(&lock);
 	if (changed) {
 		job_t job = {.type = JOB_RECEIVER_PROFILE};
 		post_job(&job);
 	}
+}
+
+bt_receiver_state_t bluetooth_receiver_state(void) {
+	pthread_mutex_lock(&lock);
+	bt_receiver_state_t state = g_receiver_state;
+	pthread_mutex_unlock(&lock);
+	return state;
 }
 
 void bluetooth_set_codec(const char *codec) {

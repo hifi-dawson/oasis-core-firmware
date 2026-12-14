@@ -67,6 +67,7 @@ enum { BT_DONE_NONE, BT_DONE_OK, BT_DONE_FAILED };
 typedef struct {
     char mac[OASIS_BT_MAC], name[OASIS_BT_NAME];
     bool paired, connected;
+    bool sends;                   /* a phone or a computer: it plays to this player, and is not played to (D376) */
 } OasisBtDevice;
 
 typedef struct {
@@ -82,8 +83,12 @@ typedef struct {
     unsigned serial;              /* bumped whenever either list changes */
 } OasisBt;
 
+/* Whether a phone can stream here yet (D375): the player takes a second or more to offer it, and one that pairs before
+ * finds nothing to play to, drops the link and can remember that. */
+enum { BT_RX_OFF, BT_RX_STARTING, BT_RX_READY, BT_RX_FAILED };
 typedef struct {
     bool on;          /* the page is open: phones may connect and stream */
+    int ready;        /* BT_RX_*: whether they can yet */
     bool active;      /* the stream has been started for a sender */
     bool streaming;   /* and its frames are arriving: the phone is playing */
     bool playing;     /* what the phone says, for the play button */
@@ -145,6 +150,8 @@ extern const OasisBtOps *oasis_bt;
 extern const OasisBtOps oasis_bt_demo;
 void oasis_bt_demo_reset(void);
 extern bool oasis_bt_demo_visible; /* whether other devices would find it (D369) */
+void oasis_bt_demo_receiver(int ready, bool phone); /* what its receiver says from now on, and whether a phone comes by itself (D375) */
+void oasis_bt_demo_again(void);                     /* its readings made again, with nothing new in them */
 
 /* What runs over Wi-Fi, through Sonix's own code: AirPlay (system/remote/airplay.c, a phone playing
  * to this player), Wi-Fi transfer (system/net/wifitransfer.c, the card from a browser), DLNA

@@ -1521,3 +1521,13 @@
 1585=Tutte le playlist qui sono già importate
 1590=Cartelle di Oasis in File
 1591=Libreria, registro di sincronizzazione e backup sulla scheda
+1592=Un telefono o un computer suona su questo lettore: apri Ricevi da un telefono, poi scegli lì questo lettore.
+1593=La ricezione non è partita
+1594=Preparazione
+1595=Il Bluetooth è spento
+1596=Spegni e riaccendi il Bluetooth, poi riapri questa pagina.
+1597=Qualche secondo. I telefoni troveranno questo lettore quando sarà pronto.
+1598=Accendilo per ricevere da un telefono.
+1599=I MIEI TELEFONI E COMPUTER
+1600=Tocca per connetterlo
+1601=Abbinato a %s

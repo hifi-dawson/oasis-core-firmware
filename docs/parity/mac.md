@@ -253,7 +253,7 @@ or with a player. beta = README still labels it beta (in the main app since 2026
 | Contact for MusicBrainz | setting | text; empty | used | `musicBrainzContact` |
 | Tag backups (list, undo) | feature | — | used | |
 | Replay gain › Measure Now / Stop | feature | — | used | D148, D149 |
-| Measure on its own | setting | When plugged in / Always / Off; When plugged in | used | `rgMeasure` |
+| Measure on its own | setting | When plugged in / Always / Off; Off (decided 2026-12-13, not merged yet: `main` at a944948 still has When plugged in) | used | `rgMeasure` |
 | Save measured values | setting | In Oasis's database / In the music files; database | used | `rgSaveTo` |
 | Redo what's missing / Measure everything | feature | asks first | used | D161 |
 | Statistics | feature | totals, formats, rates, word lengths, missing files | used | Mac addition |

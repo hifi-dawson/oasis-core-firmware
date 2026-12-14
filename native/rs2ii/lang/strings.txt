@@ -1589,3 +1589,13 @@ Every playlist here is already imported
 %s, %d couldn't be read
 Oasis's folders in Files
 Its library, sync record and backups on the card
+A phone or computer plays to this player: open Receive from a phone, then choose this player on it.
+Receiving did not start
+Getting ready
+Bluetooth is off
+Switch Bluetooth off and on, then open this page again.
+A few seconds. Phones can find this player once it is ready.
+Switch it on to receive from a phone.
+MY PHONES AND COMPUTERS
+Tap to connect it
+Paired with %s

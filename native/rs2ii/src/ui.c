@@ -721,7 +721,14 @@ static lv_obj_t *firmware_fill;
 static bool notice_waits;
 static char notice_sub[240]; /* a sync's counts, in any language (D224) */
 static bool notice_long;     /* one with more to read: a sync's (D224) */
-#define NOTICE_LONG_MS 5000
+static enum { NOTICE_TOLD, NOTICE_DRAWN, NOTICE_SEEN } notice_at; /* its time starts with the first frame that shows it (D373) */
+static unsigned notice_frame;  /* the frames shown when it was drawn */
+/* How long a notice stays, by what there is to read (D373). */
+#define NOTICE_MS 5000
+#define NOTICE_LONG_MS 7000 /* a sync's, at the least */
+#define NOTICE_MOST_MS 10000
+#define NOTICE_FREE 25   /* characters read within NOTICE_MS */
+#define NOTICE_CHAR_MS 70 /* each one past them */
 static int notice_icon;
 static uint32_t bg, surface, raised, ink, muted, faint, accent, soft, on_accent, line, danger;
 void (*oasis_flip_hook)(bool flipped);
@@ -801,14 +808,39 @@ static void colors(void) {
     line = t->line;
     danger = t->danger; /* for what cannot be undone */
 }
+/* The characters of s, by UTF-8 and not by byte; a Chinese, Japanese or Korean one counts as two, as it says more. */
+static uint32_t reading_length(const char *s) {
+    uint32_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p;) {
+        uint32_t c = *p++;
+        int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+        c &= more == 3 ? 0x07 : more == 2 ? 0x0F : more == 1 ? 0x1F : 0xFF;
+        for (; more && (*p & 0xC0) == 0x80; more--) /* one cut short ends where it is cut */
+            c = c << 6 | (*p++ & 0x3F);
+        n += (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xF900 && c <= 0xFAFF) ||
+                     (c >= 0xFF00 && c <= 0xFF60) || (c >= 0x20000 && c <= 0x3FFFF)
+                 ? 2
+                 : 1;
+    }
+    return n;
+}
+/* The time the notice there is now gets, from the first frame that shows it (D373). */
+static uint32_t notice_time(void) {
+    uint32_t n = reading_length(notice) + reading_length(notice_sub);
+    uint32_t ms = NOTICE_MS + (n > NOTICE_FREE ? (n - NOTICE_FREE) * NOTICE_CHAR_MS : 0);
+    if (notice_long && ms < NOTICE_LONG_MS)
+        ms = NOTICE_LONG_MS;
+    return ms < NOTICE_MOST_MS ? ms : NOTICE_MOST_MS;
+}
 /* A notice: a card above the foot of the screen, an icon, a line and maybe a second. */
 static void tell_with(const char *text, const char *sub, int icon) {
     snprintf(notice, sizeof(notice), "%s", text);
     snprintf(notice_sub, sizeof(notice_sub), "%s", sub ? sub : "");
     notice_icon = icon;
-    notice_until = lv_tick_get() + (sub && sub[0] ? 2400 : 1800);
     notice_long = false;
+    notice_until = lv_tick_get() + notice_time();
     notice_waits = false;
+    notice_at = NOTICE_TOLD;
     pending = true;
 }
 static void tell(const char *text) {
@@ -10872,13 +10904,14 @@ static void quick_controls(void) {
     lv_obj_set_style_bg_color(slider, lv_color_hex(accent), LV_PART_KNOB);
     lv_obj_set_style_pad_all(slider, 8, LV_PART_KNOB);
     lv_obj_add_event_cb(slider, brightness_preview, LV_EVENT_VALUE_CHANGED, NULL);
-    if (POCKET) { /* Home and Close as buttons, beside the swipe up that closes it */
-        int by = SCREEN_H - 12 - 36 - 6, bw = (SCREEN_W - 24 - 8) / 2;
-        lv_obj_t *home = button(sheet, T("Home"), 12, by, bw, 36, A_HOME, 0);
-        lv_obj_t *close = button(sheet, T("Close"), 12 + bw + 8, by, bw, 36, A_CLOSE, 0);
-        for (lv_obj_t *b = home; b; b = b == home ? close : NULL) {
-            lv_obj_set_style_bg_color(b, lv_color_hex(raised), 0);
-            lv_obj_set_style_radius(b, 10, 0);
+    if (POCKET) { /* Home and Close as buttons, beside the swipe up that closes it; over Home, Close alone (D374) */
+        bool to_home = route.page != HOME;
+        int by = SCREEN_H - 12 - 36 - 6, bw = to_home ? (SCREEN_W - 24 - 8) / 2 : SCREEN_W - 24;
+        lv_obj_t *foot[] = {button(sheet, T("Close"), SCREEN_W - 12 - bw, by, bw, 36, A_CLOSE, 0),
+                            to_home ? button(sheet, T("Home"), 12, by, bw, 36, A_HOME, 0) : NULL};
+        for (int i = 0; i < 2 && foot[i]; i++) {
+            lv_obj_set_style_bg_color(foot[i], lv_color_hex(raised), 0);
+            lv_obj_set_style_radius(foot[i], 10, 0);
         }
     }
     lv_obj_t *handle = POCKET ? box(sheet, (SCREEN_W - 40) / 2, SHADE_HEIGHT - 8, 40, 4, muted)
@@ -11229,7 +11262,8 @@ static void modal_ui(void) {
         if (SW > 120 && !fitting(heading, caption, NULL, 280 - SW)) /* a size further at the M1 Plus's 320 (D201) */
             f = tiny;
         label(sheet, heading, 20, 22 + (lv_font_get_line_height(bold) - lv_font_get_line_height(f)) / 2, (280 - SW), f, ink);
-        icon_button(sheet, IC_HOME, (308 - SW), 12, 52, 48, A_HOME, 0, ink);
+        if (route.page != HOME) /* over Home it would only close the sheet, as the x does (D374) */
+            icon_button(sheet, IC_HOME, (308 - SW), 12, 52, 48, A_HOME, 0, ink);
         button(sheet, "x", (368 - SW), 12, 52, 48, A_CLOSE, 0);
     } else if (modal != CONTEXT && modal != PLAYLIST_PICKER && modal != NOW_SHEET && modal != HOME_MENU) /* the track is Now Playing's own; the menu is Home's */
         sheet_head(24, heading, modal == PLAYLIST_COVER ? item_name(context) : modal == WIFI_SYNC_PAIR ? T("Asks to pair") : modal == SHARED_PAIR ? picks_pair_sub() : "", false);
@@ -12690,6 +12724,10 @@ static void build_screen(bool activate) {
         card_shape(n);
         lv_obj_set_clickable(n, false);
         toast = n;
+        if (notice_at == NOTICE_TOLD) {
+            notice_at = NOTICE_DRAWN;
+            notice_frame = oasis_frames_shown;
+        }
         icon_tile(n, notice_icon, 16, 18);
         bool two = notice_sub[0] != 0;
         lv_obj_t *words = label(n, notice, 70, two ? 12 : (76 - lv_font_get_line_height(normal)) / 2, (346 - WD), normal, ink);
@@ -15946,8 +15984,12 @@ bool oasis_update(unsigned left) {
             }
         }
     }
+    if (notice[0] && notice_at == NOTICE_DRAWN && toast && oasis_frames_shown != notice_frame) {
+        notice_at = NOTICE_SEEN;
+        notice_until = lv_tick_get() + notice_time();
+    }
     if (notice[0] && notice_waits && modal)
-        notice_until = lv_tick_get() + (notice_long ? NOTICE_LONG_MS : 2400);
+        notice_until = lv_tick_get() + notice_time();
     else if (notice[0] && notice_waits && !toast && !pending)
         pending = true; /* it is drawn with the page, and a sheet going does not redraw that */
     if (notice[0] && lv_tick_get() >= notice_until) {
@@ -16446,7 +16488,7 @@ void oasis_sync_done(const char *computer, int copied, int replaced, int removed
         snprintf(sub, sizeof(sub), "%s", T("Nothing needed changing"));
     tell_with(title, sub, IC_CARD);
     notice_long = true;
-    notice_until = lv_tick_get() + NOTICE_LONG_MS;
+    notice_until = lv_tick_get() + notice_time();
 }
 void oasis_lock_notice(bool locked) {
     tell_with(locked ? T("Buttons locked") : T("Buttons unlocked"), locked ? (oasis.fn_action == FN_LOCK_KEYS ? T("Slide Fn to unlock them") : T("Key lock in the pull-down unlocks them")) : NULL, IC_LOCK);
@@ -16824,6 +16866,20 @@ static lv_obj_t *find_shown(lv_obj_t *p, const char *s) {
     }
     for (unsigned i = 0; i < lv_obj_get_child_count(p); i++) {
         lv_obj_t *f = find_shown(lv_obj_get_child(p, i), s);
+        if (f)
+            return f;
+    }
+    return NULL;
+}
+/* The button that does this action, for one with an icon and no words. */
+static lv_obj_t *find_action(lv_obj_t *p, int a) {
+    for (uint32_t i = 0; i < lv_obj_get_event_count(p); i++) {
+        lv_event_dsc_t *d = lv_obj_get_event_dsc(p, i);
+        if (lv_event_dsc_get_cb(d) == event && (int)((uintptr_t)lv_event_dsc_get_user_data(d) >> 24) == a)
+            return p;
+    }
+    for (unsigned i = 0; i < lv_obj_get_child_count(p); i++) {
+        lv_obj_t *f = find_action(lv_obj_get_child(p, i), a);
         if (f)
             return f;
     }
@@ -19547,9 +19603,14 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     assert(find_text(root, "Replay gain") && !find_text(root, "Measure while charging"));
     action(A_PAGE, REPLAY_GAIN_PAGE);
     oasis_update(38);
-    assert(route.page == REPLAY_GAIN_PAGE && find_text(root, "12 tracks without replay gain") && find_text(root, "12 tracks to measure at the next charge"));
+    /* Measuring by itself is off until it is turned on (D378). */
+    assert(!oasis.rg_measure && route.page == REPLAY_GAIN_PAGE && find_text(root, "12 tracks without replay gain") &&
+           find_text(root, "Measuring by itself is off"));
     assert(find_text(root, "Measure while charging") && find_text(root, "In Oasis's database") && find_text(root, "Redo what's missing"));
     capture("replay-gain.ppm");
+    action(A_RG_MEASURE, 0);
+    oasis_update(38);
+    assert(oasis.rg_measure && find_text(root, "12 tracks to measure at the next charge"));
     lib_demo_rg = (LibRg){.charging = true, .measuring = true, .known = true, .missing = 1, .left = 1};
     lv_tick_inc(1001);
     oasis_update(38);
@@ -19588,6 +19649,9 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     action(A_RG_SAVE, 0);
     oasis_update(38);
     assert(lib_demo_rg.rescan == LIB_RG_NONE && !oasis.rg_files && find_text(root, "Redo what's missing"));
+    action(A_RG_MEASURE, 0); /* as it was found */
+    oasis_update(38);
+    assert(!oasis.rg_measure);
     lib_demo_rg = (LibRg){.known = true, .tracks = 50, .missing = 12, .measured = 3, .silent = 1, .left = 12};
     action(A_BACK, 0);
     oasis_update(38);
@@ -22105,9 +22169,28 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_update(38);
         finish_test_shade();
         assert(find_text(sheet, "Settings"));
-        action(A_CLOSE, 0);
+        /* Over Home no Home button, and the x closes the sheet back to it (D374). */
+        assert(route.page == HOME && !find_action(sheet, A_HOME) && find_action(sheet, A_CLOSE));
+        lv_obj_update_layout(sheet);
+        int x_over_home = lv_obj_get_x(find_action(sheet, A_CLOSE));
+        lv_obj_send_event(find_action(sheet, A_CLOSE), LV_EVENT_SHORT_CLICKED, NULL);
+        assert(shade_settling); /* with its slide */
         oasis_update(38);
         finish_test_shade();
+        assert(modal == NONE && route.page == HOME);
+        /* From another page it is there and goes Home, the x where it was. */
+        action(A_NAV, NAV_ALBUMS);
+        oasis_update(38);
+        action(A_SHADE, 0);
+        oasis_update(38);
+        finish_test_shade();
+        assert(route.page == ALBUMS && modal == SHADE && find_action(sheet, A_HOME));
+        lv_obj_update_layout(sheet);
+        assert(lv_obj_get_x(find_action(sheet, A_CLOSE)) == x_over_home);
+        lv_obj_send_event(find_action(sheet, A_HOME), LV_EVENT_SHORT_CLICKED, NULL);
+        oasis_update(38);
+        finish_test_shade();
+        assert(modal == NONE && route.page == HOME);
     }
     action(A_CONTEXT, packed((Item){ITEM_TRACK, 0}));
     oasis_update(38);
@@ -22178,6 +22261,12 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         model_init(&copy);
         prefs_read(&copy, a);
         assert(copy.artists_all);
+        /* Measuring replay gain by itself: off at first, and a saved choice kept either way (D378). */
+        assert(!fresh.rg_measure && prefs_write(&fresh, a, sizeof(a)) > 0 && strstr(a, "\nrg_measure=0\n"));
+        prefs_read(&fresh, "version=13\nrg_measure=1\n");
+        assert(fresh.rg_measure && prefs_write(&fresh, a, sizeof(a)) > 0 && strstr(a, "\nrg_measure=1\n"));
+        prefs_read(&fresh, "version=13\nrg_measure=0\n");
+        assert(!fresh.rg_measure);
         /* Screen off: seconds or minutes, typed or slid, held to the range, and off. */
         int before = oasis.screen_off;
         action(A_SCREEN_OFF, 0);
@@ -23268,6 +23357,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             oasis_update(38);
         }
         assert(!strcmp(notice, "Settings restored from the card") && !find_text(root, notice));
+        assert(notice_until - lv_tick_get() == 5000 + 6 * 70); /* its whole time still to come (D373) */
         action(A_CLOSE, 0);
         for (int i = 0; i < 40; i++) { /* as a real close goes, with nothing else asking for a redraw */
             lv_tick_inc(16);
@@ -23276,7 +23366,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(modal == NONE && find_text(root, "Settings restored from the card"));
         notice_until += 3000; /* the picture's own 2 s go by */
         capture("settings-back.ppm");
-        for (int i = 0; i < 40; i++) {
+        for (int i = 0; i < 90; i++) {
             lv_tick_inc(100);
             oasis_update(38);
         }
@@ -23284,13 +23374,58 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         /* One that does not wait is gone with its time, as ever. */
         oasis_notice("Charging: the session goes on");
         assert(oasis_offer_card() && modal == CARD_ASK);
-        for (int i = 0; i < 30; i++) {
+        for (int i = 0; i < 50; i++) {
+            lv_tick_inc(100);
+            oasis_update(38);
+        }
+        assert(notice[0]); /* 29 characters: 5.28 s (D373) */
+        for (int i = 0; i < 5; i++) {
             lv_tick_inc(100);
             oasis_update(38);
         }
         assert(!notice[0]);
         action(A_CLOSE, 0);
         oasis_update(38);
+        /* Its time starts once it is on the screen, not as it is told (D373): the first frame after a start took
+         * the R3 Pro II most of two seconds, out of a sync's seven. Only once: no later frame adds to it. */
+        oasis_sync_done("", 0, 0, 0, 0, 0, 0);
+        oasis_update(38); /* drawn, and not shown yet */
+        assert(find_text(root, notice));
+        lv_tick_inc(1700);
+        oasis_update(38);
+        assert(notice_until - lv_tick_get() == 5300);
+        oasis_frames_shown++;
+        oasis_update(38);
+        assert(notice_until - lv_tick_get() == 7000);
+        for (int i = 0; i < 69; i++) {
+            lv_tick_inc(100);
+            oasis_frames_shown++;
+            if (i == 30)
+                render(); /* a page drawn again under it */
+            oasis_update(38);
+        }
+        assert(notice[0] && notice_until - lv_tick_get() == 100);
+        lv_tick_inc(100);
+        oasis_update(38);
+        assert(!notice[0]);
+        /* A notice's time by its length, both lines, by character (D373): the shortest, one between, a Chinese one,
+         * and the most. A newer one takes an older one's place at once, with its own time. */
+        tell("Mono on");
+        assert(notice_until - lv_tick_get() == 5000);
+        tell_with("1234567890123", "123456789012", IC_INFO); /* 25: the last with nothing added */
+        assert(notice_until - lv_tick_get() == 5000);
+        tell("2 playlists imported, 1 skipped");
+        assert(notice_until - lv_tick_get() == 5000 + 6 * 70);
+        tell_with("2 playlists imported", "1 skipped \xc2\xb7 \xc3\xa9", IC_INFO); /* 20 and 13, not their 35 bytes */
+        assert(notice_until - lv_tick_get() == 5000 + 8 * 70);
+        tell("\xe5\xb7\xb2\xe5\xaf\xbc\xe5\x85\xa5\xe5\xb7\xb2\xe5\xaf\xbc\xe5\x85\xa5\xe5\xb7\xb2\xe5\xaf\xbc\xe5\x85\xa5\xe5\xb7\xb2\xe5\xaf\xbc\xe5\x85\xa5\xe5\xb7\xb2");
+        assert(notice_until - lv_tick_get() == 5000 + 70); /* 13, as 26 */
+        tell_with("A notice with a great deal in it to be read, well past any other there is",
+                  "And a second line of it that goes on for as long as the first one did", IC_INFO);
+        assert(notice_until - lv_tick_get() == 10000);
+        tell("Mono off");
+        assert(!strcmp(notice, "Mono off") && !notice_sub[0] && notice_until - lv_tick_get() == 5000);
+        notice[0] = 0;
         /* Asked with a computer on the cable, once, and not over another sheet. */
         assert(oasis_offer_card() && modal == CARD_ASK);
         assert(!oasis_offer_card());
@@ -23335,7 +23470,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_sync_done("Test\xe2\x80\x99s Mac", 12, 2, 1, 3, 27, 0);
         assert(strstr(notice, "Oasis") && strstr(notice, "Test\xe2\x80\x99s Mac"));
         assert(strstr(notice_sub, "12") && strstr(notice_sub, "27") && !strstr(notice_sub, "favorite"));
-        assert(notice_long && notice_until - lv_tick_get() > 2400);
+        assert(notice_long && notice_until - lv_tick_get() == 10000); /* as much as there can be (D373) */
         render();
         assert(find_text(root, notice_sub));
         capture("sync-done.ppm");
@@ -23343,6 +23478,13 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(!strcmp(notice, T("Synced with Oasis")) && strstr(notice_sub, "1"));
         oasis_sync_done(NULL, 0, -1, 0, -1, 0, 0);
         assert(!strcmp(notice_sub, T("Nothing needed changing")));
+        assert(notice_until - lv_tick_get() == 7000); /* 40 characters would give 6.05 s: a sync's least (D373) */
+        oasis_notice_wait(); /* and behind a sheet, the same */
+        modal = SCAN_ASK;
+        lv_tick_inc(3000);
+        oasis_update(38);
+        assert(notice_until - lv_tick_get() == 7000);
+        modal = NONE;
         /* An update a sync brought is told once the sync's own notice is over, and not behind a sheet (D330). */
         assert(!oasis_notice_free());
         notice[0] = 0;
@@ -25836,6 +25978,93 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(oasis_bt->airpods(&p) && (p.cycle & OASIS_AIRPODS_CYCLE_ADAPTIVE));
         action(A_BACK, 0);
         oasis_update(38);
+        /* A phone paired from here: paired, and no more claimed. On its page no Connect, which could only fail: the way to
+         * the receiver, which takes what it plays (D376). */
+        notice[0] = 0;
+        for (int i = 0; i < bt_found_count; i++)
+            if (!strcmp(bt_found_list[i].name, "Galaxy S26"))
+                action(A_BT_FOUND, i);
+        oasis_update(38);
+        oasis_update(38);
+        assert(find_text(root, "Paired with Galaxy S26") && !find_text(root, "Connected to Galaxy S26"));
+        notice[0] = 0;
+        for (int i = 0; i < bt_paired_count; i++)
+            if (!strcmp(bt_paired_list[i].name, "Pixel 9 Pro"))
+                action(A_BT_PAIRED, i);
+        oasis_update(38);
+        assert(route.page == BT_DEVICE && find_text(root, "Pixel 9 Pro") && find_text(root, "Receive from a phone") &&
+               !find_text(root, "Connect") && find_text(root, "Forget this device"));
+        capture("bt-phone.ppm");
+        for (int l = 0; getenv("OASIS_TEST_ALL_WORDS") && l < WORD_LANGUAGE_COUNT; l++) {
+            word_language = &WORD_LANGUAGES[l];
+            render();
+            lv_obj_update_layout(root);
+            assert(!cut_labels(body, "a phone's page"));
+        }
+        word_language = NULL;
+        render();
+        /* The receiver before it can take a stream: not found by others, and nobody told to choose this player (D375). */
+        oasis_bt_demo_receiver(BT_RX_STARTING, false);
+        action(A_BT_RECEIVER, 0);
+        for (int i = 0; i < 4; i++) {
+            oasis_update(38);
+            assert(!oasis_bt_demo_visible);
+        }
+        assert(route.page == BT_RECEIVER && find_text(root, "Getting ready") && !find_text(root, "Waiting for a phone or computer") &&
+               !find_text(root, "On the phone, choose HiBy R1 in its Bluetooth settings.") && !find_text(root, "MY PHONES AND COMPUTERS"));
+        capture("bt-receiver-starting.ppm");
+        oasis_bt_demo_receiver(BT_RX_FAILED, false);
+        oasis_update(38);
+        oasis_update(38);
+        assert(!oasis_bt_demo_visible && find_text(root, "Receiving did not start"));
+        capture("bt-receiver-failed.ppm");
+        /* Ready: found, and the phones it knows are there to be asked, not its headphones. */
+        oasis_bt_demo_receiver(BT_RX_READY, false);
+        oasis_update(38);
+        oasis_update(38);
+        assert(oasis_bt_demo_visible && find_text(root, "Waiting for a phone or computer") &&
+               find_text(root, "On the phone, choose HiBy R1 in its Bluetooth settings.") && find_text(root, "MY PHONES AND COMPUTERS") &&
+               find_text(root, "Pixel 9 Pro") && find_text(root, "Galaxy S26") && !find_text(root, "Car Stereo"));
+        capture("bt-receiver-ready.ppm");
+        assert(rx_shown.phone_count == 2 && !strcmp(rx_shown.phones[0].name, "Pixel 9 Pro"));
+        if (getenv("OASIS_TEST_ALL_WORDS")) { /* on the PC: each of these in full in every language */
+            static const int STATES[] = {BT_RX_STARTING, BT_RX_FAILED, BT_RX_READY};
+            for (int l = 0; l < WORD_LANGUAGE_COUNT; l++) {
+                word_language = &WORD_LANGUAGES[l];
+                for (int i = 0; i < 3; i++) {
+                    oasis_bt_demo_receiver(STATES[i], false);
+                    render();
+                    lv_obj_update_layout(root);
+                    assert(!cut_labels(body, "receiving")); /* the page, not its heading */
+                    if (i == 2 && !strcmp(word_language->code, "de"))
+                        capture("bt-receiver-ready-de.ppm");
+                }
+            }
+            word_language = NULL;
+            render();
+            oasis_update(38);
+        }
+        action(A_BT_CONNECT, 0);
+        oasis_update(38);
+        oasis_update(38);
+        assert(find_text(root, "Connected to Pixel 9 Pro") && find_text(root, "Teardrop") && !find_text(root, "MY PHONES AND COMPUTERS"));
+        /* A reading with nothing new in it, as comes once a second, draws nothing; a new title draws it once. */
+        unsigned drawn = rx_drawn;
+        for (int i = 0; i < 30; i++) {
+            oasis_bt_demo_again();
+            oasis_update(38);
+        }
+        assert(rx_drawn == drawn);
+        action(A_NEXT, 0);
+        for (int i = 0; i < 5; i++)
+            oasis_update(38);
+        assert(rx_drawn == drawn + 1 && find_text(root, "Inertia Creeps"));
+        action(A_BACK, 0);
+        oasis_update(38);
+        assert(route.page == BT_DEVICE && !oasis_bt_demo_visible);
+        action(A_BACK, 0);
+        oasis_update(38);
+        oasis_bt_demo_receiver(BT_RX_READY, true);
         /* The receiver: a phone connects, plays here, and the player's play and next go to it. */
         notice[0] = 0;
         action(A_BT_RECEIVER, 0);
@@ -27837,6 +28066,19 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_update(38);
         printf("OASIS_V1_PAGE %s low=%d\n", "v1-shade.ppm", low_overflow("v1-shade.ppm"));
         capture("v1-shade.ppm");
+        /* Over Home, Close alone, the row's width; from another page Home beside it (D374). */
+        lv_obj_update_layout(sheet);
+        assert(!find_action(sheet, A_HOME) && lv_obj_get_width(find_action(sheet, A_CLOSE)) == SCREEN_W - 24 &&
+               lv_obj_get_x(find_action(sheet, A_CLOSE)) == 12);
+        route.page = ALBUMS;
+        render();
+        oasis_update(38);
+        lv_obj_update_layout(sheet);
+        assert(find_action(sheet, A_HOME) && lv_obj_get_x(find_action(sheet, A_HOME)) == 12 &&
+               lv_obj_get_width(find_action(sheet, A_HOME)) == 104 && lv_obj_get_width(find_action(sheet, A_CLOSE)) == 104 &&
+               lv_obj_get_x(find_action(sheet, A_CLOSE)) == 124);
+        capture("v1-shade-albums.ppm");
+        route.page = HOME;
         modal = NONE;
         context = (Item){ITEM_TRACK, lib->now_track()};
         modal = CONTEXT;

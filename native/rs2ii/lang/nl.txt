@@ -1511,3 +1511,13 @@
 1585=Alle lijsten hier zijn al geïmporteerd
 1590=Mappen van Oasis in Bestanden
 1591=De bibliotheek, het synclogboek en de back-ups op de kaart
+1592=Een telefoon of computer speelt op deze speler: open Ontvangen van een telefoon en kies daar deze speler.
+1593=Ontvangen is niet gestart
+1594=Wordt voorbereid
+1595=Bluetooth is uit
+1596=Zet Bluetooth uit en weer aan en open deze pagina opnieuw.
+1597=Een paar seconden. Telefoons vinden deze speler zodra hij klaar is.
+1598=Zet het aan om van een telefoon te ontvangen.
+1599=MIJN TELEFOONS EN COMPUTERS
+1600=Tik om te verbinden
+1601=Gekoppeld met %s

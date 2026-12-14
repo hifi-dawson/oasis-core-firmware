@@ -145,7 +145,7 @@ Source: oasis-core, read 2026-11-14 from the C source, not only the docs.
 | Stay paused when skipping | setting | on/off; on | yes | yes | yes | yes | yes | D128 |
 | Volume at start | setting | Last used, 10, 20, 30, 40, 50 %; Last used | yes | yes | yes | yes | yes | Music settings › Volume; Oasis alone only. D168 |
 | Replay gain mode | setting | Off / Track / Album / Track when shuffled; engine's default | yes | yes | yes | yes | yes | Replay gain page, with a Pre-amp of -12 to +12 dB. D114, D149, D287 |
-| Measure while charging | setting | on/off; on | yes | yes | yes (a WAV too, D239) | untested | untested | D148; tried on RS2 II and R1 |
+| Measure while charging | setting | on/off; off | yes | yes | yes (a WAV too, D239) | untested | untested | D148; tried on RS2 II and R1. Off at first since D378 (2026-12-13), a saved setting kept; the new default not tried on a player |
 | Save measured values | setting | In Oasis's database / In the music files (FLAC, MP3); database | yes | yes | untested | untested | untested | D149 |
 | Redo what's missing / Measure everything / Stop the rescan | feature | — | yes | yes | untested | untested | untested | D149 |
 | Shuffle, Repeat (Off/All/One) | feature | — | yes | yes | yes | yes | yes | |

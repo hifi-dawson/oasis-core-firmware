@@ -1519,3 +1519,13 @@
 1585=Wszystkie playlisty tutaj są już zaimportowane
 1590=Foldery Oasis w Plikach
 1591=Biblioteka, zapis synchronizacji i kopie zapasowe na karcie
+1592=Telefon lub komputer gra na tym odtwarzaczu: otwórz Odbieraj z telefonu, a potem wybierz na nim ten odtwarzacz.
+1593=Odbiór się nie rozpoczął
+1594=Przygotowywanie
+1595=Bluetooth jest wyłączony
+1596=Wyłącz i włącz Bluetooth, a potem otwórz tę stronę ponownie.
+1597=Kilka sekund. Telefony znajdą ten odtwarzacz, gdy będzie gotowy.
+1598=Włącz go, aby odbierać z telefonu.
+1599=MOJE TELEFONY I KOMPUTERY
+1600=Dotknij, aby połączyć
+1601=Sparowano z %s

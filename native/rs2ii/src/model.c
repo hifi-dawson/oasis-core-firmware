@@ -28,7 +28,6 @@ void model_init(Model *m) {
     m->album_unshuffles = true;
     m->skip_stays_paused = true;
     m->volume_touch = true;
-    m->rg_measure = true;
     m->backup_library = m->backup_daily = true;
     m->playlist_files = true;
     m->darwin_card = true;

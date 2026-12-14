@@ -1518,3 +1518,13 @@
 1585=Všechny playlisty tady už jsou importované
 1590=Složky Oasis v Souborech
 1591=Knihovna, záznam synchronizace a zálohy na kartě
+1592=Telefon nebo počítač hraje do tohoto přehrávače: otevřete Přijímat z telefonu a pak v něm vyberte tento přehrávač.
+1593=Příjem se nespustil
+1594=Připravuje se
+1595=Bluetooth je vypnutý
+1596=Vypněte a zapněte Bluetooth a otevřete tuto stránku znovu.
+1597=Několik sekund. Telefony najdou tento přehrávač, až bude připraven.
+1598=Zapněte ho, abyste mohli přijímat z telefonu.
+1599=MOJE TELEFONY A POČÍTAČE
+1600=Klepnutím připojíte
+1601=Spárováno s %s

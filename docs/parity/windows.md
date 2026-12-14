@@ -159,7 +159,7 @@ docs. Compared in Part B with `the Mac app` at origin/main `8fb9eb2`.
 | Replay gain | setting | Off / Track / Album / Track when shuffled; **Off** | built | Replay gain › Playback. `replayGain`. Works with Bit-perfect off |
 | Pre-amp | setting | −12 to +12 dB, step 0.5; **0** | built | Replay gain (when not Off). `replayGainPreamp` |
 | Tracks without replay gain | feature | count; Measure now, Stop | built | Replay gain. Core/ReplayGain/ReplayGainPass.cs. BS.1770-4; median 0.003 dB from the files' tags |
-| Measure on its own | setting | When plugged in / Always / Off; **When plugged in** | built | Replay gain › Measuring. `rgMeasure` |
+| Measure on its own | setting | When plugged in / Always / Off; **Off** | built | Replay gain › Measuring. `rgMeasure`. Off since PR 242 (merged 2026-12-13, not released then); a saved setting kept |
 | Save measured values | setting | In Oasis's database / In the music files; **database** | built | Replay gain › Measuring. `rgSaveTo` |
 | Redo what's missing | feature | action | built | Replay gain › Rescan |
 | Measure everything | feature | action, asked first | built | Replay gain › Rescan |

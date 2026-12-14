@@ -1526,3 +1526,13 @@
 1585=Todas las listas de aquí ya están importadas
 1590=Carpetas de Oasis en Archivos
 1591=Su biblioteca, registro de sincronización y copias en la tarjeta
+1592=Un teléfono o un ordenador suena en este reproductor: abre Recibir de un teléfono y elige en él este reproductor.
+1593=La recepción no se inició
+1594=Preparando
+1595=Bluetooth está apagado
+1596=Apaga y enciende Bluetooth y vuelve a abrir esta página.
+1597=Unos segundos. Los teléfonos encontrarán este reproductor cuando esté listo.
+1598=Enciéndelo para recibir de un teléfono.
+1599=MIS TELÉFONOS Y ORDENADORES
+1600=Toca para conectarlo
+1601=Emparejado con %s

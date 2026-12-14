@@ -1525,3 +1525,13 @@
 1585=Toutes les playlists ici sont déjà importées
 1590=Dossiers d'Oasis dans Fichiers
 1591=Sa bibliothèque, son suivi de synchro et ses sauvegardes sur la carte
+1592=Un téléphone ou un ordinateur joue sur ce baladeur : ouvrez Recevoir d'un téléphone, puis choisissez-y ce baladeur.
+1593=La réception n'a pas démarré
+1594=Préparation
+1595=Bluetooth est désactivé
+1596=Désactivez puis réactivez Bluetooth, et rouvrez cette page.
+1597=Quelques secondes. Les téléphones trouveront ce baladeur une fois qu'il sera prêt.
+1598=Activez-le pour recevoir d'un téléphone.
+1599=MES TÉLÉPHONES ET ORDINATEURS
+1600=Touchez pour connecter
+1601=Jumelé avec %s

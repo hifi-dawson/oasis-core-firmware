@@ -429,6 +429,8 @@ static void read_device_props(dbus_reader_t *r, btstack_device_t *dev) {
 					}
 					if (strcasecmp(uuid, UUID_A2DP_SINK) == 0) {
 						dev->audio_sink = true;
+					} else if (strcasecmp(uuid, UUID_A2DP_SOURCE) == 0) {
+						dev->audio_source = true;
 					}
 				}
 			}
@@ -801,6 +803,7 @@ void btstack_close(void) {
 	dbus_conn_t *c = conn;
 	conn = NULL;
 	pcm_count = 0;
+	rx_count = 0;
 	pthread_mutex_unlock(&lock);
 	if (c) {
 		dbus_disconnect(c);
@@ -910,6 +913,38 @@ bool btstack_set_powered(bool on) {
 
 bool btstack_get_powered(bool *out) {
 	return get_bool_property(BLUEZ_ADAPTER_PATH, BLUEZ_ADAPTER_IFACE, "Powered", out);
+}
+
+bool btstack_sink_registered(void) {
+	pthread_mutex_lock(&lock);
+	dbus_conn_t *c = conn;
+	pthread_mutex_unlock(&lock);
+	if (!c) {
+		return false;
+	}
+	dbus_writer_t *w = dbus_call_begin(c, BLUEZ_SERVICE, BLUEZ_ADAPTER_PATH, PROPS_IFACE, "Get", "ss");
+	dbus_w_string(w, BLUEZ_ADAPTER_IFACE);
+	dbus_w_string(w, "UUIDs");
+	if (!dbus_call_send(c, CALL_MS, NULL, 0)) {
+		return false;
+	}
+	dbus_reader_t r;
+	dbus_reply_reader(c, &r);
+	char sig[16];
+	dbus_array_iter_t uuids;
+	if (!dbus_r_signature(&r, sig, sizeof(sig)) || strcmp(sig, "as") != 0 || !dbus_r_array_begin(&r, "s", &uuids)) {
+		return false;
+	}
+	while (dbus_r_array_more(&r, &uuids)) {
+		char uuid[48];
+		if (!dbus_r_string(&r, uuid, sizeof(uuid))) {
+			return false;
+		}
+		if (strcasecmp(uuid, UUID_A2DP_SINK) == 0) {
+			return true;
+		}
+	}
+	return false;
 }
 
 bool btstack_set_discoverable(bool on) {

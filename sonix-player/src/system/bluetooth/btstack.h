@@ -47,6 +47,7 @@ typedef struct {
 	bool trusted;
 	bool connected; // the ACL link, not the audio profile
 	bool audio_sink; // advertises the A2DP sink UUID: headphones, not a phone
+	bool audio_source; // advertises the A2DP source UUID: it has sound to send
 	unsigned cod;	 // class of device, 0 when bluez has none (every LE-only device)
 	int rssi;		 // 0 when bluez does not have one
 } btstack_device_t;
@@ -94,6 +95,13 @@ bool btstack_wait_adapter(int timeout_ms);
 
 bool btstack_set_powered(bool on);
 bool btstack_get_powered(bool *out);
+
+// Whether bluez offers an A2DP sink on this device: Audio Sink among the
+// adapter's own UUIDs. It is there from the moment bluealsa has registered its
+// first sink endpoint and gone when the last one is, which is later than
+// bluealsa's name on the bus, and it is what another device reads to learn
+// whether it can stream here.
+bool btstack_sink_registered(void);
 bool btstack_set_discoverable(bool on);
 bool btstack_set_discoverable_timeout(unsigned seconds);
 bool btstack_set_pairable(bool on);

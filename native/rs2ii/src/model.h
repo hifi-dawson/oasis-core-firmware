@@ -125,7 +125,7 @@ typedef struct {
     bool album_unshuffles, skip_stays_paused; /* D128 */
     bool volume_touch; /* the volume bar moves by a finger as well as the wheel (D132) */
     bool keys_select;  /* Pocket: the skip keys move a selection over a list, Play opens it (D258) */
-    bool rg_measure;   /* replay gain measured while charging, for tracks with none (D148) */
+    bool rg_measure;   /* replay gain measured while charging, for tracks with none (D148); off unless turned on (D378) */
     bool rg_files;     /* and written into FLAC and MP3 files (D149) */
     bool backup_library, backup_daily; /* backups with the library, and one made each day (D153) */
     bool playlist_files; /* playlists kept in step with .m3u files on the card, both ways (D154) */

@@ -139,6 +139,15 @@ static int airpods_part(const OasisAirPods *p, int y) {
     }
     return y;
 }
+/* Whether the device page's is a phone or a computer, on a player that can take what one sends. */
+static bool bt_target_sends(void) {
+    OasisBtDevice paired[OASIS_BT_DEVICES];
+    int n = oasis_device()->bt_output_only ? 0 : oasis_bt->paired(paired, OASIS_BT_DEVICES);
+    for (int i = 0; i < n; i++)
+        if (!strcmp(paired[i].mac, bt_target_mac))
+            return paired[i].sends;
+    return false;
+}
 /* A paired device: connected or not, the codec of the link and a choice of it, connecting and forgetting. */
 static void bt_device_page(void) {
     OasisBt b;
@@ -167,33 +176,86 @@ static void bt_device_page(void) {
                  A_BT_CODEC, i);
         y = note(T("For this connection. The next one starts from the best both ends have."), group_end(&g)) + 8;
     }
-    button(body, here ? T("Disconnect") : T("Connect"), 0, y, (432 - WD), 56, here ? A_BT_DISCONNECT : A_BT_CONNECT, 0);
+    /* A phone plays to this player; a Connect from here, as headphones get, can only fail (D376). */
+    bool sends = bt_target_sends();
+    if (sends) {
+        y = note(T("A phone or computer plays to this player: open Receive from a phone, then choose this player on it."), y) + 8;
+        button(body, T("Receive from a phone"), 0, y, (432 - WD), 56, A_BT_RECEIVER, 0);
+        y += here ? 72 : 0;
+    }
+    if (!sends || here)
+        button(body, here ? T("Disconnect") : T("Connect"), 0, y, (432 - WD), 56, here ? A_BT_DISCONNECT : A_BT_CONNECT, 0);
     lv_obj_t *forget = button(body, T("Forget this device"), 0, y + 72, (432 - WD), 56, A_BT_FORGET, 0);
     lv_obj_set_style_text_color(lv_obj_get_child(forget, 0), lv_color_hex(danger), 0); /* cannot be undone */
 }
 /* The receiver (btreceiver.h): this player as headphones for a phone or a computer, while the page
- * is open. Leaving it ends the stream, as SonixOS's does. */
-static OasisBtReceiver rx_shown;
-static bool bt_receiving; /* the page let phones connect */
-static bool bt_visible;   /* other devices were told they can find this player (D369) */
-static char rx_codec_list[OASIS_BT_CODECS][OASIS_BT_CODEC];
-static int rx_codec_count;
-static void bt_receiver_page(void) {
+ * is open. Leaving it ends the stream, as SonixOS's does. Until the player can take a stream it says it is getting
+ * ready, is not found by other devices, and asks nobody to choose it (D375). */
+typedef struct { /* what the page shows: drawn again when any of it changes, and for nothing else */
     OasisBtReceiver r;
-    oasis_bt->receiver(&r);
-    rx_shown = r;
+    bool on; /* Bluetooth itself */
+    char local_name[OASIS_BT_NAME];
+    char codecs[OASIS_BT_CODECS][OASIS_BT_CODEC];
+    int codec_count;
+    OasisBtDevice phones[OASIS_BT_DEVICES]; /* paired phones and computers, to ask one to play here */
+    int phone_count;
+} RxLook;
+static RxLook rx_shown;
+static unsigned rx_drawn; /* how often it was drawn, for the test */
+static void rx_look(RxLook *l) {
+    memset(l, 0, sizeof(*l));
     OasisBt b;
     oasis_bt->get(&b);
+    l->on = b.on;
+    snprintf(l->local_name, sizeof(l->local_name), "%s", b.local_name);
+    oasis_bt->receiver(&l->r);
+    if (l->r.active)
+        l->codec_count = oasis_bt->receiver_codecs(l->codecs, OASIS_BT_CODECS);
+    else if (b.on && l->r.ready == BT_RX_READY && !l->r.sender[0]) {
+        OasisBtDevice paired[OASIS_BT_DEVICES];
+        int n = oasis_bt->paired(paired, OASIS_BT_DEVICES);
+        for (int i = 0; i < n; i++)
+            if (paired[i].sends)
+                l->phones[l->phone_count++] = paired[i];
+    }
+}
+static bool rx_same(const RxLook *a, const RxLook *b) {
+    const OasisBtReceiver *p = &a->r, *q = &b->r;
+    if (a->on != b->on || strcmp(a->local_name, b->local_name) || a->codec_count != b->codec_count ||
+        a->phone_count != b->phone_count || p->ready != q->ready || p->active != q->active || p->streaming != q->streaming ||
+        p->playing != q->playing || p->rate != q->rate || strcmp(p->sender, q->sender) || strcmp(p->codec, q->codec) ||
+        strcmp(p->error, q->error) || strcmp(p->title, q->title) || strcmp(p->artist, q->artist) || strcmp(p->album, q->album))
+        return false;
+    for (int i = 0; i < a->codec_count; i++)
+        if (strcmp(a->codecs[i], b->codecs[i]))
+            return false;
+    for (int i = 0; i < a->phone_count; i++)
+        if (strcmp(a->phones[i].mac, b->phones[i].mac) || strcmp(a->phones[i].name, b->phones[i].name) ||
+            a->phones[i].connected != b->phones[i].connected)
+            return false;
+    return true;
+}
+static bool bt_receiving; /* the page let phones connect */
+static bool bt_visible;   /* other devices were told they can find this player (D369) */
+static void bt_receiver_page(void) {
+    rx_look(&rx_shown);
+    rx_drawn++;
+    const OasisBtReceiver r = rx_shown.r;
+    bool ready = rx_shown.on && r.ready == BT_RX_READY, failed = rx_shown.on && r.ready == BT_RX_FAILED;
     lv_obj_t *card = box(body, 0, 0, (432 - WD), 10, surface);
     card_shape(card);
     lv_obj_set_clickable(card, false);
     lv_obj_t *mark = box(card, 20, 22, 56, 56, r.streaming ? accent : raised);
     lv_obj_set_style_radius(mark, 16, 0);
     icon_at(mark, IC_WAVE, 12, 12, r.streaming ? on_accent : accent);
-    const char *title = r.active ? r.sender : r.sender[0] ? r.sender : T("Waiting for a phone or computer");
-    /* A size down at the AP80's 360, and on two lines where that is not enough (D184). */
-    lv_font_t *title_f = fitting(title, bold, caption, 320 - WD);
-    bool title_two = fitting(title, caption, NULL, 320 - WD) == NULL;
+    const char *title = r.active || r.sender[0] ? r.sender
+                        : ready                 ? T("Waiting for a phone or computer")
+                        : failed                ? T("Receiving did not start")
+                        : rx_shown.on           ? T("Getting ready")
+                                                : T("Bluetooth is off");
+    /* A size down where it has no room, and on two lines where that is not enough (D184), at any width: waiting was cut at 480. */
+    lv_font_t *title_f = fitting_any(title, bold, caption, 320 - WD);
+    bool title_two = fitting_any(title, caption, NULL, 320 - WD) == NULL;
     lv_obj_t *title_l = label(card, title, 92, title_two ? 18 : 26 + (lv_font_get_line_height(bold) - lv_font_get_line_height(title_f)) / 2,
                               (320 - WD), title_f, ink);
     int y = 64, title_lines = 2;
@@ -216,8 +278,14 @@ static void bt_receiver_page(void) {
     } else if (!r.active) {
         if (r.sender[0])
             snprintf(words, sizeof(words), "%s", T("Connecting"));
+        else if (ready)
+            snprintf(words, sizeof(words), T("On the phone, choose %s in its Bluetooth settings."), rx_shown.local_name);
+        else if (failed)
+            snprintf(words, sizeof(words), "%s", T("Switch Bluetooth off and on, then open this page again."));
+        else if (rx_shown.on)
+            snprintf(words, sizeof(words), "%s", T("A few seconds. Phones can find this player once it is ready."));
         else
-            snprintf(words, sizeof(words), T("On the phone, choose %s in its Bluetooth settings."), b.local_name);
+            snprintf(words, sizeof(words), "%s", T("Switch it on to receive from a phone."));
         lv_obj_t *l = label(card, words, 92, y, (320 - WD), small, muted);
         lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
         lv_obj_set_height(l, LV_SIZE_CONTENT);
@@ -249,12 +317,18 @@ static void bt_receiver_page(void) {
     }
     lv_obj_set_height(card, y);
     y += 16;
-    rx_codec_count = r.active ? oasis_bt->receiver_codecs(rx_codec_list, OASIS_BT_CODECS) : 0;
-    if (rx_codec_count > 1) {
+    if (rx_shown.phone_count) { /* one that knows this player, asked to play here: its own Connect can find nothing to do */
+        section(body, T("MY PHONES AND COMPUTERS"), y);
+        Group g = group(body, y + 28);
+        for (int i = 0; i < rx_shown.phone_count; i++)
+            grow(&g, IC_BLUETOOTH, rx_shown.phones[i].name, T("Tap to connect it"), END_NONE, false, NULL, A_BT_CONNECT, i);
+        y = group_end(&g);
+    }
+    if (rx_shown.codec_count > 1) {
         section(body, T("CODEC"), y);
         Group g = group(body, y + 28);
-        for (int i = 0; i < rx_codec_count; i++)
-            grow(&g, NO_ICON, rx_codec_list[i], NULL, strcmp(rx_codec_list[i], r.codec) ? END_NONE : END_CHECK, false, NULL,
+        for (int i = 0; i < rx_shown.codec_count; i++)
+            grow(&g, NO_ICON, rx_shown.codecs[i], NULL, strcmp(rx_shown.codecs[i], r.codec) ? END_NONE : END_CHECK, false, NULL,
                  A_BT_RX_CODEC, i);
         y = group_end(&g);
     }
@@ -309,8 +383,13 @@ static void bt_action(int a, int v) {
         oasis_bt->pair(bt_target_mac);
         tell(T("Pairing"));
         break;
-    case A_BT_CONNECT:
-        bt_ask(BT_ASKED_CONNECT, bt_target_mac, bt_target_name);
+    case A_BT_CONNECT: /* the device page's, or a phone of the receiver's page (v) */
+        if (route.page == BT_RECEIVER) {
+            if (v < 0 || v >= rx_shown.phone_count)
+                break;
+            bt_ask(BT_ASKED_CONNECT, rx_shown.phones[v].mac, rx_shown.phones[v].name);
+        } else
+            bt_ask(BT_ASKED_CONNECT, bt_target_mac, bt_target_name);
         oasis_bt->connect(bt_target_mac);
         tell(T("Connecting"));
         break;
@@ -348,8 +427,8 @@ static void bt_action(int a, int v) {
         break;
     }
     case A_BT_RX_CODEC:
-        if (v >= 0 && v < rx_codec_count)
-            oasis_bt->receiver_set_codec(rx_codec_list[v]);
+        if (v >= 0 && v < rx_shown.codec_count)
+            oasis_bt->receiver_set_codec(rx_shown.codecs[v]);
         pending = true;
         break;
     case A_AIRPODS_NOISE:
@@ -387,21 +466,21 @@ static void bt_poll(void) {
     }
     /* Found by other devices while either page is open, and on no other, as SonixOS has it: one answer, here, where
      * looking and receiving each gave their own, and leaving the Bluetooth page for the receiver's took back what the
-     * receiver had just asked for (D369). */
-    bool visible = b.on && (route.page == BT_PAGE || route.page == BT_RECEIVER);
+     * receiver had just asked for (D369). On the receiver's only once it can take a stream (D375): a phone that pairs
+     * before finds nothing here to play to. */
+    RxLook look;
+    if (route.page == BT_RECEIVER) {
+        oasis_bt->receive_tick(); /* a phone that has connected meanwhile starts playing here */
+        rx_look(&look);
+        if (!rx_same(&look, &rx_shown)) {
+            rx_shown = look;
+            pending = true;
+        }
+    }
+    bool visible = b.on && (route.page == BT_PAGE || (route.page == BT_RECEIVER && look.r.ready == BT_RX_READY));
     if (visible != bt_visible) {
         oasis_bt->visible(visible);
         bt_visible = visible;
-    }
-    if (route.page == BT_RECEIVER) {
-        oasis_bt->receive_tick(); /* a phone that has connected meanwhile starts playing here */
-        OasisBtReceiver r;
-        oasis_bt->receiver(&r);
-        if (r.serial != rx_shown.serial || r.active != rx_shown.active || r.streaming != rx_shown.streaming ||
-            r.playing != rx_shown.playing || strcmp(r.sender, rx_shown.sender) || strcmp(r.error, rx_shown.error)) {
-            rx_shown = r;
-            pending = true;
-        }
     }
     if (route.page == BT_DEVICE) { /* AirPods report as they like: a battery, a mode changed on the stem */
         OasisAirPods p;
@@ -431,9 +510,10 @@ static void bt_poll(void) {
     const char *who = name[0] ? name : bt_target_name;
     if (done == BT_DONE_OK)
         snprintf(said, sizeof(said),
-                 bt_asked == BT_ASKED_DISCONNECT ? T("Disconnected from %s")
-                 : bt_asked == BT_ASKED_FORGET   ? T("Forgot %s")
-                                                 : T("Connected to %s"),
+                 bt_asked == BT_ASKED_DISCONNECT                    ? T("Disconnected from %s")
+                 : bt_asked == BT_ASKED_FORGET                      ? T("Forgot %s")
+                 : bt_asked == BT_ASKED_PAIR && bt_target_sends()   ? T("Paired with %s") /* it plays to this player (D376) */
+                                                                    : T("Connected to %s"),
                  who);
     else
         snprintf(said, sizeof(said), bt_asked == BT_ASKED_PAIR ? T("Could not pair with %s") : T("Could not connect to %s"),

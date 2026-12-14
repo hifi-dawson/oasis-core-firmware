@@ -1526,3 +1526,13 @@
 1585=Todas as playlists aqui já foram importadas
 1590=Pastas do Oasis em Arquivos
 1591=Biblioteca, registro de sincronização e backups no cartão
+1592=Um celular ou computador toca neste player: abra Receber de um celular e escolha este player nele.
+1593=A recepção não começou
+1594=Preparando
+1595=O Bluetooth está desligado
+1596=Desligue e ligue o Bluetooth e abra esta página de novo.
+1597=Alguns segundos. Os celulares encontram este player quando ele estiver pronto.
+1598=Ligue-o para receber de um celular.
+1599=MEUS CELULARES E COMPUTADORES
+1600=Toque para conectar
+1601=Pareado com %s

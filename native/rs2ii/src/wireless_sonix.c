@@ -119,6 +119,11 @@ static int bt_list(OasisBtDevice *out, int max, bool paired) {
         snprintf(out[i].name, sizeof(out[i].name), "%s", found[i].name[0] ? found[i].name : found[i].mac);
         out[i].paired = found[i].paired;
         out[i].connected = found[i].connected;
+#ifdef BLUETOOTH_HAS_RECEIVER_STATE /* the fork's bt-receiver-ready; without it, as on the F28, none is told apart */
+        out[i].sends = found[i].sends;
+#else
+        out[i].sends = false;
+#endif
     }
     return n;
 }
@@ -173,10 +178,25 @@ static void bt_receive_tick(void) {
     snprintf(started_for, sizeof(started_for), "%s", mac);
     btreceiver_start();
 }
+static int bt_receiver_ready(void) {
+#ifdef BLUETOOTH_HAS_RECEIVER_STATE
+    switch (bluetooth_receiver_state()) {
+    case BT_RECEIVER_OFF:
+        return BT_RX_OFF;
+    case BT_RECEIVER_STARTING:
+        return BT_RX_STARTING;
+    case BT_RECEIVER_READY:
+        return BT_RX_READY;
+    case BT_RECEIVER_FAILED:
+        return BT_RX_FAILED;
+    }
+#endif
+    return receiving ? BT_RX_READY : BT_RX_OFF;
+}
 static void bt_receiver(OasisBtReceiver *out) {
     btreceiver_state_t st;
     btreceiver_get_state(&st);
-    *out = (OasisBtReceiver){.on = receiving, .active = st.active, .streaming = st.streaming,
+    *out = (OasisBtReceiver){.on = receiving, .ready = bt_receiver_ready(), .active = st.active, .streaming = st.streaming,
                              .playing = bluetooth_receiver_playing(), .rate = st.sample_rate, .bits = st.bits,
                              .serial = btreceiver_serial() + bluetooth_devices_serial() + bluetooth_receiver_stream_serial()};
     snprintf(out->codec, sizeof(out->codec), "%s", st.codec);

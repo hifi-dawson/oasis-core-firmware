@@ -51,7 +51,7 @@ The five players share one code base. As read on 2026-11-14 there were three cod
 | 10 | AirPlay and DLNA hidden | M1 Plus | large | Shanling's image has neither program. **After the first beta** (the user, 2026-11-26, D306) |
 | 11 | No USB DAC mode | M1 Plus | large | Missing kernel pieces (D226). **After the first beta** (the user, 2026-11-26, D306) |
 
-**Not tried, so not known.** Line out with a cable, USB audio out and the charging screen on the M1 Plus; the charge switches on the R3 Pro II (since settled: D238 gives it the limit, D243 the slower charge, the second not tried yet). AirPlay, DLNA, the Bluetooth receiver and the AirPods page are untried on every player. Files' delete and move and Software update have been tried on the RS2 II and, since 2026-11-14, the R3 Pro II; sync on the RS2 II only. The player columns in [the firmware list](parity/firmware.md) mark each one.
+**Not tried, so not known.** Line out with a cable, USB audio out and the charging screen on the M1 Plus; the charge switches on the R3 Pro II (since settled: D238 gives it the limit, D243 the slower charge, the second not tried yet). AirPlay, DLNA and the AirPods page are untried on every player; the Bluetooth receiver has been tried on the AP80 Pro Max alone (2026-12-12, D369). Files' delete and move and Software update have been tried on the RS2 II and, since 2026-11-14, the R3 Pro II; sync on the RS2 II only. The player columns in [the firmware list](parity/firmware.md) mark each one.
 
 ## 2. Firmware, Launcher, Mac and Windows
 
