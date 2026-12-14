@@ -214,9 +214,10 @@ enum { LIB_OUTPUT_PHONES, LIB_OUTPUT_BALANCED, LIB_OUTPUT_USB, LIB_OUTPUTS };
 /* PLAY_LINEOUT: the jack at the fixed line level (D193), 1 on, 0 off; never kept, as SonixOS keeps it neither.
  * PLAY_LINEOUT_BLOCK: what stops it going on now, 0 nothing (the 3.5 mm socket in use), 1 nothing in the jack,
  * 2 the sound on Bluetooth, 3 the 4.4 mm socket in use, which only a player whose stock offers it allows, 4 the sound on
- * USB-C. */
+ * USB-C. PLAY_REMOTE: the buttons on the headphones' cable (D390), 1 on, as it is until turned off, 0 off, -1 on a player that
+ * cannot read them. */
 enum { PLAY_GAPLESS, PLAY_CROSSFADE, PLAY_RESUME, PLAY_START_VOLUME, PLAY_DRE, PLAY_DSD_PCM, PLAY_LINEOUT, PLAY_LINEOUT_BLOCK,
-       PLAY_SETTINGS };
+       PLAY_REMOTE, PLAY_SETTINGS };
 #define LIB_BALANCE_MOST 200 /* tenths of a dB */
 /* What a track's file says about it, a line at a time (D113). */
 #define LIB_DETAILS_MAX 16

@@ -1539,3 +1539,12 @@
 1602=Este reproductor no tiene salida de línea
 1603=Sus tomas son para auriculares
 1604=No por USB-C
+1605=Reproducir, saltar y volumen desde el cable
+1606=Inicio y Cerrar abajo
+1607=Botones grandes, lejos de la ganancia
+1611=Ajustar automáticamente
+1612=La hora y la zona horaria, por Wi-Fi
+1608=Zona horaria
+1609=Aún sin encontrar
+1610=El reproductor pide la hora a la red al conectarse a una Wi-Fi y entretanto la mantiene solo, también apagado.
+1613=La hora se ajusta a mano y la Wi-Fi no la cambia. El reproductor la mantiene, también apagado.

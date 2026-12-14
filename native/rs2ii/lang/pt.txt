@@ -1539,3 +1539,12 @@
 1602=Este player não tem saída de linha
 1603=Seus conectores são para fones
 1604=Não pelo USB-C
+1605=Tocar, pular e volume pelo cabo
+1606=Início e Fechar embaixo
+1607=Botões grandes, longe do ganho
+1611=Definir automaticamente
+1612=A hora e o fuso horário, por Wi-Fi
+1608=Fuso horário
+1609=Ainda não encontrado
+1610=O player pergunta a hora à rede quando entra em um Wi-Fi e a mantém sozinho no intervalo, mesmo desligado.
+1613=A hora é definida à mão, e o Wi-Fi não a altera. O player a mantém, mesmo desligado.

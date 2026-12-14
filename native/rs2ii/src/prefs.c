@@ -59,6 +59,7 @@ int prefs_write(const Model *m, char *out, size_t size) {
                  {"album_unshuffles", m->album_unshuffles}, {"skip_stays_paused", m->skip_stays_paused},
                  {"volume_touch", m->volume_touch},
                  {"keys_select", m->keys_select},
+                 {"quick_foot", m->quick_foot},
                  {"rg_measure", m->rg_measure},
                  {"rg_files", m->rg_files},
                  {"backup_library", m->backup_library}, {"backup_daily", m->backup_daily},
@@ -151,6 +152,7 @@ static void read_line(Model *m, char *line, bool *pins_cleared) {
                  : !strcmp(name, "skip_stays_paused") ? &m->skip_stays_paused
                  : !strcmp(name, "volume_touch")   ? &m->volume_touch
                  : !strcmp(name, "keys_select")    ? &m->keys_select
+                 : !strcmp(name, "quick_foot")     ? &m->quick_foot
                  : !strcmp(name, "rg_measure")     ? &m->rg_measure
                  : !strcmp(name, "rg_files")       ? &m->rg_files
                  : !strcmp(name, "backup_library") ? &m->backup_library

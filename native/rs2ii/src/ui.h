@@ -159,6 +159,15 @@ typedef struct {
 } OasisClock;
 extern void (*oasis_clock_get)(OasisClock *out);
 extern bool (*oasis_clock_set)(const OasisClock *in);
+extern void (*oasis_clock_hours)(bool use_24h); /* the 24-hour clock alone, at once (D393) */
+/* Set automatically (D393): the time and the zone from the network, on a player with Wi-Fi (NULL on one without). */
+typedef struct {
+    bool on;
+    char zone[64]; /* the zone the network placed the player in, "America/New_York"; "" until one is found */
+} OasisClockAuto;
+extern void (*oasis_clock_auto_get)(OasisClockAuto *out);
+extern void (*oasis_clock_auto_set)(bool on);
+void oasis_clock_changed(void); /* the time or the zone came from the network */
 extern bool oasis_clock_unset, oasis_clock_12h; /* how the status bar writes it */
 /* The power menu (D76): false with another sheet up, which it closes; the session's answer. */
 bool oasis_offer_power_menu(void);

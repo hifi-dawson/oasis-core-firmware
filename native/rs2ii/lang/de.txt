@@ -1536,3 +1536,12 @@
 1602=Dieser Player hat kein Line-Out
 1603=Seine Buchsen sind für Kopfhörer
 1604=Nicht über USB-C
+1605=Wiedergabe, Titel und Lautstärke am Kabel
+1606=Home und Schließen unten
+1607=Große Tasten, weg von der Verstärkung
+1611=Automatisch einstellen
+1612=Uhrzeit und Zeitzone über WLAN
+1608=Zeitzone
+1609=Noch nicht gefunden
+1610=Der Player fragt das Netzwerk nach der Uhrzeit, sobald ein WLAN verbunden ist, und hält sie dazwischen selbst, auch wenn er aus ist.
+1613=Die Uhrzeit wird von Hand eingestellt, und das WLAN ändert sie nicht. Der Player hält sie, auch wenn er aus ist.

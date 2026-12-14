@@ -1538,3 +1538,12 @@
 1602=Pas de sortie ligne sur ce lecteur
 1603=Ses prises sont pour un casque
 1604=Pas en USB-C
+1605=Lecture, saut et volume depuis le câble
+1606=Accueil et Fermer en bas
+1607=Grands boutons, loin du gain
+1611=Régler automatiquement
+1612=L'heure et le fuseau horaire, par Wi-Fi
+1608=Fuseau horaire
+1609=Pas encore trouvé
+1610=Le lecteur demande l'heure au réseau quand il rejoint un Wi-Fi, et la garde lui-même entre-temps, même éteint.
+1613=L'heure se règle à la main et le Wi-Fi n'y touche pas. Le lecteur la garde, même éteint.

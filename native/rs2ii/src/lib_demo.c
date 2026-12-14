@@ -1118,7 +1118,7 @@ static void limit_change(int output, int percent) {
     if (output >= 0 && output < LIB_OUTPUTS)
         demo_limits[output] = percent;
 }
-static int demo_play_settings[PLAY_SETTINGS] = {[PLAY_GAPLESS] = 1, [PLAY_RESUME] = 1, [PLAY_DRE] = 1}; /* D168, D170 */
+static int demo_play_settings[PLAY_SETTINGS] = {[PLAY_GAPLESS] = 1, [PLAY_RESUME] = 1, [PLAY_DRE] = 1, [PLAY_REMOTE] = 1}; /* D168, D170 */
 static int play_setting(int which) {
     if (which == PLAY_DRE && !demo_as_r1 && !demo_as_r3p2) /* DRE is the R1's converter's, and the R3 Pro II's (D236) */
         return -1;

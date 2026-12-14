@@ -89,7 +89,7 @@ How to read it:
 ## Settings, the pull-down and the look
 
 - Settings by topic, as on iOS: Music (Music settings, Now Playing), Display and Controls, Connections, System, About (D101, D126).
-- **The pull-down** from the status line: brightness, gain, and shortcut tiles chosen by the user; a tile is a switch (on is tinted and ringed in the accent) or a way somewhere (D11 to D14, D167, D173). Its head has Home and the x; over Home the x alone (D374; tried on the R3 Pro II).
+- **The pull-down** from the status line: brightness, gain, and shortcut tiles chosen by the user; a tile is a switch (on is tinted and ringed in the accent) or a way somewhere (D11 to D14, D167, D173). Its head has Home and the x; over Home the x alone (D374). Quick controls has a switch that puts them at its foot instead, as wide buttons away from the gain (D391).
 - **Notices** stay by what there is to read: 5 s at the shortest, 10 s at the most, a sync's counts 7 s or more (D373; tried on the R3 Pro II), and show over the pull-down too (D383).
 - **The status line**: the volume at the left, the time in the middle with the pull-down's handle under it, then tags (USB DAC, Line out) and the radios; the time can be hidden (D146, D169).
 - **Themes**: Day, Oasis Core and Night (true black), with contrast measured for each (D65, D94, D95). Larger text (D37). Reduced motion (D10). **Automatic**: Day from 7:00 to 19:00 by the clock, Oasis Core outside (D282; PC only).
@@ -119,7 +119,8 @@ How to read it:
 - **Line out** (D193): a switch in Music settings and a pull-down tile. It asks first, holds the volume at the line level, ends by itself when the jack changes, and is refused, saying why, with nothing in the jack, on Bluetooth or on USB-C. The 4.4 mm socket too on the RS2 II, R3 Pro II and M1 Plus, as their makers have it; none at all on the F28 (D384). The R3 Pro II was tried on it on 2026-12-14; the M1 Plus has not been. On the AP80 Pro Max it was tried from the old `feature/ap80-line-out`; the unit runs `main`'s code since 2026-11-14, and its own line out has not been tried there yet. The tile was tried by the user on 2026-12-14: on with a 3.5 mm cable, and refused without a word on 4.4 mm, put right in D383.
 - **Replay gain**: off, track, album, or track when shuffled (D114); a page of its own (D149), with a pre-amp of -12 to +12 dB (D287; PC only). Tracks without it are measured on the player, by hand or, when turned on, by itself while it charges (off at first, D378), by ReplayGain 2.0's rules, and kept in Oasis's database or written into FLAC and MP3 tags as chosen (D148, D149, D152, D161).
 - **Equalizer, parametric EQ and MSEB** on Sonix's engines, with presets kept by Oasis; parametric presets in Equalizer APO's format, so AutoEq's files load as they are (D78, D79, D84). Every band and value (the Equalizer's and MSEB's bands, the parametric frequency, gain, Q and pre-gain) is typed on a keypad, with no slider (D353 to D355). The user's parametric and graphic presets travel with DAP sync, and a parametric preset of more than ten filters says "Uses 10 of N filters" on the Presets page (D362). The Equalizer's presets are GraphicEQ files in `/.oasis/EQ`: one copied there is an import, each saved one a file to copy off, an AutoEq curve sampled at the ten bands, a half-dB file saying "Rounded to whole dB" (D363). AutoEq's online search is left out.
-- **Channel balance** and a **volume limit** for each output (D114).
+- **Channel balance** and a **volume limit** for each output (D114), in force on the one in use, as is its own saved volume (D389).
+- **Headphone remote**: the buttons on the headphones' cable, a switch in Controls, on unless turned off; only where the player can read them (D390).
 - **Playback**: gapless, crossfade 1 to 12 s, resume where you left off, volume at start (D168).
 
 ## USB
@@ -163,7 +164,7 @@ Not on the RS2 II, which has no radio. Sonix's own code, compiled in unchanged; 
 - **Standby**: suspend to RAM when dark and idle, waiting while a scan, a cable or a radio service needs the player (D51, D63, D138); the alarm wakes it to check the battery (D114). Tried on the RS2 II, the R1, the AP80 Pro Max and the M1 Plus.
 - **The battery** in the status line; the status light; a charge limit and charging at 500 mA where the charger allows (D53, D54). The status light is the SGM31324's on the RS2 II and R3 Pro II and the R1's red and blue LEDs (D279).
 - **Power menu**: Power off and Restart from a one-second hold of power; Oasis's own shutdown at an empty battery; **Auto power-off** after 15 minutes to 6 hours idle (D76, D114). Restart in SonixOS or in HiBy OS where the image keeps one (D166, D186).
-- **Date and time** set on a page of wheels, kept across a power off (D77).
+- **Date and time** set on a page of wheels, kept across a power off (D77); on players with Wi-Fi, set automatically from the network, the time zone too, with a switch for it (D393; tried on the R3 Pro II).
 - On the R1 the backlight's top level is never used, as it can stay dark there (D165).
 - On the M1 Plus, frames are paced to the screen and the player rests when nothing moves (D232, D234; the other players share the code, which is not yet in their builds and not measured there).
 

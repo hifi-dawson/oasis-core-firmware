@@ -27,6 +27,8 @@ cd "$OUT/run" && OASIS_TEST_ALL_WORDS=1 ASAN_OPTIONS=detect_leaks=0 timeout 300 
 rc=$?
 grep -A30 "ERROR: AddressSanitizer" "$OUT/run.log" | head -40
 grep -E "OASIS_UI_TEST_OK|OASIS_GESTURES_OK" "$OUT/run.log"
+# clock_ask.c on its own (D393).
+gcc -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/clock-ask-test.c" "$HERE/src/clock_ask.c" -o "$OUT/clock-ask-test" && "$OUT/clock-ask-test" || rc=1
 # settings_copy.c on its own (D108).
 gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -DOASIS_SONIX '-DSETTINGS_ROOT="/tmp/oasis-settings-test/usr"' -I "$HERE/src" "$HERE/tools/settings-copy-test.c" -o "$OUT/settings-copy-test" && "$OUT/settings-copy-test" || rc=1
 # firmware_file.c on its own (D109).
@@ -157,6 +159,24 @@ if [ -f "$SONIX/src/system/audio/darwinvol.c" ]; then
 else
   echo "volume-law-test: skipped, $SONIX has no darwinvol.c of D357"
 fi
+# The volume and its limit those of the way out in use (D389): Oasis's volume_output.c on Sonix's own alsa-controls.c, the
+# plug moved between the two sockets, USB-C and Bluetooth; and a start on 4.4 mm.
+if [ -f "$SONIX/src/system/audio/filterhold.h" ]; then
+  gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/volume-output-test.c" \
+    "$HERE/src/volume_output.c" "$SONIX/src/system/audio/alsa-controls.c" -lasound -lpthread -Wl,--wrap=snd_ctl_open \
+    -o "$OUT/volume-output-test" && "$OUT/volume-output-test" balanced > "$OUT/volume-output-test.log" 2>&1 &&
+    "$OUT/volume-output-test" fixed >> "$OUT/volume-output-test.log" 2>&1 &&
+    "$OUT/volume-output-test" >> "$OUT/volume-output-test.log" 2>&1 || { cat "$OUT/volume-output-test.log"; rc=1; }
+  tail -1 "$OUT/volume-output-test.log"
+else
+  echo "volume-output-test: skipped, $SONIX has no filterhold.h, which its alsa-controls.c is tried with"
+fi
+# The headphone remote on unless it was turned off (D390), with Sonix's own headset.c and config.c.
+gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/remote-default-test.c" \
+  "$HERE/src/remote_default.c" "$SONIX/src/system/audio/headset.c" "$SONIX/src/system/core/config.c" -o "$OUT/remote-default-test" &&
+  mkdir -p "$OUT/remote-default" && "$OUT/remote-default-test" "$OUT/remote-default" > "$OUT/remote-default-test.log" 2>&1 ||
+  { cat "$OUT/remote-default-test.log"; rc=1; }
+tail -1 "$OUT/remote-default-test.log"
 # Slow roll-off kept on the AP80 Pro Max (D387): Sonix's own filterhold.c and alsa-controls.c against a converter whose
 # driver puts it back on Fast 100 ms into every stream. Only where the Sonix checkout has it (the fork's filter-hold).
 if [ -f "$SONIX/src/system/audio/filterhold.c" ]; then

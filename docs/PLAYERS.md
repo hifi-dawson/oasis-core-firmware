@@ -47,7 +47,7 @@ The first player and the one in daily use. Since 2026-11-05 Oasis Core is the on
 | Controls | The volume wheel (knob); below it previous, play and pause, next, the top and bottom buttons reporting each other's codes (D71); power; the Fn slider (D33) |
 | Radios | None: no Wi-Fi and no Bluetooth. Nothing on this player can use a network |
 | Card | Two slots: the library is on the first; About shows the second's state (D115) |
-| Image | Image 11 (D359, since 2026-12-10): image 10 on HiBy 1.3's kernel and drivers, with 100 volume steps (D357) and the chip-ID ADB serial (D322). Before it, image 10 (D318, since 2026-11-27): image 9, from Sonix branch `oasis-only`, with HiBy's card driver corrected ([Oasis in the image](OASIS-IN-IMAGE-PLAN.md)) |
+| Image | Since 2026-12-14 a trial of the next beta's image: image 11 with `3a89f1fe` in `/usr/oasis`, put on by the recovery key. Before it, image 11 (D359, from 2026-12-10): image 10 on HiBy 1.3's kernel and drivers, with 100 volume steps (D357) and the chip-ID ADB serial (D322). Before it, image 10 (D318, since 2026-11-27): image 9, from Sonix branch `oasis-only`, with HiBy's card driver corrected ([Oasis in the image](OASIS-IN-IMAGE-PLAN.md)) |
 
 **How Oasis starts.** `sonix_launch` runs `/usr/oasis/alone.sh`, which starts the update in `/usr/data/oasis` if there is one (tries 0 to 2), otherwise the image's own copy (tries 3 to 5). After six starts that never stayed up a minute it stops with the logo and ADB up, clears the count so the next power-on tries again, and powers off after ten minutes (D134). `session.py stop` brings it to rest (logo, ADB, the card, nothing running) for checks and installs; a reboot starts Oasis again.
 
@@ -62,13 +62,21 @@ The first player and the one in daily use. Since 2026-11-05 Oasis Core is the on
 | Failed starts | Update, then the image's Oasis, then stops with ADB up |
 | ADB | Up from boot (`S91adb_always`) |
 | `bootmode.sh Recovery` from ADB | Reflashes `rs2ii.upt` from the card |
-| Recovery key at power-on | The button under the knob (key 163, 1600 mV) reflashes `rs2ii.upt` from the card. Rehearsed 2026-11-02 on an earlier image; not tried on image 9 |
+| Recovery key at power-on | The button under the knob (key 163, 1600 mV) reflashes `rs2ii.upt` from the card. Used by the user on 2026-12-14, from image 11 to the next beta's trial |
 
 Back to image 8 (Oasis with SonixOS) or to HiBy's stock firmware: put that image on the card as `rs2ii.upt` and install it with the Firmware update or `bootmode.sh Recovery`. Going back to stock, and installing from stock's own Firmware update, were tried on 2026-11-03 and worked. As of 2026-11-13 the card holds only `rs2ii.upt` (image 9); image 8 and HiBy's stock image are kept on the user's PC. Keep `rs2ii.upt` a good image at all times: the recovery key reflashes whatever it is.
 
 **Never at power-on.** The lowest side button held as the chip starts put it in USB boot mode with a blank screen (2026-11-05): nothing was written, and unplugging and a long knob hold brought it back, not at the first try. Never ask for it held before a restart or a power-on; if it is tried again, the knob goes first and the side button only once the logo shows. The button under the knob at power-on is the recovery key. Holding power for about 15 s while Oasis runs switches the player off in hardware (tried 2026-11-02).
 
-**Since 2026-12-11 it runs release `0.9.0-beta.10`** (`fb4070c0`, the tag `v0.9.0-beta.10` at `4dbe69b`, Sonix `86e0e82`): D366 on beta.9. It passed `session.py check` on its card and was installed with `boot on` over D366's development build `e6efb7d8`; after a restart it ran from `/usr/data/oasis` and was still running 102 s after the start with `boot-tries` cleared. Ticking in Files was not tried on it by hand.
+**Since 2026-12-14 it runs the next beta's changes joined, `3a89f1fe`** (`0.9.0-beta.14+development`, `combine/clock-and-100-steps` at `9a88e13`, Sonix `03d4af8`): D389 to D393, as an update on image 11. It passed `session.py check` on its card and was installed with `boot on` over `78f93caa`; after a restart it was still running at 96 s. Not tried by hand yet.
+
+**The second trial build, `78f93caa`** (`0.9.0-beta.14+development`, `claude/rs2-freeze-firmware-issues-aac03a` at `d99bbd1`, Sonix `03d4af8`): D389 to D392 on beta.14, which it ran from earlier that day, with Home and Close at the foot now a choice and the remote on by default. It passed `session.py check` on its card and was installed over the first trial build, `7f47665e`, which the user had tried by hand; still running at 96 s.
+
+**The first trial build, `7f47665e`** (`a3bbd69`), the same day. It passed `session.py check` on its card and was installed with `boot on` over `e55adb8b`; after a restart it ran from `/usr/data/oasis` and was still running 96 s after the start with `boot-tries` cleared. Beta.14's program and the settings are in `<path> RS2 II\backup-2026-12-14\before-issues-trial`.
+
+**Earlier on 2026-12-14 it ran release `0.9.0-beta.14`** (`e55adb8b`, Sonix `03d4af8`), on image 11 as before: it passed `session.py check` on its card and was installed with `boot on` over beta.10's `fb4070c0`, after a freeze that day and a forced restart; after a restart it ran from `/usr/data/oasis` and was still running 96 s after the start with `boot-tries` cleared. Nothing in it was tried by hand ([Test history](TEST-HISTORY.md)).
+
+**Since 2026-12-11 it ran release `0.9.0-beta.10`** (`fb4070c0`, the tag `v0.9.0-beta.10` at `4dbe69b`, Sonix `86e0e82`): D366 on beta.9. It passed `session.py check` on its card and was installed with `boot on` over D366's development build `e6efb7d8`; after a restart it ran from `/usr/data/oasis` and was still running 102 s after the start with `boot-tries` cleared. Ticking in Files was not tried on it by hand.
 
 **Since 2026-12-11 (D366)** it runs `e6efb7d8`, `fix/files-ticks-in-subfolders` at `e94c894` (`main` at `4796325`, `0.9.0-beta.9+development`, Sonix `86e0e82`): Files' ticks kept a folder down, where a tap after the hold had opened or played the row (issue 5 on the public firmware repository). It passed `session.py check` on its card and was installed with `boot on` over release beta.8's `b2bb120d`; after a restart it ran from `/usr/data/oasis` and was still running 100 s after the start with `boot-tries` cleared. Beta.8's program and settings were copied to the PC first (`<path> RS2 II\backup-2026-12-11\before-d366`). Ticking in Files was not tried on it by hand after the install: Files is not on its Home, Music page or quick controls as set up ([Test history](TEST-HISTORY.md)).
 
@@ -91,6 +99,7 @@ Back to image 8 (Oasis with SonixOS) or to HiBy's stock firmware: put that image
 - On 2026-11-04 the settings partition failed to mount and the firmware's own script erased it. Since then Oasis is in the image and keeps a copy of its settings on the card (D108), so an erase brings it back from the image with its settings. Anything changed in the last 30 seconds is lost.
 - Seen once and not reproduced: during a scan on battery the screen lit by itself with no picture until the scan ended ([Roadmap](ROADMAP.md), "Next, still open", item 4).
 - A freeze on 2026-11-04, on image 7, not explained ([Test history](TEST-HISTORY.md)).
+- A freeze found on 2026-12-14, on image 11 with beta.10: the screen dark, the light on, USB listed but ADB offline, until forced off. It came as the player powered off or within the first minute or two of a start ([Test history](TEST-HISTORY.md)). Not explained.
 
 ## HiBy R1
 
@@ -147,7 +156,9 @@ Before it, since 2026-12-03 it ran `2cfd9ba5` (`main` at `1fc38ce`, PR 131: a co
 
 **Never at power-on.** Read on 2026-11-14 (D241): its boot loader is the R1's code, and starts the recovery for 1600 to 1800 mV on the key line. **Volume up** (1700 mV) is that key: held at power-on it reflashes `r3proii.upt` or `update.upt` from the card. The **lower skip key** is on PC28, the chip's USB boot pin. Never hold either. Volume down (1115 mV), Play (0 mV) and the upper skip key (2200 mV) do nothing there; power alone, for about a second. The recovery has run twice on this unit from `bootmode.sh Recovery` (2026-11-15: once refusing an image and writing nothing, once installing). Not tried: the recovery key, and any key held at power-on.
 
-**Since 2026-12-14 (D383, D384)** it runs `f7352bb5`, `fix/notice-over-pull-down` at `bf257bd` (`0.9.0-beta.13+development`, Sonix `bt-receiver-ready` at `780f882`): line out on the 4.4 mm socket too, and notices over the pull-down. It passed `session.py check` and was installed with `boot on` over `9943b176`; past its minute, no `boot-tries`.
+**Since 2026-12-14 it runs the next beta's changes joined, `3a89f1fe`** (`0.9.0-beta.14+development`, `combine/clock-and-100-steps` at `9a88e13`, Sonix `03d4af8`): D389 to D393. It passed `session.py check` and was installed with `boot on` over `076aacd0`, D393 alone, which it had run that afternoon; past its minute, no `boot-tries`. It stopped answering once the same day, on `f7352bb5`, not explained ([Test history](TEST-HISTORY.md)).
+
+**Earlier on 2026-12-14 (D383, D384)** it ran `f7352bb5`, `fix/notice-over-pull-down` at `bf257bd` (`0.9.0-beta.13+development`, Sonix `bt-receiver-ready` at `780f882`): line out on the 4.4 mm socket too, and notices over the pull-down. It passed `session.py check` and was installed with `boot on` over `9943b176`; past its minute, no `boot-tries`.
 
 **From 2026-12-13 (D382)** it ran `9943b176`, `fix/receiver-keeps-pairing` at `1b8004e` (`0.9.0-beta.12+development`, Sonix `bt-receiver-ready` at `780f882`): a phone is asked for the endpoints it has now. It passed `session.py check` and was installed with `boot on` over `e9786b20`; past its minute, no `boot-tries`.
 

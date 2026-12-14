@@ -1602,3 +1602,12 @@ Paired with %s
 No line out on this player
 Its jacks are for headphones
 Not over USB-C
+Play, skip and volume from the cable
+Home and Close at the bottom
+Large buttons, away from the gain
+Time zone
+Not found yet
+The player asks the network for the time when it joins Wi-Fi, and keeps the time itself in between, also when it's off.
+Set automatically
+The time and the time zone, over Wi-Fi
+You set the time yourself, and Wi-Fi leaves it alone. The player keeps it, also when it's off.

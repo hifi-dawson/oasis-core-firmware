@@ -1534,3 +1534,12 @@
 1602=Questo lettore non ha l'uscita di linea
 1603=Le sue prese sono per le cuffie
 1604=Non via USB-C
+1605=Riproduzione, salto e volume dal cavo
+1606=Home e Chiudi in basso
+1607=Pulsanti grandi, lontani dal guadagno
+1611=Imposta automaticamente
+1612=Ora e fuso orario, tramite Wi-Fi
+1608=Fuso orario
+1609=Non ancora trovato
+1610=Il lettore chiede l'ora alla rete quando si collega al Wi-Fi e nel frattempo la tiene da solo, anche da spento.
+1613=L'ora si imposta a mano e il Wi-Fi non la cambia. Il lettore la tiene, anche da spento.

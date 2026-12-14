@@ -1531,3 +1531,12 @@
 1602=Tento přehrávač nemá linkový výstup
 1603=Jeho konektory jsou pro sluchátka
 1604=Ne přes USB-C
+1605=Přehrávání, přeskakování a hlasitost z kabelu
+1606=Domů a Zavřít dole
+1607=Velká tlačítka, dál od zesílení
+1611=Nastavit automaticky
+1612=Čas a časové pásmo přes Wi-Fi
+1608=Časové pásmo
+1609=Zatím nenalezeno
+1610=Přehrávač se na čas zeptá sítě, když se připojí k Wi-Fi, a mezitím ho drží sám, i když je vypnutý.
+1613=Čas nastavujete sami a Wi-Fi ho nemění. Přehrávač ho drží, i když je vypnutý.

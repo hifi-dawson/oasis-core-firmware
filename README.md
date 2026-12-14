@@ -68,7 +68,7 @@ Oasis Core comes as two kinds of file. You need the first once, and the second f
 | --- | --- | --- |
 | What it is | A whole system for the player: its maker's own system, with Oasis Core put in to start in place of the maker's interface | Oasis Core's program alone, signed by Oasis Core |
 | Named | Your player's own firmware name: `rs2ii.upt`, `r1.upt`, `r3proii.upt`, `ap80max.upt`, or `update.bin` on the M1 Plus | `Oasis-Core-Firmware-<version>-<program>.bin` |
-| When | Once, to move the player off its stock system | Every new version after that |
+| When | Once, to move the player off its stock system. Now and then again, when a release brings a new one ([the RS2 II's 100 volume steps](#100-volume-steps-moving-to-the-new-image)) | Every new version after that |
 | How | Flashed through the player's own firmware update, as a maker's update is | Settings › Software update, from the card. Oasis Core Player can put it on the card at a sync, and players with Wi-Fi can download it themselves |
 
 An update file is only for a player that already runs Oasis Core from its image. A stock player can't install one.
@@ -107,9 +107,29 @@ Each image is the one that runs on our own player of that model, with this relea
 
 **Going back, or if it won't start.** See [Going back](#going-back-to-the-makers-firmware-sonixos-or-another-image). Its recovery key is the button under the volume knob, held at power-on.
 
+**If it already runs Oasis Core** and its volume goes from 0 to 50, see [100 volume steps](#100-volume-steps-moving-to-the-new-image).
+
 **Never hold at power-on** the lowest side button. It puts the chip into a USB mode with a blank screen. When that happened to ours, unplugging it and a long press of the knob brought it back, though not at the first try.
 
 The RS2 II has no Wi-Fi, so its updates come from Oasis Core Player at a sync, or by hand (see [Updating](#updating)).
+
+#### 100 volume steps: moving to the new image
+
+From 0.9.0-beta.15, the RS2 II's image is built on HiBy's firmware 1.3, where the earlier ones were built on 1.2. With it the volume goes from 0 to 100 in steps of one, where it went from 0 to 50. The steps come from HiBy's own drivers, which are in the image, so **an update file alone doesn't bring them**. Without the new image, everything else in a new version still works, with 50 steps.
+
+Software update can't install this image over an earlier one, because it has another kernel. It says that the file needs the recovery key. That's expected, and this is how:
+
+1. **Update first.** Install the newest `hiby` update file through Settings › Software update, as usual. An update already on the player keeps running after the new image goes on, and one from before beta 7 doesn't know the new steps.
+2. Download `rs2ii.upt` from the same release, and check its SHA-256 against `SHA256SUMS`. The recovery doesn't check that it's the right file for you.
+3. On a computer, look at the top of the card. If there's an `rs2ii.upt` there, rename it, for example to `rs2ii-old.upt`. Then copy the new `rs2ii.upt` to the top of the card, not into a folder.
+4. Charge the player to at least half. Put the card in, and take out the cable and your headphones.
+5. Turn the player off. Hold **the button under the volume knob**, then press the knob to power on as usual. Keep the button held until the player starts updating. Never hold the lowest side button instead.
+6. Leave it alone. It takes about a minute, and starts into Oasis Core by itself.
+7. Turn the knob before you put headphones on: the volume now goes to 100.
+
+**Your music, playlists and settings stay.** Your saved volumes, their limits and Volume at start are moved to the new steps once, at the same loudness, so the numbers change and what you hear doesn't: 30 of 50 becomes 55 of 100, and 39 becomes 68.
+
+**To go back to 50 steps,** put an earlier `rs2ii.upt` on the card and use the recovery key in the same way. The volumes are moved back too, as long as the player runs beta 7 or later. Where a level has no match among the 50, it goes to the one below, never louder.
 
 ### HiBy R1
 
@@ -188,7 +208,8 @@ Software update installs only an image whose kernel is the same as the one the p
 
 | Player | The kernel Oasis Core's image runs | Goes back this way to |
 | --- | --- | --- |
-| HiBy RS2 II | HiBy's own | HiBy's firmware, and SonixOS for the RS2 II, while their kernel is the same. Going back to HiBy's firmware has been tried on our RS2 II |
+| HiBy RS2 II, volume 0 to 100 (the image from beta 15 on) | HiBy's own, from firmware 1.3 | HiBy's firmware 1.3. For HiBy's 1.2, SonixOS or an earlier Oasis Core image, use way 2 |
+| HiBy RS2 II, volume 0 to 50 (images before beta 15) | HiBy's own, from firmware 1.2 | HiBy's firmware 1.2, which has been tried on our RS2 II, and SonixOS for the RS2 II. For HiBy's 1.3 or the newer Oasis Core image, use way 2 |
 | HiBy R1 | SonixOS 1.3.0's | **SonixOS only.** For HiBy's own firmware, use way 2 |
 | HiBy R3 Pro II | SonixOS 1.3.0's | **SonixOS only.** For HiBy's own firmware, use way 2 |
 | Hidizs AP80 Pro Max | Hidizs' own, from firmware 1.2 | Hidizs' firmware 1.2 |
@@ -203,7 +224,7 @@ Then:
 6. Oasis Core reads the whole file first, which takes a few seconds. When it says the firmware is whole and made for this player, choose **Install firmware**.
 7. The player restarts and installs it, which takes about a minute. Don't turn it off. It starts into the firmware you chose.
 
-If the kernel isn't the same, the page says the file isn't for this player, so it can't be installed, and nothing is written. Use way 2 then.
+If the kernel isn't the same, the page says that the file needs the recovery key (before beta 4, that it isn't for this player), and nothing is written. Use way 2 then.
 
 ### 2. The recovery key at power-on (HiBy RS2 II, R1, R3 Pro II, Hidizs AP80 Pro Max)
 

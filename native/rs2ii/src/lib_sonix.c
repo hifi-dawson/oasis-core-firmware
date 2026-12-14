@@ -22,6 +22,8 @@
 #include "podcast_index.h"
 #include "sync_books.h"
 #include "card_layout.h"
+#include "volume_output.h"
+#include "remote_default.h"
 #include "version.h"
 #include "ui.h"
 #include <ctype.h>
@@ -1214,6 +1216,8 @@ static int play_setting(int which) {
                : headphone_jack_state() == JACK_NONE     ? 1
                : headphone_jack_state() == JACK_BALANCED ? 3
                                                          : 0;
+    case PLAY_REMOTE: /* D390: HiBy's module for them, off until told to be on */
+        return headset_supported() ? headset_controls_enabled() : -1;
     default:
         return 0;
     }
@@ -1250,6 +1254,9 @@ static void play_setting_set(int which, int value) {
         break;
     case PLAY_LINEOUT: /* D193: the level and the route; nothing kept, so a start never comes up at full level */
         lineout_set(value != 0);
+        return;
+    case PLAY_REMOTE: /* D390: kept, and the module told at once; headset_init() tells it at each start */
+        headset_set_controls_enabled(value != 0);
         return;
     default:
         return;
@@ -6213,26 +6220,17 @@ bool lib_sonix_open(const char *card_root, const char *data_dir) {
     audio_set_gapless(config_get_int("audio", "gapless", 0) != 0);
     audio_set_fade(config_get_bool("audio", "fade", false), (int)config_get_int("audio", "fade_seconds", 3)); /* D168 */
     audio_set_dre(config_get_bool("audio", "dre", true)); /* D170: the converter starts with it on */
+    if (lib_sonix_kept_config) /* a guest has SonixOS's settings, as they are */
+        remote_default();
     headset_init();
     /* audio_init() sets 40% before anything plays; the level then follows
      * Sonix's own boot: the remembered level of the socket in use, but never
      * above half, so a session cannot start louder than the player was left. */
     audio_init();
-    int wired = (int)config_get_int("player", "volume", 30);
-    int balanced = (int)config_get_int("player", "volume_balanced", wired);
-    volume_profile_init(wired, (int)config_get_int("wireless", "bt_volume", wired)); /* D255: Bluetooth's own level */
-    volume_profile_set_level(VOLUME_OUTPUT_BALANCED, balanced);
-    int level = wired;
-    if (headphone_jack_state() == JACK_BALANCED) {
-        level = balanced;
-        volume_profile_set_output(VOLUME_OUTPUT_BALANCED);
-    }
+    int level = volume_output_start(lib_sonix_kept_config != NULL); /* each way out its own, and the one in use now (D389) */
     sonix_level = level;
     if (level > 50 && !lib_sonix_kept_config) /* alone, the level is its own */
         level = 50;
-    int start_volume = (int)config_get_int("player", "start_volume", 0); /* D168: a set level, alone */
-    if (start_volume > 0 && !lib_sonix_kept_config)
-        level = start_volume;
     set_volume_percent(level);
     lib_sonix_start_volume = get_volume_percent();
     audio_set_completion_hook(track_end_hook);

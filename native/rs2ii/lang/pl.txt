@@ -1532,3 +1532,12 @@
 1602=Ten odtwarzacz nie ma wyjścia liniowego
 1603=Jego gniazda są dla słuchawek
 1604=Nie przez USB-C
+1605=Odtwarzanie, pomijanie i głośność z kabla
+1606=Główny i Zamknij na dole
+1607=Duże przyciski, z dala od wzmocnienia
+1611=Ustaw automatycznie
+1612=Czas i strefa czasowa przez Wi-Fi
+1608=Strefa czasowa
+1609=Jeszcze nie znaleziono
+1610=Odtwarzacz pyta sieć o czas po połączeniu z Wi-Fi, a poza tym utrzymuje go sam, także po wyłączeniu.
+1613=Czas ustawia się ręcznie, a Wi-Fi go nie zmienia. Odtwarzacz utrzymuje go także po wyłączeniu.

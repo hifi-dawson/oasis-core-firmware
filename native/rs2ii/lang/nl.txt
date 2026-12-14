@@ -1524,3 +1524,12 @@
 1602=Geen lijnuitgang op deze speler
 1603=De aansluitingen zijn voor een hoofdtelefoon
 1604=Niet via USB-C
+1605=Afspelen, overslaan en volume via de kabel
+1606=Thuis en Sluiten onderaan
+1607=Grote knoppen, weg van versterking
+1611=Automatisch instellen
+1612=De tijd en de tijdzone, via wifi
+1608=Tijdzone
+1609=Nog niet gevonden
+1610=De speler vraagt het netwerk om de tijd zodra wifi verbonden is, en houdt die daartussen zelf bij, ook als hij uit staat.
+1613=De tijd wordt met de hand ingesteld en wifi verandert die niet. De speler houdt die bij, ook als hij uit staat.

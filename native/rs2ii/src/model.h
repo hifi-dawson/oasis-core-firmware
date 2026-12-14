@@ -124,6 +124,7 @@ typedef struct {
     bool music_tiles, music_counts, reduced_motion, next_bar, darwin_card;
     bool album_unshuffles, skip_stays_paused; /* D128 */
     bool volume_touch; /* the volume bar moves by a finger as well as the wheel (D132) */
+    bool quick_foot;   /* Home and Close as wide buttons at the pull-down's foot, not icons in its heading (D391) */
     bool keys_select;  /* Pocket: the skip keys move a selection over a list, Play opens it (D258) */
     bool rg_measure;   /* replay gain measured while charging, for tracks with none (D148); off unless turned on (D378) */
     bool rg_files;     /* and written into FLAC and MP3 files (D149) */

@@ -175,6 +175,9 @@ void (*oasis_lock_toggle)(void);
 bool (*oasis_lock_state)(void);
 void (*oasis_clock_get)(OasisClock *out);
 bool (*oasis_clock_set)(const OasisClock *in);
+void (*oasis_clock_hours)(bool use_24h);
+void (*oasis_clock_auto_get)(OasisClockAuto *out);
+void (*oasis_clock_auto_set)(bool on);
 bool oasis_clock_unset, oasis_clock_12h;
 int oasis_screen_off_default = 300;
 bool oasis_screen_dark;
@@ -491,7 +494,7 @@ enum {
     A_CARD_BACK,
     A_ASK_POWER,
     A_POWER,         /* v: OASIS_POWER_* (D76, D83) */
-    A_CLOCK_24H,
+    A_CLOCK_24H,     /* v: 1 for Set automatically (D393), as the enum is full */
     A_CLOCK_DST,
     A_CLOCK_ZONE,    /* v: its place on the wheel */
     A_CLOCK_SET,
@@ -626,12 +629,17 @@ static int slide_x;
 /* At the compact size (320 wide, D204) the pull-down is smaller while Larger controls is off: at about 180 pixels to the
  * inch a tile 84 tall is 12 mm, and four of them with the gain and the brightness filled the screen (D305). */
 #define QUICK_SMALL (COMPACT && !POCKET && !oasis.large_controls)
-#define QUICK_TILES_Y (QUICK_SMALL ? 120 : 142)
+#define QUICK_FOOT_SWITCH QUICK_KINDS /* A_QUICK's one value that is no tile: the action list is full */
+/* Home and Close: icons in the heading as it comes, or wide buttons at the foot (D391), the gain and the tiles then going
+ * up into the heading's room. */
+#define QUICK_GAIN_Y (!oasis.quick_foot ? 64 : QUICK_SMALL ? 50 : 52)
+#define QUICK_TILES_Y (QUICK_GAIN_Y + (QUICK_SMALL ? 56 : 78))
 #define QUICK_BRIGHTNESS_H (QUICK_SMALL ? 56 : 68) /* a slider with room around it, below the tiles */
 #define QUICK_TILE_W (QUICK_SMALL ? (400 - SW - 2 * QUICK_TILE_GAP) / 3 : 126 - WD / 3) /* three across the sheet, its margins even */
 #define QUICK_TILE_H (POCKET ? 56 : QUICK_SMALL ? 64 : 84) /* 56 on Pocket, two to a row (D257) */
 #define QUICK_TILE_GAP (QUICK_SMALL ? 9 : 11)
 #define QUICK_GAIN_H (QUICK_SMALL ? 44 : 58)
+#define QUICK_FOOT_H (!oasis.quick_foot ? 0 : COMPACT ? 44 : 56) /* those buttons, and the room over the handle */
 #define QUICK_WIDE_W ((3 * QUICK_TILE_W + QUICK_TILE_GAP) / 2) /* two to a row, as wide as three (D169) */
 /* A tile that can do something here: some need the player's hardware, or Oasis on its own. */
 static bool quick_works(int id) {
@@ -664,7 +672,7 @@ static int shade_height(void) {
     int shown = 0;
     for (int i = 0; i < oasis.quick_count; i++)
         shown += quick_works(oasis.quick[i]);
-    return QUICK_TILES_Y + (shown + 2) / 3 * (QUICK_TILE_H + QUICK_TILE_GAP) + QUICK_BRIGHTNESS_H + 16;
+    return QUICK_TILES_Y + (shown + 2) / 3 * (QUICK_TILE_H + QUICK_TILE_GAP) + QUICK_BRIGHTNESS_H + QUICK_FOOT_H + 16;
 }
 #define SHADE_HEIGHT shade_height()
 static bool shade_dragging, shade_settling, shade_finished, shade_target_open;
@@ -1985,6 +1993,17 @@ static void time_of_day(int hour, int minute, bool use_24h, char *out, size_t si
         snprintf(out, size, "%s%d:%02d", half, twelve, minute);
     else
         snprintf(out, size, "%d:%02d %s", twelve, minute, half);
+}
+/* "Nov 2, 6:37 PM", in the clock's own hours; "Not set" with none. */
+static void clock_when(const OasisClock *c, char *out, size_t size) {
+    static const char *const MONTHS[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    char hour[24];
+    if (!c->set || c->month < 1 || c->month > 12) {
+        snprintf(out, size, "%s", T("Not set"));
+        return;
+    }
+    time_of_day(c->hour, c->minute, c->use_24h, hour, sizeof(hour));
+    snprintf(out, size, "%s %d, %s", T(MONTHS[c->month - 1]), c->day, hour);
 }
 /* When a row of the history was heard, in a few words. */
 static void history_day(long long when, char *out, size_t size) {
@@ -5768,14 +5787,9 @@ static void settings(void) {
     grow(&g, IC_KEYBOARD, T("Keyboard"), NULL, END_VALUE, false, keyboard_name(), A_KEYBOARD_PAGE, 0);
     if (oasis_clock_get) {
         OasisClock now;
-        char when[48], hour[24];
-        snprintf(when, sizeof(when), "%s", T("Not set"));
+        char when[48];
         oasis_clock_get(&now);
-        static const char *const MONTHS[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-        if (now.set && now.month >= 1 && now.month <= 12) {
-            time_of_day(now.hour, now.minute, now.use_24h, hour, sizeof(hour));
-            snprintf(when, sizeof(when), "%s %d, %s", T(MONTHS[now.month - 1]), now.day, hour);
-        }
+        clock_when(&now, when, sizeof(when));
         grow(&g, IC_CALENDAR, T("Date and time"), NULL, END_VALUE, false, when, A_PAGE, SET_CLOCK);
     }
     if (oasis_alone) {
@@ -7273,6 +7287,56 @@ static lv_obj_t *clock_card(int y) {
     card_shape(c);
     return c;
 }
+static bool clock_automatic(void) {
+    OasisClockAuto set = {0};
+    if (oasis_clock_auto_get)
+        oasis_clock_auto_get(&set);
+    return set.on;
+}
+/* The time or its zone, come from the network (D393): the status bar of a player that had no time has one now, and the
+ * page shows it. Wheels being turned by hand are left as they are. */
+void oasis_clock_changed(void) {
+    if (!oasis_clock_get)
+        return;
+    OasisClock now;
+    oasis_clock_get(&now);
+    oasis_clock_unset = !now.set;
+    if (clock_automatic())
+        clock_draft_live = false;
+    pending = true;
+}
+/* The page's own time goes on while it is up, with the status bar's. */
+static int clock_minute_drawn = -1;
+static void clock_page_tick(void) {
+    if (route.page != SET_CLOCK || !oasis_clock_get || !clock_automatic())
+        return;
+    OasisClock now;
+    oasis_clock_get(&now);
+    if (now.minute == clock_minute_drawn)
+        return;
+    clock_draft_live = false;
+    pending = true;
+}
+/* Set automatically (D393): what the network gave, with nothing to turn. */
+static void clock_automatic_page(int y) {
+    OasisClockAuto set = {0};
+    oasis_clock_auto_get(&set);
+    LibDetail lines[2];
+    snprintf(lines[0].name, sizeof(lines[0].name), "%s", T("Date and time"));
+    clock_when(&clock_draft, lines[0].value, sizeof(lines[0].value));
+    clock_minute_drawn = clock_draft.minute;
+    snprintf(lines[1].name, sizeof(lines[1].name), "%s", T("Time zone"));
+    const char *last = strrchr(set.zone, '/'); /* "America/New_York" is New York */
+    snprintf(lines[1].value, sizeof(lines[1].value), "%s", set.zone[0] ? last ? last + 1 : set.zone : T("Not found yet"));
+    for (char *p = lines[1].value; set.zone[0] && *p; p++)
+        if (*p == '_')
+            *p = ' ';
+    y = detail_card(lines, 2, y) + 16;
+    Group g = group(body, y);
+    grow(&g, IC_CLOCK, T("24-hour clock"), NULL, END_SWITCH, clock_draft.use_24h, NULL, A_CLOCK_24H, 0);
+    y = group_end(&g);
+    note(T("The player asks the network for the time when it joins Wi-Fi, and keeps the time itself in between, also when it's off."), y);
+}
 static void clock_settings(void) {
     if (!clock_draft_live) {
         oasis_clock_get(&clock_draft);
@@ -7283,6 +7347,17 @@ static void clock_settings(void) {
     if (year < 0 || year >= CLOCK_YEARS) { /* never set: the first of the wheel */
         c->year = CLOCK_YEAR_FIRST;
         year = 0;
+    }
+    int top = 0;
+    if (oasis_clock_auto_get) { /* D393 */
+        Group first = group(body, 0);
+        grow(&first, IC_WIFI, T("Set automatically"), T("The time and the time zone, over Wi-Fi"), END_SWITCH, clock_automatic(), NULL,
+             A_CLOCK_24H, 1);
+        top = group_end(&first);
+        if (clock_automatic()) {
+            clock_automatic_page(top);
+            return;
+        }
     }
     static char days[100], years[120], hours[100], minutes[200], zones[1000];
     int at = 0;
@@ -7312,15 +7387,15 @@ static void clock_settings(void) {
             snprintf(offset, sizeof(offset), T("UTC%c%d"), m < 0 ? '-' : '+', hours_part);
         at += snprintf(zones + at, sizeof(zones) - (size_t)at, "%s%s  %s", i ? "\n" : "", offset, clock_zones[i].place);
     }
-    section(body, T("DATE"), 0);
-    lv_obj_t *card = clock_card(28);
+    section(body, T("DATE"), top);
+    lv_obj_t *card = clock_card(top + 28);
     /* Month, day and year as 160, 96 and 144 of the 400 between the gaps; on a narrower screen, the same shares (D175). */
     int month_w = 160 - 2 * WD / 5, day_w = 96 - 6 * WD / 25, year_w = 416 - WD - 16 - month_w - day_w;
     clock_wheel(card, T("Jan\nFeb\nMar\nApr\nMay\nJun\nJul\nAug\nSep\nOct\nNov\nDec"), c->month - 1, 8, month_w, CLOCK_MONTH);
     clock_wheel(card, days, c->day - 1, 16 + month_w, day_w, CLOCK_DAY);
     clock_wheel(card, years, year, 24 + month_w + day_w, year_w, CLOCK_YEAR);
-    section(body, T("TIME"), 192);
-    card = clock_card(220);
+    section(body, T("TIME"), top + 192);
+    card = clock_card(top + 220);
     int hour = c->use_24h ? c->hour : c->hour % 12;
     if (c->use_24h) {
         int half = (416 - WD - 8) / 2; /* 204 on the 480 */
@@ -7332,7 +7407,7 @@ static void clock_settings(void) {
         clock_wheel(card, minutes, c->minute, 12 + third, third, CLOCK_MINUTE);
         clock_wheel(card, T("AM\nPM"), c->hour >= 12, 16 + 2 * third, third, CLOCK_PM);
     }
-    Group g = group(body, 384);
+    Group g = group(body, top + 384);
     grow(&g, IC_CLOCK, T("24-hour clock"), NULL, END_SWITCH, c->use_24h, NULL, A_CLOCK_24H, 0);
     int y = group_end(&g);
     section(body, T("TIME ZONE"), y);
@@ -7342,8 +7417,8 @@ static void clock_settings(void) {
     grow(&g, IC_SUN, T("Daylight saving"), T("An hour on top of the zone"), END_SWITCH, c->dst, NULL, A_CLOCK_DST, 0);
     y = group_end(&g);
     primary(button(body, T("Set date and time"), 0, y, (432 - WD), 56, A_CLOCK_SET, 0));
-    note(oasis_wifi ? T("It keeps this time itself, across a power off, and sets it from the network whenever Wi-Fi is joined.")
-                    : T("There is no network on this player, so it keeps this time itself, and across a power off."),
+    note(oasis_clock_auto_get ? T("You set the time yourself, and Wi-Fi leaves it alone. The player keeps it, also when it's off.")
+                              : T("There is no network on this player, so it keeps this time itself, and across a power off."),
          y + 72);
 }
 /* Typing a value (D353): A_PARAM_BAND's values from PARAM_KEYPAD on open the keypad, as the actions enum is full.
@@ -9095,6 +9170,8 @@ static bool lock_here(int i) {
     int last = (int)(sizeof(lock_buttons) / sizeof(lock_buttons[0])) - 1;
     if (lock_buttons[i].bit == LOCK_WHEEL)
         return (i == last) == dv->volume_buttons;
+    if (lock_buttons[i].bit == LOCK_REMOTE && lib->play_setting(PLAY_REMOTE) < 0) /* no remote can be read here (D390) */
+        return false;
     return (lock_buttons[i].bit != LOCK_PREV || dv->prev_button) && (lock_buttons[i].bit != LOCK_FN || dv->fn_slider);
 }
 /* What the choice of an action is for (D117): the slider, held, a button, or the second press. */
@@ -9237,6 +9314,9 @@ static void controls_settings(void) {
          dv->volume_buttons ? T("Drag it as well as pressing the buttons") : T("Drag it as well as turning the wheel"), END_SWITCH,
          oasis.volume_touch, NULL,
          A_VOLUME_TOUCH, 0);
+    if (lib->play_setting(PLAY_REMOTE) >= 0) /* the buttons on the headphones' cable (D390) */
+        grow(&g, IC_PLAY, T("Headphone remote"), T("Play, skip and volume from the cable"), END_SWITCH,
+             lib->play_setting(PLAY_REMOTE) == 1, NULL, A_PLAY_SWITCH, PLAY_REMOTE);
     grow(&g, IC_LOCK, T("Lock buttons when dark"), T("Power always works"), END_SWITCH, oasis.dark_lock, NULL,
          A_DARK_LOCK, 0);
     if (POCKET) /* a trial (D258); A_VOLUME_TOUCH's second value, the action list being full */
@@ -10537,11 +10617,18 @@ static bool quick_offered(int id) {
     return quick_works(id);
 }
 static void quick_settings(void) {
-    int n = oasis.quick_count, y = 28;
+    int n = oasis.quick_count, y = 0;
     char heading[64];
     reorders_clear();
+    if (!POCKET) { /* its own are always there */
+        Group g = group(body, 0);
+        grow(&g, IC_HOME, T("Home and Close at the bottom"), T("Large buttons, away from the gain"), END_SWITCH, oasis.quick_foot, NULL,
+             A_QUICK, QUICK_FOOT_SWITCH);
+        y = group_end(&g) + 4;
+    }
     snprintf(heading, sizeof(heading), T("%d OF %d"), n, QUICK_MAX);
-    section(body, heading, 0);
+    section(body, heading, y);
+    y += 28;
     if (n) {
         Group g = group(body, y);
         reorder_start(REORDER_SECTIONS, &g, A_QUICK_MOVE, 368 - WD);
@@ -10805,7 +10892,7 @@ static void quick_controls(void) {
         if (two && i == 1)
             continue;
         int slot = two && i == 2 ? 1 : i, w = two ? QUICK_WIDE_W : QUICK_TILE_W;
-        int gx = 20 + slot * (w + QUICK_TILE_GAP), gy = 64, gh = QUICK_GAIN_H;
+        int gx = 20 + slot * (w + QUICK_TILE_GAP), gy = QUICK_GAIN_Y, gh = QUICK_GAIN_H;
         if (POCKET) {
             int n = two ? 2 : 3;
             w = (SCREEN_W - 24 - (n - 1) * 8) / n, gx = 12 + slot * (w + 8), gy = 56, gh = 44;
@@ -10905,14 +10992,31 @@ static void quick_controls(void) {
     lv_obj_set_style_bg_color(slider, lv_color_hex(accent), LV_PART_KNOB);
     lv_obj_set_style_pad_all(slider, 8, LV_PART_KNOB);
     lv_obj_add_event_cb(slider, brightness_preview, LV_EVENT_VALUE_CHANGED, NULL);
-    if (POCKET) { /* Home and Close as buttons, beside the swipe up that closes it; over Home, Close alone (D374) */
+    if (POCKET || oasis.quick_foot) { /* Home and Close as buttons at the foot, beside the swipe up that closes it; over
+                                       * Home, Close alone (D374). Pocket's always (D257), the others' when chosen (D391). */
         bool to_home = route.page != HOME;
-        int by = SCREEN_H - 12 - 36 - 6, bw = to_home ? (SCREEN_W - 24 - 8) / 2 : SCREEN_W - 24;
-        lv_obj_t *foot[] = {button(sheet, T("Close"), SCREEN_W - 12 - bw, by, bw, 36, A_CLOSE, 0),
-                            to_home ? button(sheet, T("Home"), 12, by, bw, 36, A_HOME, 0) : NULL};
+        int edge = POCKET ? 12 : 20, gap = POCKET ? 8 : QUICK_TILE_GAP, across = POCKET ? SCREEN_W - 24 : 2 * QUICK_WIDE_W + gap;
+        int bh = POCKET ? 36 : QUICK_FOOT_H - (COMPACT ? 4 : 8), by = POCKET ? SCREEN_H - 12 - 36 - 6 : SHADE_HEIGHT - 16 - QUICK_FOOT_H;
+        int bw = to_home ? (across - gap) / 2 : across;
+        lv_obj_t *foot[] = {button(sheet, T("Close"), edge + across - bw, by, bw, bh, A_CLOSE, 0),
+                            to_home ? button(sheet, T("Home"), edge, by, bw, bh, A_HOME, 0) : NULL};
         for (int i = 0; i < 2 && foot[i]; i++) {
             lv_obj_set_style_bg_color(foot[i], lv_color_hex(raised), 0);
-            lv_obj_set_style_radius(foot[i], 10, 0);
+            if (POCKET) {
+                lv_obj_set_style_radius(foot[i], 10, 0);
+                continue;
+            }
+            lv_obj_set_style_bg_color(foot[i], lv_color_hex(soft), LV_STATE_PRESSED);
+            /* its icon and its name together, in the middle */
+            lv_obj_t *word = lv_obj_get_child(foot[i], 0);
+            lv_font_t *f = fitting(lv_label_get_text(word), normal, small, bw - 16 - 32);
+            lv_point_t size;
+            lv_text_get_size(&size, lv_label_get_text(word), f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            int word_w = size.x < bw - 16 - 32 ? size.x : bw - 16 - 32, at = (bw - 32 - word_w) / 2;
+            lv_obj_set_style_text_font(word, f, 0);
+            lv_obj_set_width(word, word_w);
+            lv_obj_align(word, LV_ALIGN_LEFT_MID, at + 32, 0);
+            small_icon(foot[i], i ? IC_HOME : IC_CLOSE, at, (bh - 24) / 2, accent);
         }
     }
     lv_obj_t *handle = POCKET ? box(sheet, (SCREEN_W - 40) / 2, SHADE_HEIGHT - 8, 40, 4, muted)
@@ -11259,13 +11363,17 @@ static void modal_ui(void) {
     if (modal == SHADE && POCKET) {
         /* its own top: the time and the battery (quick_controls) */
     } else if (modal == SHADE) {
-        lv_font_t *f = fitting(heading, bold, caption, 280 - SW);
-        if (SW > 120 && !fitting(heading, caption, NULL, 280 - SW)) /* a size further at the M1 Plus's 320 (D201) */
+        int heading_w = (oasis.quick_foot ? 400 : 280) - SW; /* the whole row with Home and Close at the foot (D391) */
+        lv_font_t *f = fitting(heading, bold, caption, heading_w);
+        if (SW > 120 && !fitting(heading, caption, NULL, heading_w)) /* a size further at the M1 Plus's 320 (D201) */
             f = tiny;
-        label(sheet, heading, 20, 22 + (lv_font_get_line_height(bold) - lv_font_get_line_height(f)) / 2, (280 - SW), f, ink);
-        if (route.page != HOME) /* over Home it would only close the sheet, as the x does (D374) */
-            icon_button(sheet, IC_HOME, (308 - SW), 12, 52, 48, A_HOME, 0, ink);
-        button(sheet, "x", (368 - SW), 12, 52, 48, A_CLOSE, 0);
+        label(sheet, heading, 20, (oasis.quick_foot ? 14 : 22) + (lv_font_get_line_height(bold) - lv_font_get_line_height(f)) / 2,
+              heading_w, f, ink);
+        if (!oasis.quick_foot) {
+            if (route.page != HOME) /* over Home it would only close the sheet, as the x does (D374) */
+                icon_button(sheet, IC_HOME, (308 - SW), 12, 52, 48, A_HOME, 0, ink);
+            button(sheet, "x", (368 - SW), 12, 52, 48, A_CLOSE, 0);
+        }
     } else if (modal != CONTEXT && modal != PLAYLIST_PICKER && modal != NOW_SHEET && modal != HOME_MENU) /* the track is Now Playing's own; the menu is Home's */
         sheet_head(24, heading, modal == PLAYLIST_COVER ? item_name(context) : modal == WIFI_SYNC_PAIR ? T("Asks to pair") : modal == SHARED_PAIR ? picks_pair_sub() : "", false);
     if (modal == CONTEXT && context.type == ITEM_BOOK) { /* a book (D67) */
@@ -13740,6 +13848,10 @@ static void action(int a, int v) {
         oasis.detailed = !oasis.detailed;
         break;
     case A_QUICK: {
+        if (v == QUICK_FOOT_SWITCH) {
+            oasis.quick_foot = !oasis.quick_foot;
+            break;
+        }
         int at = -1;
         for (int i = 0; i < oasis.quick_count; i++)
             if (oasis.quick[i] == v)
@@ -14070,7 +14182,7 @@ static void action(int a, int v) {
                     modal = LINEOUT_ASK;
             }
             lineout_seen = lib->play_setting(PLAY_LINEOUT);
-        } else if (v == PLAY_GAPLESS || v == PLAY_RESUME || (v == PLAY_DRE && lib->play_setting(v) >= 0))
+        } else if (v == PLAY_GAPLESS || v == PLAY_RESUME || ((v == PLAY_DRE || v == PLAY_REMOTE) && lib->play_setting(v) >= 0))
             lib->play_setting_set(v, !lib->play_setting(v));
         break;
     case A_PLAY_CHOICE: /* the open drop-down says which: the choices are drawn only while it is */
@@ -14616,7 +14728,16 @@ static void action(int a, int v) {
         navigate(NAME_PLAYLIST, 0);
         break;
     case A_CLOCK_24H:
-        clock_draft.use_24h = !clock_draft.use_24h;
+        if (v == 1) { /* Set automatically: at once, and the page then starts from the time there is (D393) */
+            if (oasis_clock_auto_set)
+                oasis_clock_auto_set(!clock_automatic());
+            clock_draft_live = false;
+            break;
+        }
+        clock_draft.use_24h = !clock_draft.use_24h; /* how the time is written, at once: nothing is set by it (D393) */
+        oasis_clock_12h = !clock_draft.use_24h;
+        if (oasis_clock_hours)
+            oasis_clock_hours(clock_draft.use_24h);
         break;
     case A_CLOCK_DST:
         clock_draft.dst = !clock_draft.dst;
@@ -15970,6 +16091,7 @@ bool oasis_update(unsigned left) {
     if (countdown && (oasis_session ? time(NULL) / 60 != clock_minute : second_changed)) {
         clock_minute = time(NULL) / 60;
         status_text();
+        clock_page_tick(); /* D393 */
         redraw = true;
     }
     static time_t theme_minute;
@@ -17738,6 +17860,32 @@ static void gesture_test(void (*capture)(const char *)) {
     lv_obj_t *queue_tile = lv_obj_get_parent(find_text(sheet, "Up next"));
     lv_obj_t *queue_icon = lv_obj_get_child(queue_tile, 1);
     assert(lv_obj_check_type(queue_icon, &lv_image_class));
+    { /* The way up to close it begins at its foot, where Home and Close now are (D391): a swipe from there is no tap. */
+        lv_area_t at;
+        oasis.quick_foot = true;
+        action(A_CLOSE, 0);
+        oasis_update(38);
+        swipe_test_input(input, 240, 70, 0, 100);
+        assert(modal == SHADE);
+        lv_obj_update_layout(sheet);
+        assert(find_action(sheet, A_HOME));
+        lv_obj_get_coords(find_action(sheet, A_HOME), &at);
+        int hx = (at.x1 + at.x2) / 2, hy = (at.y1 + at.y2) / 2;
+        assert(hy > 300);
+        swipe_test_input(input, hx, hy, 1, -110);
+        assert(modal == NONE && route.page == PLAYER);
+        swipe_test_input(input, 240, 70, 0, 100);
+        assert(modal == SHADE);
+        lv_obj_update_layout(sheet);
+        swipe_test_input(input, hx, hy, 0, 0);
+        assert(modal == NONE && route.page == HOME);
+        oasis.quick_foot = false;
+        action(A_NAV, 100);
+        oasis_update(38);
+        swipe_test_input(input, 240, 70, 0, 100);
+        assert(modal == SHADE && find_text(sheet, "Up next"));
+        queue_icon = lv_obj_get_child(lv_obj_get_parent(find_text(sheet, "Up next")), 1);
+    }
     lv_obj_update_layout(sheet);
     lv_area_t icon_bounds;
     lv_obj_get_coords(queue_icon, &icon_bounds);
@@ -18462,6 +18610,18 @@ static int pick_cut(int step, const char *where) {
         lv_obj_set_hidden(pl.row[i], true);
     return cut_labels(root, where);
 }
+static OasisClock test_clock = {true, 2026, 11, 2, 14, 5, -300, true, true};
+static int test_clock_sets;
+static OasisClockAuto test_clock_auto;
+static void test_clock_hours(bool use_24h) { test_clock.use_24h = use_24h; }
+static void test_clock_auto_get(OasisClockAuto *out) { *out = test_clock_auto; }
+static void test_clock_auto_set(bool on) { test_clock_auto.on = on; }
+static void test_clock_get(OasisClock *out) { *out = test_clock; }
+static bool test_clock_set(const OasisClock *in) {
+    test_clock = *in;
+    test_clock_sets++;
+    return true;
+}
 /* The language the tests draw captures of: OASIS_TEST_LANGUAGE=de (D119). */
 static int getenv_language(void) {
     const char *code = getenv("OASIS_TEST_LANGUAGE");
@@ -18502,15 +18662,22 @@ static int words_in_full(void) {
                 cut += cut_labels(root, where);
             }
         /* The pages that say which by their id, with each of their drop-downs. */
+        void (*kept_clock)(OasisClock *) = oasis_clock_get;
+        void (*kept_auto)(OasisClockAuto *) = oasis_clock_auto_get;
+        OasisClockAuto kept_set = test_clock_auto;
+        oasis_clock_get = test_clock_get; /* the clock page both ways (D393): id 1 is Set automatically on */
+        oasis_clock_auto_get = test_clock_auto_get;
         static const struct {
             int page, id;
-        } WITH_ID[] = {{SET_QUICK, -1},         {SOUND_PAGE, SOUND_EQ},       {SOUND_PAGE, SOUND_MSEB},
+        } WITH_ID[] = {{SET_CLOCK, 0}, {SET_CLOCK, 1}, {SET_QUICK, -1},         {SOUND_PAGE, SOUND_EQ},       {SOUND_PAGE, SOUND_MSEB},
                        {SOUND_PAGE, SOUND_PARAM}, {SOUND_PRESETS, SOUND_EQ}, {SOUND_PRESETS, SOUND_MSEB}, {SOUND_PRESETS, SOUND_PARAM},
                        {BAND_PAGE, 0},         {PARAM_VALUE_PAGE, PARAM_ROW_FREQ}, {PARAM_VALUE_PAGE, PARAM_ROW_GAIN},
                        {PARAM_VALUE_PAGE, PARAM_ROW_PREAMP}, {PARAM_VALUE_PAGE, SOUND_TYPING + SOUND_EQ * SOUND_BANDS},
                        {PARAM_VALUE_PAGE, SOUND_TYPING + SOUND_MSEB * SOUND_BANDS + 5}, {LYRICS, -1}};
         for (size_t i = 0; i < sizeof(WITH_ID) / sizeof(WITH_ID[0]); i++)
             for (int drop = DROP_NONE; drop < DROPS; drop++) {
+                test_clock_auto.on = WITH_ID[i].id == 1;
+                test_clock_auto.zone[0] = 0; /* "Not found yet" */
                 depth = 0;
                 route = (Route){WITH_ID[i].page, WITH_ID[i].id, 0, 0, 0};
                 modal = NONE;
@@ -18520,6 +18687,9 @@ static int words_in_full(void) {
                 snprintf(where, sizeof(where), T("page %d id %d%s, drop-down %d"), WITH_ID[i].page, WITH_ID[i].id, size ? T(", larger text") : "", drop);
                 cut += cut_labels(root, where);
             }
+        oasis_clock_get = kept_clock;
+        oasis_clock_auto_get = kept_auto;
+        test_clock_auto = kept_set;
         for (size_t i = 0; i < sizeof(sheets) / sizeof(sheets[0]); i++) {
             depth = 0;
             route = (Route){HOME, -1, 0, 0, 0};
@@ -18808,14 +18978,6 @@ static int test_card_lends, test_card_backs, test_card_syncs;
 static void test_card_lend(void) { test_card_lends++; }
 static void test_card_back(void) { test_card_backs++; }
 static void test_card_sync(void) { test_card_syncs++; }
-static OasisClock test_clock = {true, 2026, 11, 2, 14, 5, -300, true, true};
-static int test_clock_sets;
-static void test_clock_get(OasisClock *out) { *out = test_clock; }
-static bool test_clock_set(const OasisClock *in) {
-    test_clock = *in;
-    test_clock_sets++;
-    return true;
-}
 static int test_lock_count;
 static void test_lock_toggle_now(void) { test_lock_count++; }
 static bool test_lock_state_now(void) { return test_lock_count % 2 == 1; }
@@ -19056,6 +19218,7 @@ static void screen_pass(const char *env, const char *prefix, const char *tag, vo
         {"bt-receiver", BT_RECEIVER, -1}, {"airplay", SERVICE_PAGE, SERVICE_AIRPLAY}, {"transfer", SERVICE_PAGE, SERVICE_TRANSFER},
         {"dlna", SERVICE_PAGE, SERVICE_DLNA}, {"dac", CONVERTER_PAGE, -1}, {"signal-path", SIGNAL_PATH, -1},
         {"statistics", STATS_PAGE, -1}, {"duplicates", DUPLICATES_PAGE, -1},
+        {"set-clock-auto", SET_CLOCK, 1},
     };
     static const struct {
         const char *name;
@@ -19083,6 +19246,7 @@ static void screen_pass(const char *env, const char *prefix, const char *tag, vo
     oasis_wifisync = &oasis_wifisync_demo;
     void (*kept_clock)(OasisClock *) = oasis_clock_get;
     oasis_clock_get = test_clock_get; /* the clock page reads one */
+    oasis_clock_auto_get = test_clock_auto_get;
     bool as_ap80 = !strcmp(tag, "AP80_PASS");
     demo_as_ap80 = as_ap80;
     char name[96];
@@ -19095,6 +19259,7 @@ static void screen_pass(const char *env, const char *prefix, const char *tag, vo
         depth = 1;
         history[0] = (Route){HOME, -1, 0, 0, 0};
         int id = PAGES[i].id == -2 ? lib->at(LIST_PLAYLISTS, -1, 0) : PAGES[i].id;
+        test_clock_auto = (OasisClockAuto){id == 1, "America/Argentina/Buenos_Aires"}; /* D393: set-clock-auto */
         route = (Route){PAGES[i].page, id, 0, 0, 0};
         modal = NONE;
         drop_open = DROP_NONE;
@@ -19273,6 +19438,7 @@ static void screen_pass(const char *env, const char *prefix, const char *tag, vo
            words);
     demo_as_ap80 = false;
     oasis_clock_get = kept_clock;
+    oasis_clock_auto_get = NULL;
     oasis_wifi = kept_wifi;
     oasis_bt = kept_bt;
     oasis_services = kept_services;
@@ -19477,6 +19643,42 @@ static void counts_check(void) {
     assert(!strcmp(line, "1\xC2\xA0" "000\xC2\xA0" "000% x y"));
     word_language = kept;
     puts("OASIS_COUNTS_OK every language");
+}
+/* The pull-down as it comes: Home and Close icons in its heading, at its right, over the gain (D391). */
+static void test_shade_head(void) {
+    lv_obj_update_layout(sheet);
+    lv_obj_t *home = find_action(sheet, A_HOME), *close = find_action(sheet, A_CLOSE);
+    assert(!oasis.quick_foot && close && gain_buttons[0]);
+    assert(lv_obj_get_y(close) + lv_obj_get_height(close) <= lv_obj_get_y(gain_buttons[0]) && lv_obj_get_width(close) == 52);
+    assert(!home || (lv_obj_get_y(home) == lv_obj_get_y(close) && lv_obj_get_x(home) + lv_obj_get_width(home) <= lv_obj_get_x(close)));
+    assert(32 + SHADE_HEIGHT <= SCREEN_H);
+}
+/* Home and Close at the pull-down's foot, when so chosen: under the brightness and a long way from the gain, so a finger
+ * that misses one changes no gain, each with its icon before its name (D391). */
+static void test_shade_foot(void) {
+    lv_obj_update_layout(sheet);
+    int gain_end = 0, brightness_at = 0;
+    for (int i = 0; i < 3; i++)
+        if (gain_buttons[i])
+            gain_end = lv_obj_get_y(gain_buttons[i]) + lv_obj_get_height(gain_buttons[i]);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(sheet); i++)
+        if (lv_obj_check_type(lv_obj_get_child(sheet, (int32_t)i), &lv_slider_class))
+            brightness_at = lv_obj_get_y(lv_obj_get_child(sheet, (int32_t)i));
+    lv_obj_t *foot[] = {find_action(sheet, A_HOME), find_action(sheet, A_CLOSE)};
+    assert(oasis.quick_foot && gain_end && brightness_at > gain_end && foot[1]);
+    for (int i = 0; i < 2; i++)
+        if (foot[i])
+            assert(lv_obj_get_y(foot[i]) > brightness_at + 12 && lv_obj_get_height(foot[i]) >= 40 &&
+                   lv_obj_get_y(foot[i]) + lv_obj_get_height(foot[i]) <= SHADE_HEIGHT - 16);
+    for (int i = 0; i < 2; i++)
+        if (foot[i]) {
+            assert(lv_obj_get_child_count(foot[i]) == 2);
+            lv_obj_t *word = lv_obj_get_child(foot[i], 0), *icon = lv_obj_get_child(foot[i], 1);
+            assert(lv_obj_check_type(icon, &lv_image_class) && lv_obj_get_x(icon) >= 8 &&
+                   lv_obj_get_x(icon) + lv_obj_get_width(icon) < lv_obj_get_x(word) &&
+                   lv_obj_get_x(word) + lv_obj_get_width(word) <= lv_obj_get_width(foot[i]) - 8);
+        }
+    assert(32 + SHADE_HEIGHT <= SCREEN_H);
 }
 void oasis_offscreen_test(void (*capture)(const char *)) {
     counts_check(); /* D314 */
@@ -22174,6 +22376,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     for (int placement = 0; placement < 4; placement++) {
         oasis.home_player = (placement & 1) != 0;
         oasis.bottom_player = (placement & 2) != 0;
+        oasis.quick_foot = placement >= 2; /* both places for Home and Close (D391) */
         action(A_HOME, 0);
         oasis_update(38);
         assert((find_text(root, "NOW PLAYING") != NULL) == oasis.home_player);
@@ -22182,29 +22385,42 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_update(38);
         finish_test_shade();
         assert(find_text(sheet, "Settings"));
-        /* Over Home no Home button, and the x closes the sheet back to it (D374). */
+        /* Over Home no Home button, and Close closes the sheet back to it (D374). */
         assert(route.page == HOME && !find_action(sheet, A_HOME) && find_action(sheet, A_CLOSE));
-        lv_obj_update_layout(sheet);
-        int x_over_home = lv_obj_get_x(find_action(sheet, A_CLOSE));
+        if (oasis.quick_foot)
+            test_shade_foot();
+        else
+            test_shade_head();
+        lv_obj_t *close = find_action(sheet, A_CLOSE);
+        int close_end = lv_obj_get_x(close) + lv_obj_get_width(close), gains = lv_obj_get_x(gain_buttons[0]);
+        assert(!oasis.quick_foot || lv_obj_get_x(close) == gains); /* alone, the row's width (D391) */
         lv_obj_send_event(find_action(sheet, A_CLOSE), LV_EVENT_SHORT_CLICKED, NULL);
         assert(shade_settling); /* with its slide */
         oasis_update(38);
         finish_test_shade();
         assert(modal == NONE && route.page == HOME);
-        /* From another page it is there and goes Home, the x where it was. */
+        /* From another page it is there and goes Home, with Close in the right half of where it was. */
         action(A_NAV, NAV_ALBUMS);
         oasis_update(38);
         action(A_SHADE, 0);
         oasis_update(38);
         finish_test_shade();
         assert(route.page == ALBUMS && modal == SHADE && find_action(sheet, A_HOME));
-        lv_obj_update_layout(sheet);
-        assert(lv_obj_get_x(find_action(sheet, A_CLOSE)) == x_over_home);
+        close = find_action(sheet, A_CLOSE);
+        if (oasis.quick_foot) {
+            test_shade_foot();
+            capture("shade-foot.ppm");
+            assert(lv_obj_get_x(find_action(sheet, A_HOME)) == gains &&
+                   lv_obj_get_x(close) > gains + lv_obj_get_width(find_action(sheet, A_HOME)));
+        } else
+            test_shade_head();
+        assert(lv_obj_get_x(close) + lv_obj_get_width(close) == close_end);
         lv_obj_send_event(find_action(sheet, A_HOME), LV_EVENT_SHORT_CLICKED, NULL);
         oasis_update(38);
         finish_test_shade();
         assert(modal == NONE && route.page == HOME);
     }
+    oasis.quick_foot = false;
     action(A_CONTEXT, packed((Item){ITEM_TRACK, 0}));
     oasis_update(38);
     tap_text("Add to favorites");
@@ -22952,6 +23168,22 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     /* The screen-off lock (D52): off, and when on, a switch for each button it
      * may hold, the case's four on to begin with; the Fn slider's lock stays. */
     assert(!oasis.dark_lock && find_text(root, "Fn slider") && !find_text(root, "Volume wheel"));
+    /* The buttons on the headphones' cable (D390): on until turned off, and no row, here or in the lock's list, on a
+     * player that cannot read them. */
+    assert(find_text(root, "Headphone remote") && lib->play_setting(PLAY_REMOTE) == 1);
+    capture("controls-remote.ppm");
+    tap_text("Headphone remote");
+    assert(lib->play_setting(PLAY_REMOTE) == 0 && route.page == SET_CONTROLS);
+    tap_text("Headphone remote");
+    assert(lib->play_setting(PLAY_REMOTE) == 1);
+    lib->play_setting_set(PLAY_REMOTE, -1);
+    tap_text("Lock buttons when dark");
+    assert(oasis.dark_lock && !find_text(root, "Headphone remote"));
+    tap_text("Lock buttons when dark");
+    action(A_PLAY_SWITCH, PLAY_REMOTE); /* as a button of an older page would */
+    oasis_update(38);
+    assert(!oasis.dark_lock && !find_text(root, "Headphone remote") && lib->play_setting(PLAY_REMOTE) == -1);
+    lib->play_setting_set(PLAY_REMOTE, 1);
     tap_text("Lock buttons when dark");
     assert(oasis.dark_lock && find_text(root, "Volume wheel") && find_text(root, "Headphone remote") &&
            oasis.dark_lock_buttons == (LOCK_WHEEL | LOCK_PLAY | LOCK_PREV | LOCK_NEXT));
@@ -23603,7 +23835,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             oasis.quick[0] = QUICK_THEME;
             oasis.quick[1] = QUICK_SETTINGS;
             assert(oasis.quick_count == 2 && oasis.quick[0] == QUICK_THEME && oasis.quick[1] == QUICK_SETTINGS);
-            assert(SHADE_HEIGHT == QUICK_TILES_Y + QUICK_TILE_H + QUICK_TILE_GAP + QUICK_BRIGHTNESS_H + 16);
+            assert(SHADE_HEIGHT == QUICK_TILES_Y + QUICK_TILE_H + QUICK_TILE_GAP + QUICK_BRIGHTNESS_H + QUICK_FOOT_H + 16);
             action(A_NAV, NAV_SETTINGS);
             oasis_update(38);
             action(A_PAGE, SET_QUICK);
@@ -23612,6 +23844,22 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             assert(!find_text(root, "Now Playing") && !find_text(root, "Up next"));
             assert(!find_text(root, "Key lock") && !find_text(root, "USB DAC") && !find_text(root, "Share the card") && !find_text(root, "Power menu"));
             capture("quick-settings.ppm");
+            /* Where Home and Close are: a switch on this page, off as it comes, and kept (D391). */
+            assert(!oasis.quick_foot && find_text(root, "Home and Close at the bottom"));
+            int plain = SHADE_HEIGHT;
+            tap_text("Home and Close at the bottom");
+            assert(oasis.quick_foot && oasis.quick_count == 2 && SHADE_HEIGHT == plain + 44);
+            {
+                static char saved[PREFS_MAX];
+                Model copy;
+                assert(prefs_write(&oasis, saved, sizeof(saved)) > 0);
+                model_init(&copy);
+                assert(!copy.quick_foot);
+                prefs_read(&copy, saved);
+                assert(copy.quick_foot);
+            }
+            tap_text("Home and Close at the bottom");
+            assert(!oasis.quick_foot && oasis.quick_count == 2 && SHADE_HEIGHT == plain);
             bool bars[] = {oasis.home_player, oasis.bottom_player};
             oasis.home_player = oasis.bottom_player = false;
             render();
@@ -23668,7 +23916,8 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             finish_test_shade();
             oasis_update(38);
             assert(find_text(sheet, "Darwin") && find_text(sheet, "Key lock") && find_text(sheet, "USB DAC") && find_text(sheet, "Share card"));
-            assert(SHADE_HEIGHT == QUICK_TILES_Y + 2 * (QUICK_TILE_H + QUICK_TILE_GAP) + QUICK_BRIGHTNESS_H + 16);
+            assert(SHADE_HEIGHT == QUICK_TILES_Y + 2 * (QUICK_TILE_H + QUICK_TILE_GAP) + QUICK_BRIGHTNESS_H + QUICK_FOOT_H + 16);
+            test_shade_head();
             capture("shade-six.ppm");
             assert(!test_lock_count && !fake_dac.active);
             tap_in_sheet("Key lock");
@@ -23706,13 +23955,13 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             oasis_dac_get = NULL;
             oasis_alone = false;
             oasis_power_choice = NULL;
-            assert(SHADE_HEIGHT == QUICK_TILES_Y + QUICK_TILE_H + QUICK_TILE_GAP + QUICK_BRIGHTNESS_H + 16); /* Darwin, day and night */
+            assert(SHADE_HEIGHT == QUICK_TILES_Y + QUICK_TILE_H + QUICK_TILE_GAP + QUICK_BRIGHTNESS_H + QUICK_FOOT_H + 16); /* Darwin, day and night */
             render();
             oasis_update(38);
             /* All hidden: a menu of brightness and gain. */
             for (int i = oasis.quick_count - 1; i >= 0; i--)
                 action(A_QUICK, oasis.quick[i]);
-            assert(!oasis.quick_count && SHADE_HEIGHT == QUICK_TILES_Y + QUICK_BRIGHTNESS_H + 16);
+            assert(!oasis.quick_count && SHADE_HEIGHT == QUICK_TILES_Y + QUICK_BRIGHTNESS_H + QUICK_FOOT_H + 16);
             action(A_SHADE, 0);
             oasis_update(38);
             finish_test_shade();
@@ -24820,6 +25069,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         /* The date and time (D77): a row in Settings, a page of wheels, and only the Set changes it. */
         oasis_clock_get = test_clock_get;
         oasis_clock_set = test_clock_set;
+        oasis_clock_hours = test_clock_hours;
         action(A_NAV, NAV_SETTINGS);
         oasis_update(38);
         assert(find_text(root, "Date and time") && find_text(root, "Nov 2, 14:05"));
@@ -24829,7 +25079,9 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         capture("clock.ppm");
         action(A_CLOCK_24H, 0);
         oasis_update(38);
-        assert(!clock_draft.use_24h && clock_draft.hour == 14 && test_clock.use_24h && !test_clock_sets);
+        /* The 24-hour clock is how the time is written, not the time: at once, and nothing else set (D393). */
+        assert(!clock_draft.use_24h && clock_draft.hour == 14 && !test_clock.use_24h && oasis_clock_12h && !test_clock_sets);
+        assert(!find_text(root, "Set automatically")); /* no Wi-Fi on this player */
         capture("clock-12h.ppm");
         /* Daylight saving off, or another zone: the same moment, the wheels moved, over midnight too. */
         action(A_CLOCK_DST, 0);
@@ -24852,6 +25104,52 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         action(A_CLOCK_SET, 0);
         oasis_update(38);
         assert(test_clock_sets == 1 && test_clock.month == 2 && test_clock.day == 28 && !test_clock.use_24h && oasis_clock_12h);
+        /* With Wi-Fi (D393): set automatically, no wheels to turn and no Set, and the zone by its place. */
+        oasis_clock_auto_get = test_clock_auto_get;
+        oasis_clock_auto_set = test_clock_auto_set;
+        test_clock_auto = (OasisClockAuto){true, "America/New_York"};
+        oasis_clock_changed();
+        oasis_update(38);
+        assert(find_text(root, "Set automatically") && find_text(root, "New York") && find_text(root, "Feb 28, 2:05 PM"));
+        assert(!find_text(root, "Set date and time") && !find_text(root, "Daylight saving"));
+        capture("clock-auto.ppm");
+        action(A_CLOCK_24H, 0); /* the 24-hour clock leaves it on */
+        oasis_update(38);
+        assert(test_clock.use_24h && !oasis_clock_12h && test_clock_auto.on && test_clock_sets == 1 && find_text(root, "Feb 28, 14:05"));
+        /* The time come from the network: on the page, and in the status bar of a player that had none. */
+        oasis_clock_unset = true;
+        test_clock.hour = 15;
+        snprintf(test_clock_auto.zone, sizeof(test_clock_auto.zone), "America/Argentina/Buenos_Aires");
+        oasis_clock_changed();
+        oasis_update(38);
+        assert(!oasis_clock_unset && find_text(root, "Feb 28, 15:05") && find_text(root, "Buenos Aires"));
+        test_clock.minute = 6; /* the page left up: its time goes on with the status bar's */
+        oasis_update(37);
+        oasis_update(36);
+        assert(find_text(root, "Feb 28, 15:06"));
+        test_clock.minute = 5;
+        test_clock_auto.zone[0] = 0;
+        oasis_clock_changed();
+        oasis_update(38);
+        assert(find_text(root, "Not found yet"));
+        /* By hand: the wheels from the time there is, and Set. Then on again, with nothing set by that. */
+        action(A_CLOCK_24H, 1);
+        oasis_update(38);
+        assert(!test_clock_auto.on && clock_draft.hour == 15 && find_text(root, "Set date and time") && find_text(root, "Set automatically"));
+        capture("clock-by-hand.ppm");
+        clock_draft.hour = 9; /* a wheel being turned is not put back by what the network says */
+        oasis_clock_changed();
+        oasis_update(38);
+        assert(clock_draft.hour == 9 && test_clock_sets == 1);
+        action(A_CLOCK_SET, 0);
+        oasis_update(38);
+        assert(test_clock_sets == 2 && test_clock.hour == 9 && !test_clock_auto.on);
+        action(A_CLOCK_24H, 1);
+        oasis_update(38);
+        assert(test_clock_auto.on && test_clock_sets == 2 && !find_text(root, "Set date and time"));
+        oasis_clock_auto_get = NULL;
+        oasis_clock_auto_set = NULL;
+        oasis_clock_hours = NULL;
         action(A_BACK, 0);
         oasis_update(38);
         oasis_clock_12h = false;
@@ -27717,6 +28015,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             oasis_update(38);
             assert(find_text(sheet, "Wi-Fi") && find_text(sheet, "Bluetooth"));
             assert(SHADE_HEIGHT == 120 + 2 * (64 + 9) + 56 + 16 && QUICK_TILE_W == 74 && 32 + SHADE_HEIGHT <= 400);
+            test_shade_head();
             printf("OASIS_LOW %s over=%d\n", "m1plus-shade-radios.ppm", low_overflow("m1plus-shade-radios.ppm"));
             capture("m1plus-shade-radios.ppm");
             int six[] = {QUICK_THEME, QUICK_SETTINGS, QUICK_WIFI, QUICK_BLUETOOTH, QUICK_EQ, QUICK_PEQ};
@@ -27725,11 +28024,33 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             render();
             oasis_update(38);
             assert(SHADE_HEIGHT == 120 + 2 * (64 + 9) + 56 + 16);
+            test_shade_head();
             capture("m1plus-shade-six.ppm");
+            oasis.quick_foot = true;
+            route.page = ALBUMS; /* Home and Close both */
+            for (int l = -1; l < WORD_LANGUAGE_COUNT; l++) { /* their names beside their icons, in every language */
+                word_language = l < 0 ? NULL : &WORD_LANGUAGES[l];
+                render();
+                oasis_update(38);
+                test_shade_foot();
+            }
+            word_language = NULL;
+            render();
+            oasis_update(38);
+            assert(SHADE_HEIGHT == 106 + 2 * (64 + 9) + 56 + 44 + 16 && 32 + SHADE_HEIGHT <= 400);
+            capture("m1plus-shade-foot.ppm");
             oasis.large_controls = true;
             render();
             oasis_update(38);
+            assert(SHADE_HEIGHT == 130 + 2 * (84 + 11) + 68 + 44 + 16);
+            test_shade_foot();
+            capture("m1plus-shade-foot-large.ppm");
+            oasis.quick_foot = false;
+            route.page = HOME;
+            render();
+            oasis_update(38);
             assert(SHADE_HEIGHT == 142 + 2 * (84 + 11) + 68 + 16);
+            test_shade_head();
             capture("m1plus-shade-six-large.ppm");
             oasis.large_controls = false;
             memcpy(oasis.quick, kept_quick, sizeof(kept_quick));

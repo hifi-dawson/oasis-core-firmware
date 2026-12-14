@@ -29,7 +29,9 @@
 #include "prefs.h"
 #include "status_light.h"
 #include "log_card.h"
+#include "volume_output.h"
 #include "look_owed.h"
+#include "clock_ask.h"
 #include "usb_release.h"
 #include "battery_voltage.h"
 #include "power_hold.h"
@@ -993,16 +995,12 @@ static void outputs_poll(Session *s) {
     }
     s->usb_was = usb;
     s->jack_was = jack;
-    /* D255: the volume is Bluetooth's own while the sound goes over the air, as SonixOS has it (its routing watch).
-     * The engine keeps a level for each way out and only hands the player's volume to the headphones, or takes
-     * theirs, once the level in force is Bluetooth's: Oasis never said so, so Shared volume waited for ever and the
-     * keys moved the DAC, which headphones do not hear. Back on a socket, the level is that socket's again. */
-    char device[160];
-    audio_get_output_device(device, sizeof(device));
-    bool over_air = !strncmp(device, "bluealsa", 8);
-    if (over_air != volume_profile_is_bluetooth()) {
-        volume_profile_set_output(over_air ? VOLUME_OUTPUT_BLUETOOTH : jack == JACK_BALANCED ? VOLUME_OUTPUT_BALANCED : VOLUME_OUTPUT_PHONES);
-        printf("OASIS_VOLUME_PROFILE %s level=%d\n", over_air ? "bluetooth" : "wired", get_volume_percent());
+    /* The volume, its limit and its saved level are those of the way out in use: the two sockets, USB-C and Bluetooth
+     * each have their own (D389). Bluetooth's is also what lets the engine hand the player's volume to the headphones, or
+     * take theirs (D255). */
+    if (volume_output_follow()) {
+        static const char *const NAMES[VOLUME_OUTPUT_COUNT] = {"3.5 mm", "4.4 mm", "usb-c", "bluetooth"};
+        printf("OASIS_VOLUME_PROFILE %s level=%d\n", NAMES[volume_profile_output()], get_volume_percent());
     }
 }
 /* DAC mode (D56), asked for by the USB DAC page. */
@@ -1348,7 +1346,7 @@ static void clock_read(OasisClock *out) {
                         clock_utc_offset_minutes(), clock_dst_enabled(), clock_use_24h()};
 }
 static bool clock_write(const OasisClock *in) {
-    clock_set_auto(false); /* no network to ask, on this player */
+    clock_set_auto(false); /* already so with Wi-Fi, where Set is offered only by hand (D393); without, the zone is the one set here */
     clock_set_utc_offset_minutes(in->offset_minutes);
     clock_set_dst(in->dst);
     clock_set_use_24h(in->use_24h);
@@ -1356,6 +1354,51 @@ static bool clock_write(const OasisClock *in) {
     printf("OASIS_CLOCK set %04d-%02d-%02d %02d:%02d utc%+d dst=%d ok=%d\n", in->year, in->month, in->day, in->hour,
            in->minute, in->offset_minutes, in->dst, ok);
     return ok;
+}
+static void clock_hours(bool use_24h) {
+    clock_set_use_24h(use_24h);
+    printf("OASIS_CLOCK 24-hour=%d\n", use_24h);
+}
+/* Set automatically (D393): the time and the zone from the network, by Sonix's clock.c. It finds both on a thread of its
+ * own and says so through a hook; clock_poll() puts the zone in force, here, as that is not for two threads at once. */
+static volatile bool clock_news;
+static void clock_heard(void) { clock_news = true; }
+static bool clock_online(void) {
+    OasisWifi w;
+    if (!oasis_wifi)
+        return false;
+    oasis_wifi->get(&w);
+    return w.state == WIFI_CONNECTED && w.ip[0];
+}
+static void clock_auto_read(OasisClockAuto *out) {
+    out->on = clock_auto_enabled();
+    snprintf(out->zone, sizeof(out->zone), "%s", clock_zone_name());
+}
+static void clock_auto_write(bool on) {
+    clock_set_auto(on);
+    bool asked = on && clock_online() && clock_network_sync_now();
+    printf("OASIS_CLOCK automatic=%d asked=%d\n", on, asked);
+}
+static void clock_auto_poll(void) {
+    static ClockAsk ask;
+    static uint32_t polled;
+    if (clock_news) {
+        clock_news = false;
+        bool moved = clock_poll();
+        printf("OASIS_CLOCK from the network: zone=%s moved=%d\n", clock_zone_name(), moved);
+        oasis_clock_changed();
+    }
+    if (!oasis_clock_auto_get || now_ms() - polled < 5000)
+        return;
+    polled = now_ms();
+    bool running = false, ok = false;
+    unsigned ended = clock_network_sync_result(&running, &ok);
+    ClockAskNow now = {.automatic = clock_auto_enabled(), .online = clock_online(), .running = running,
+                       .time_known = ended && ok, .zone_known = clock_zone_automatic()};
+    struct timespec up;
+    clock_gettime(CLOCK_MONOTONIC, &up);
+    if (clock_ask_due(&ask, &now, up.tv_sec))
+        printf("OASIS_CLOCK asking the network again (%d): %s\n", ask.tries, clock_network_sync_now() ? "asked" : "could not");
 }
 /* Suspends lose wall-clock time: put back from the RTC, and the time noted now and then. */
 static void clock_tick(Session *s) {
@@ -1500,7 +1543,8 @@ void oasis_reset_settings(void) {
         const char *section, *key;
     } KEEPS[] = {{"player", "volume"}, {"player", "volume_balanced"}, {"player", "volume_usb"},
                   {"audio", "volume_scale"}, /* the scale those are on (D357), or the next start reads them on another */
-                  {"clock", "automatic"}, {"clock", "utc_offset_minutes"}, {"clock", "dst"}, {"clock", "last_seen"}};
+                  {"clock", "automatic"}, {"clock", "utc_offset_minutes"}, {"clock", "dst"}, {"clock", "last_seen"},
+                  {"clock", "zone"}, {"clock", "zone_rule"}, {"clock", "configured"}}; /* or the time goes unsaid until it is set again (D393) */
     enum { KEEP_COUNT = sizeof(KEEPS) / sizeof(KEEPS[0]) };
     char card_files[3][160];
     snprintf(card_files[0], sizeof(card_files[0]), "%s/settings/prefs.txt", DATA);
@@ -2779,6 +2823,8 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
         oasis_by_itself = oasis_alone;
         oasis_clock_get = clock_read;
         oasis_clock_set = clock_write;
+        oasis_clock_hours = clock_hours;
+        clock_set_change_hook(clock_heard); /* before the radios, whose join asks for the time (D393) */
     }
     /* The port allowed to take a DAC (D55); Sonix asks the same at its start. Not while a computer has the card, nor
      * with power on the cable: a Mac's shows no partner, and dual role then took the cable from it (D223). The poll
@@ -2847,6 +2893,10 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
     uint32_t start_page = now_ms() - t0;
     if (oasis_alone)
         oasis_wireless_start();
+    if (oasis_alone && oasis_wifi) { /* D393 */
+        oasis_clock_auto_get = clock_auto_read;
+        oasis_clock_auto_set = clock_auto_write;
+    }
     oasis_wifisync = oasis_alone && oasis_wifi ? &session_wifisync : NULL; /* D297 */
     oasis_shared = oasis_wifisync ? &session_shared : NULL;                /* D327 */
     if (oasis_alone && oasis_wifi) /* the player's own update over Wi-Fi (D336): never where there is no radio */
@@ -3168,6 +3218,7 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
         volume_poll(s);
         card_poll(s);
         clock_tick(s);
+        clock_auto_poll();
         standby_if_idle(s);
         wifi_sync_poll(s);
         update_news_poll(s);
