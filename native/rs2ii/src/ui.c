@@ -6299,7 +6299,8 @@ static void music_settings(void) {
     lib->volume_limit(&level_on, limits);
     grow(&g, IC_GAUGE, T("Volume limit"), level_on ? T("On") : T("Off"), END_CHEVRON, false, NULL, A_PAGE, VOLUME_LIMIT_PAGE);
     /* Line out (D193): the jack at the fixed line level, for an amplifier; asked about before it goes on. */
-    grow(&g, IC_SPEAKER, T("Line out"), T("The jack at a fixed full level, for an amplifier"), END_SWITCH,
+    grow(&g, IC_SPEAKER, T("Line out"),
+         oasis_device()->no_lineout ? T("No line out on this player") : T("The jack at a fixed full level, for an amplifier"), END_SWITCH,
          lib->play_setting(PLAY_LINEOUT) == 1, NULL, A_PLAY_SWITCH, PLAY_LINEOUT);
     if (oasis_alone) { /* a guest starts at SonixOS's level */
         int at = start_choices_make(lib->play_setting(PLAY_START_VOLUME));
@@ -12718,8 +12719,10 @@ static void build_screen(bool activate) {
     album_color_apply();
     if (activate)
         modal_ui();
-    if (activate && !modal && notice[0] && lv_tick_get() < notice_until) {
-        int ty = ticking() ? tick_bar_y() - 8 - 76 : bar_on_page(route.page) ? SCREEN_H - 180 : SCREEN_H - 92;
+    /* Over the pull-down too (D383): its tiles answer with notices and the menu stays. There it is at the foot, clear of
+     * the tiles; on Pocket, where the menu is the whole screen, above its buttons. */
+    if (activate && (!modal || (modal == SHADE && !notice_waits)) && notice[0] && lv_tick_get() < notice_until) {
+        int ty = modal == SHADE ? SCREEN_H - (POCKET ? 146 : 92) : ticking() ? tick_bar_y() - 8 - 76 : bar_on_page(route.page) ? SCREEN_H - 180 : SCREEN_H - 92;
         lv_obj_t *n = box(root, 24, ty, (432 - WD), 76, raised);
         card_shape(n);
         lv_obj_set_clickable(n, false);
@@ -14053,11 +14056,15 @@ static void action(int a, int v) {
                 tell_with(T("Line out off"), T("Back to your volume"), IC_SPEAKER);
             } else {
                 int block = lib->play_setting(PLAY_LINEOUT_BLOCK);
-                if (block == 1)
+                if (oasis_device()->no_lineout)
+                    tell_with(T("No line out on this player"), T("Its jacks are for headphones"), IC_SPEAKER);
+                else if (block == 4)
+                    tell_with(T("Not over USB-C"), T("Line out is for the jack"), IC_SPEAKER);
+                else if (block == 1)
                     tell_with(T("Plug the cable in first"), T("Nothing is in the jack"), IC_SPEAKER);
                 else if (block == 2)
                     tell_with(T("Not over Bluetooth"), T("Line out is for the jack"), IC_SPEAKER);
-                else if (block == 3 && !oasis_device()->balanced_lineout) /* as stock: the 3.5 mm socket alone */
+                else if (block == 3 && !oasis_device()->balanced_lineout) /* as its maker has it: the 3.5 mm socket alone */
                     tell_with(T("Line out: 3.5 mm only"), T("None on the 4.4 mm socket"), IC_SPEAKER);
                 else
                     modal = LINEOUT_ASK;
@@ -15612,7 +15619,10 @@ bool oasis_update(unsigned left) {
             lv_obj_set_y(sheet, 0);
         else {
             modal = NONE;
-            overlay_pending = true;
+            if (notice[0]) /* told over the menu, or waiting for it to go: drawn with the page */
+                pending = true;
+            else
+                overlay_pending = true;
         }
         redraw = true;
     }
@@ -16507,6 +16517,9 @@ bool oasis_offer_power_menu(void) {
     if (modal)
         action(A_CLOSE, 0);
     action(A_ASK_POWER, 0);
+    return modal == POWER_ASK;
+}
+bool oasis_power_menu_up(void) {
     return modal == POWER_ASK;
 }
 void oasis_close_power_menu(void) {
@@ -26289,14 +26302,35 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             lib->play_setting_set(PLAY_LINEOUT_BLOCK, 2);
             action(A_PLAY_SWITCH, PLAY_LINEOUT);
             assert(modal == NONE && !strcmp(notice, T("Not over Bluetooth")));
-            lib->play_setting_set(PLAY_LINEOUT_BLOCK, 3); /* the 4.4 mm socket: the RS2 II has it, the R3 Pro II not */
-            oasis_device_choose("R3 Pro II");
-            action(A_PLAY_SWITCH, PLAY_LINEOUT);
-            assert(modal == NONE && !strcmp(notice, T("Line out: 3.5 mm only")));
-            oasis_device_choose("RS2 II");
-            action(A_PLAY_SWITCH, PLAY_LINEOUT);
-            assert(modal == LINEOUT_ASK);
-            modal = NONE;
+            /* Every player, each way out (D384): asked about where its maker has line out, else said why not. */
+            {
+                static const struct {
+                    const char *player;
+                    bool has, balanced;
+                } OUTS[] = {{"R1", true, false},          {"R3 Pro II", true, true}, {"AP80 Pro Max", true, false}, {"M1 Plus", true, true},
+                            {"F28", false, false}, {"V1", true, false},       {"RS2 II", true, true}};
+                static const char *const WHY[] = {NULL, "Plug the cable in first", "Not over Bluetooth", "Line out: 3.5 mm only", "Not over USB-C"};
+                for (size_t p = 0; p < sizeof(OUTS) / sizeof(OUTS[0]); p++)
+                    for (int block = 0; block <= 4; block++) {
+                        oasis_device_choose(OUTS[p].player);
+                        assert(!strcmp(oasis_device()->product, OUTS[p].player));
+                        lib->play_setting_set(PLAY_LINEOUT_BLOCK, block);
+                        notice[0] = 0;
+                        action(A_PLAY_SWITCH, PLAY_LINEOUT);
+                        const char *why = !OUTS[p].has ? "No line out on this player" : block == 3 && OUTS[p].balanced ? NULL : WHY[block];
+                        assert(lib->play_setting(PLAY_LINEOUT) == 0);
+                        if (why)
+                            assert(modal == NONE && !strcmp(notice, T(why)) && notice_sub[0]);
+                        else {
+                            assert(modal == LINEOUT_ASK && !notice[0]);
+                            action(A_PLAY_SWITCH, LINEOUT_YES);
+                            assert(modal == NONE && lib->play_setting(PLAY_LINEOUT) == 1);
+                            action(A_PLAY_SWITCH, PLAY_LINEOUT);
+                            assert(lib->play_setting(PLAY_LINEOUT) == 0);
+                        }
+                    }
+            }
+            notice[0] = 0;
             lib->play_setting_set(PLAY_LINEOUT_BLOCK, 0);
             action(A_PLAY_SWITCH, PLAY_LINEOUT);
             oasis_update(38);
@@ -26326,6 +26360,43 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                 render();
                 oasis_update(38);
                 assert(find_text(sheet, "Line out"));
+                /* Refused from the tile, the menu stays and the reason is seen over it, clear of its tiles (D383): it had
+                 * run out unseen, as if the tile did nothing. Its time is its own, and it outlives the menu. */
+                finish_test_shade();
+                lib->play_setting_set(PLAY_LINEOUT_BLOCK, 1);
+                action(A_PLAY_SWITCH, PLAY_LINEOUT);
+                oasis_update(38);
+                assert(modal == SHADE && toast && find_text(toast, T("Plug the cable in first")) && find_text(toast, T("Nothing is in the jack")));
+                lv_obj_update_layout(root);
+                {
+                    lv_area_t card, menu;
+                    lv_obj_get_coords(toast, &card);
+                    lv_obj_get_coords(sheet, &menu);
+                    assert(card.y2 < SCREEN_H && (oasis.large_controls || POCKET || card.y1 > menu.y2));
+                }
+                capture("line-out-refused-menu.ppm");
+                action(A_CLOSE, 0);
+                oasis_update(38);
+                finish_test_shade();
+                oasis_update(38);
+                assert(modal == NONE && toast && find_text(toast, T("Plug the cable in first")));
+                modal = SHADE;
+                render();
+                oasis_update(38);
+                assert(modal == SHADE && toast);
+                notice_at = NOTICE_SEEN;
+                notice_until = lv_tick_get();
+                oasis_update(38);
+                assert(modal == SHADE && !toast && !notice[0]);
+                tell("Waiting"); /* one that waits for a sheet to go waits for this one too (D224) */
+                oasis_notice_wait();
+                oasis_update(38);
+                assert(modal == SHADE && !toast && notice[0]);
+                notice[0] = 0;
+                notice_waits = false;
+                lib->play_setting_set(PLAY_LINEOUT_BLOCK, 0);
+                render();
+                oasis_update(38);
                 action(A_PLAY_SWITCH, PLAY_LINEOUT);
                 oasis_update(38);
                 assert(modal == LINEOUT_ASK);

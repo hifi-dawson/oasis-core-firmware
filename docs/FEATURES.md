@@ -90,7 +90,7 @@ How to read it:
 
 - Settings by topic, as on iOS: Music (Music settings, Now Playing), Display and Controls, Connections, System, About (D101, D126).
 - **The pull-down** from the status line: brightness, gain, and shortcut tiles chosen by the user; a tile is a switch (on is tinted and ringed in the accent) or a way somewhere (D11 to D14, D167, D173). Its head has Home and the x; over Home the x alone (D374; tried on the R3 Pro II).
-- **Notices** stay by what there is to read: 5 s at the shortest, 10 s at the most, a sync's counts 7 s or more (D373; tried on the R3 Pro II).
+- **Notices** stay by what there is to read: 5 s at the shortest, 10 s at the most, a sync's counts 7 s or more (D373; tried on the R3 Pro II), and show over the pull-down too (D383).
 - **The status line**: the volume at the left, the time in the middle with the pull-down's handle under it, then tags (USB DAC, Line out) and the radios; the time can be hidden (D146, D169).
 - **Themes**: Day, Oasis Core and Night (true black), with contrast measured for each (D65, D94, D95). Larger text (D37). Reduced motion (D10). **Automatic**: Day from 7:00 to 19:00 by the clock, Oasis Core outside (D282; PC only).
 - **Screensaver**: off, album art or pictures from a folder on the card; **boot logo** from a picture on the card (D118), or the Oasis Core boot screen built in, on the RS2 II, R1 and R3 Pro II (D270; tried on the RS2 II, and chosen on the R1 and R3 Pro II). New images for the R1, R3 Pro II and AP80 Pro Max carry it (D270, none flashed).
@@ -116,7 +116,7 @@ How to read it:
   - M1 Plus: the ES9069Q's eight filters by Shanling's names, gain (D208).
   - R3 Pro II: its two CS43198 with the R1's four filters, NOS, DRE, gain and DSD compensation (D236).
 - **DSD output**: DoP or PCM (D170).
-- **Line out** (D193): a switch in Music settings and a pull-down tile. It asks first, holds the volume at the line level, ends by itself when the jack changes, and is refused with nothing in the jack or on Bluetooth. The 4.4 mm socket only on the RS2 II, as stock has it. On the AP80 Pro Max it was tried from the old `feature/ap80-line-out`; the unit runs `main`'s code since 2026-11-14, and its own line out has not been tried there yet. The tile and the refusal over Bluetooth are not yet tried on a player.
+- **Line out** (D193): a switch in Music settings and a pull-down tile. It asks first, holds the volume at the line level, ends by itself when the jack changes, and is refused, saying why, with nothing in the jack, on Bluetooth or on USB-C. The 4.4 mm socket too on the RS2 II, R3 Pro II and M1 Plus, as their makers have it; none at all on the F28 (D384). The R3 Pro II was tried on it on 2026-12-14; the M1 Plus has not been. On the AP80 Pro Max it was tried from the old `feature/ap80-line-out`; the unit runs `main`'s code since 2026-11-14, and its own line out has not been tried there yet. The tile was tried by the user on 2026-12-14: on with a 3.5 mm cable, and refused without a word on 4.4 mm, put right in D383.
 - **Replay gain**: off, track, album, or track when shuffled (D114); a page of its own (D149), with a pre-amp of -12 to +12 dB (D287; PC only). Tracks without it are measured on the player, by hand or, when turned on, by itself while it charges (off at first, D378), by ReplayGain 2.0's rules, and kept in Oasis's database or written into FLAC and MP3 tags as chosen (D148, D149, D152, D161).
 - **Equalizer, parametric EQ and MSEB** on Sonix's engines, with presets kept by Oasis; parametric presets in Equalizer APO's format, so AutoEq's files load as they are (D78, D79, D84). Every band and value (the Equalizer's and MSEB's bands, the parametric frequency, gain, Q and pre-gain) is typed on a keypad, with no slider (D353 to D355). The user's parametric and graphic presets travel with DAP sync, and a parametric preset of more than ten filters says "Uses 10 of N filters" on the Presets page (D362). The Equalizer's presets are GraphicEQ files in `/.oasis/EQ`: one copied there is an import, each saved one a file to copy off, an AutoEq curve sampled at the ten bands, a half-dB file saying "Rounded to whole dB" (D363). AutoEq's online search is left out.
 - **Channel balance** and a **volume limit** for each output (D114).
@@ -179,7 +179,7 @@ By the user's choice: the EPUB reader, the metronome, the Game Boy emulator, the
 | Converter page | Darwin | CS43131 | two CS43198, under DAC (D236) | ES9219C | ES9069Q | ES9018K2M: two filters (D261) |
 | Gain steps | 3 | 2 | 2, Low and High (D236) | 2 | 2 | 2 |
 | NOS / DRE | NOS | NOS, DRE | NOS, DRE (D236) | | | |
-| Line out on 4.4 mm | yes | no socket | no | no | no | not tried |
+| Line out (D384) | 3.5 and 4.4 mm | 3.5 mm | 3.5 and 4.4 mm | 3.5 mm | 3.5 and 4.4 mm | none |
 | Fn slider | yes | | | | | |
 | Volume | wheel | buttons | buttons | wheel | wheel | wheel |
 | Wi-Fi and Bluetooth | none | yes | yes | yes (HiBy's stack) | yes (Realtek) | Bluetooth written on its BlueZ 4, connection and sound not tried (D278) |

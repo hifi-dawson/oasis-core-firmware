@@ -3,6 +3,7 @@
 #include "src/system/audio/audio.h"
 #include "src/system/audio/darwinvol.h"
 #include "src/system/audio/es9069q.h"
+#include "src/system/audio/filterhold.h"
 #include "src/system/audio/jackpins.h"
 #include "src/system/bluetooth/bluetooth.h"
 #include "src/system/core/config.h"
@@ -634,7 +635,23 @@ int alsa_output_key(void) { return detect_output() * 2 + (want_balance_lineout()
 // control the stock player writes (0..3), on both boards:
 //   0 fast roll-off, low latency      1 fast roll-off, phase compensated
 //   2 slow roll-off, low latency      3 slow roll-off, phase compensated
-static int current_filter = -1;
+static volatile int current_filter = -1;
+
+// Held from the choice of a filter to the end of its write, so that the one
+// being written again (filterhold.c) cannot land after a newer one.
+static pthread_mutex_t filter_lock = PTHREAD_MUTEX_INITIALIZER;
+
+#define ES9219_SLOW 6 // the only other shape is 0, Fast
+
+bool dac_filter_undone_by_start(void) { return current_filter == ES9219_SLOW && alsa_board_is_es9219(); }
+
+void dac_filter_write_again(void) {
+	pthread_mutex_lock(&filter_lock);
+	if (dac_filter_undone_by_start()) {
+		alsa_set_control("Digital Filter", ES9219_SLOW);
+	}
+	pthread_mutex_unlock(&filter_lock);
+}
 
 void set_dac_filter(int filter) {
 	if (alsa_board_is_darwin()) {
@@ -649,11 +666,16 @@ void set_dac_filter(int filter) {
 	if (filter == current_filter) {
 		return; // same reasoning as the output switch: never poke it idly
 	}
+	pthread_mutex_lock(&filter_lock);
 	current_filter = filter;
 	if (alsa_board_is_es9069q()) {
 		es9069q_set_filter(filter);
 	} else {
 		alsa_set_control("Digital Filter", filter);
+	}
+	pthread_mutex_unlock(&filter_lock);
+	if (dac_filter_undone_by_start()) {
+		filter_hold_chosen();
 	}
 	printf("set dac filter to %d\n", filter);
 }

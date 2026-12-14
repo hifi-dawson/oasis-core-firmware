@@ -9,6 +9,7 @@
 #include "src/system/audio/swvolume.h"
 #include "src/system/audio/darwin.h"
 #include "src/system/audio/darwinvol.h"
+#include "src/system/audio/filterhold.h"
 #include "src/system/audio/usbaudio.h"
 #include "src/system/audio/es9069q.h"
 #include "src/system/audio/eq.h"
@@ -1076,6 +1077,7 @@ static void gapless_release(void) {
 	fprintf(stderr, "audio[%ld]: gapless: closing the held PCM after %ld ms\n", log_ms(), log_ms() - held_since_ms);
 	if (snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED) {
 		snd_pcm_start(pcm);
+		filter_hold_wrote(pcm, SND_PCM_STATE_PREPARED);
 	}
 	// Drain rather than drop: what is in there is the real tail of the track
 	// that just ended, and it has to be heard. With a deadline, because a
@@ -2472,6 +2474,7 @@ static snd_pcm_sframes_t pcm_write_recover(snd_pcm_t **pcm, const void *buf, snd
 			written = snd_pcm_writei(*pcm, buf, frames);
 		}
 		if (written >= 0) {
+			filter_hold_wrote(*pcm, pcm_state); // the write that fills the buffer starts the stream
 			playback_wrote(*pcm, (snd_pcm_uframes_t)written);
 			return written;
 		}
@@ -3207,6 +3210,7 @@ static void play_wav_file(const char *filepath) {
 			// those last moments are never heard.
 			if (snd_pcm_state(pcm_handle) == SND_PCM_STATE_PREPARED) {
 				snd_pcm_start(pcm_handle);
+				filter_hold_wrote(pcm_handle, SND_PCM_STATE_PREPARED);
 			}
 			pcm_drain_bounded(pcm_handle);
 		} else {
@@ -4016,6 +4020,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			// those last moments are never heard.
 			if (snd_pcm_state(pcm_handle) == SND_PCM_STATE_PREPARED) {
 				snd_pcm_start(pcm_handle);
+				filter_hold_wrote(pcm_handle, SND_PCM_STATE_PREPARED);
 			}
 			pcm_drain_bounded(pcm_handle);
 		} else {
@@ -4957,9 +4962,11 @@ int audio_external_write(const void *frames, int count) {
 		if (pcm_takes_s24(external_pcm, external_bits)) {
 			chunk = s24_from_s32(&external_s24, chunk, (size_t)(count - written) * (size_t)external_channels);
 		}
+		snd_pcm_state_t before = snd_pcm_state(external_pcm);
 		snd_pcm_sframes_t got = chunk ? snd_pcm_writei(external_pcm, chunk, (snd_pcm_uframes_t)(count - written)) : -ENOMEM;
 		if (got > 0) {
 			written += (int)got;
+			filter_hold_wrote(external_pcm, before);
 			last_progress_ms = log_ms();
 			continue;
 		}

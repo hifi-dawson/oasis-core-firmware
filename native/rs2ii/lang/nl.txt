@@ -1521,3 +1521,6 @@
 1599=MIJN TELEFOONS EN COMPUTERS
 1600=Tik om te verbinden
 1601=Gekoppeld met %s
+1602=Geen lijnuitgang op deze speler
+1603=De aansluitingen zijn voor een hoofdtelefoon
+1604=Niet via USB-C

@@ -163,6 +163,7 @@ extern bool oasis_clock_unset, oasis_clock_12h; /* how the status bar writes it 
 /* The power menu (D76): false with another sheet up, which it closes; the session's answer. */
 bool oasis_offer_power_menu(void);
 void oasis_close_power_menu(void);
+bool oasis_power_menu_up(void);
 enum { OASIS_POWER_RESTART, OASIS_POWER_OFF, OASIS_POWER_SONIXOS };
 extern void (*oasis_power_choice)(int how);
 extern bool oasis_sonixos_there; /* the power menu can offer it (D83) */

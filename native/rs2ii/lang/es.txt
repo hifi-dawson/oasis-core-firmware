@@ -1536,3 +1536,6 @@
 1599=MIS TELÉFONOS Y ORDENADORES
 1600=Toca para conectarlo
 1601=Emparejado con %s
+1602=Este reproductor no tiene salida de línea
+1603=Sus tomas son para auriculares
+1604=No por USB-C

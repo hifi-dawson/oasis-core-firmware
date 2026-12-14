@@ -1125,7 +1125,8 @@ static int play_setting(int which) {
     return which >= 0 && which < PLAY_SETTINGS ? demo_play_settings[which] : 0;
 }
 static void play_setting_set(int which, int value) {
-    if (which == PLAY_LINEOUT && value && demo_play_settings[PLAY_LINEOUT_BLOCK]) /* refused, as the engine refuses it */
+    int block = demo_play_settings[PLAY_LINEOUT_BLOCK]; /* refused, as the engine refuses it: with no jack to drive */
+    if (which == PLAY_LINEOUT && value && block && block != 3)
         return;
     if (which >= 0 && which < PLAY_SETTINGS)
         demo_play_settings[which] = value;

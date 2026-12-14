@@ -35,7 +35,7 @@ static const OasisDevice DEVICES[] = {
      * Dual CS43198, Broadcom Wi-Fi and Bluetooth. Its backlight is the R1's pwm_backlight at 101 levels,
      * kept off its top level the same way until it is known not to need it. */
     {"HiBy R3 Pro II", "R3 Pro II", "goodix-ts", 480, 720, 479, 719, false, true, true, true, true, true, true, 720, "settings-r3proii",
-     480, 480, 0, NULL, .hiby_os = true},
+     480, 480, 0, NULL, .balanced_lineout = true, .hiby_os = true},
     /* Read from Hidizs' stock image 1.2 (ap80max.upt), November 9, 2026 (D175, docs/AP80-PORT.md), and on the user's
      * unit, November 10 (D177): a 360x640 screen on an ST7701S whose driver sets 480x640, 16 bits, two pages; HiBy draws
      * its 360 at columns 60..419 of each 480 line, so that is where the glass is. Hynitron's cst8xx_touch, "hyn_ts" as
@@ -63,7 +63,7 @@ static const OasisDevice DEVICES[] = {
     {"Shanling M1 Plus", "M1 Plus", "Goodix-CTP", 0, 0, 0, 0, false, true, false, false, false, true, false, 480,
      "settings-m1plus", 320, 320, 0, NULL, "/mnt/mmc", "mmc4:", 32, true, true, .no_dac_mode = true, .no_boot_logo = true,
      .oasis_on_card = true, .radio_tiles_from = 12, .status_light = STATUS_LIGHT_RGB, .converter_on_while_asleep = true,
-     .battery_from_voltage = true},
+     .battery_from_voltage = true, .balanced_lineout = true},
     /* Read on the user's unit, November 17, 2026 (D275, docs/F28-PORT.md): the older HiBy OS on the X1000, which names
      * itself in /usr/resource/model_info.ini ("<model>F28</model>") and has neither SonixOS nor config.json. A 320x480
      * ST7796S on the X1000's smart-LCD controller, jzfb at 32 bits (XRGB8888, red at 16), the M1 Plus's size; the driver
@@ -82,7 +82,7 @@ static const OasisDevice DEVICES[] = {
      .lcd_restart_on_wake = true, .no_wifi = true, .no_charge_controls = true, .dac_output_ms = 150,
      .status_light = STATUS_LIGHT_PLAIN,
      .card_options = "fmask=0022,dmask=0022,iocharset=utf8,namecase=1,errors=remount-ro", .bt_output_only = true,
-     .hiby_os = true},
+     .no_lineout = true, .hiby_os = true},
     /* Read from TempoTec's stock image 1.2 (v1.upt), November 17, 2026 (docs/V1-PORT.md), and on the user's unit the same
      * day (D260). A 2" 240x320 ST7789 on an 8-bit 8080 bus: jzfb 240x320 at 60 Hz, 240x640 virtual, 16 bits, stride 480,
      * the glass from column 0. HiBy's config.json names it "V1". Hynitron's cst8xx_touch, "hyn_ts" as on the R1 and AP80,

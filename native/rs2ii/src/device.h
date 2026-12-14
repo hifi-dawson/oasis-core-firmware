@@ -53,10 +53,15 @@ typedef struct {
     /* A panel that keeps its own picture and is sent each frame (the M1 Plus's): powered up, it shows noise until the
      * first frame reaches it, so a wake lights the backlight only once the guardian's next flip has gone (D211). */
     bool panel_keeps_picture;
-    /* Line out on the 4.4 mm socket as well as the 3.5 mm one, where stock offers it: its output table has a
-     * balance_lineout port on the RS2 II, none on the R3 Pro II, and the R1 has no 4.4 mm socket (D193). Last in the
-     * row, set by name: the rows give the fields before it in order. */
+    /* Line out on the 4.4 mm socket as well as the 3.5 mm one, where the maker's newest firmware offers it (D193, D384):
+     * a balance_lineout port in HiBy's output table on the RS2 II, and on the R3 Pro II since HiBy 1.4 b4 (none in 1.4;
+     * its driver has the setting in each); Shanling's own switch, which asks nothing of the socket, on the M1 Plus. None
+     * on the AP80 Pro Max and the V1; the R1 has no 4.4 mm socket. Last in the row, set by name: the rows give the
+     * fields before it in order. */
     bool balanced_lineout;
+    /* No line out at all, said when it is asked for (D384): the F28, whose output table has headset, balance and spdif
+     * alone. HiBy's for the R1 has none either, but Oasis has it there at the user's word (D193). Set by name. */
+    bool no_lineout;
     /* No DAC mode for a computer: none of its row, tile or Home entry (D226). Sonix's (usbdac.c) makes a second USB
      * gadget with HiBy's uac_sa function; the M1 Plus's kernel takes one gadget at a time and has the standard UAC2
      * instead. Set by name. */

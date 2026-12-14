@@ -1528,3 +1528,6 @@
 1599=MOJE TELEFONY A POČÍTAČE
 1600=Klepnutím připojíte
 1601=Spárováno s %s
+1602=Tento přehrávač nemá linkový výstup
+1603=Jeho konektory jsou pro sluchátka
+1604=Ne přes USB-C

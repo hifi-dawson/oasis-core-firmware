@@ -18,8 +18,11 @@
 //   0x1F mute    1 mutes the output GPIO at once, 0 unmutes after 5 ms
 //   0x19 filter  0..7
 //   0x0D gain    0 low, 1 high
-//   0x06 output  0 single-ended (3.5 mm), 1 balanced (4.4 mm); re-powers
-//   0x0A digital output on/off, 0x1B DSD flag, 0x1C MQA, 0x04 back to PCM
+//   0x1C headset 0 single-ended (3.5 mm), 1 balanced (4.4 mm): only noted,
+//                and read by the next power 2 or 100
+//   0x06 digital output: 1 powers the DAC down, 0 powers it up again; both
+//                sockets are silent with it on
+//   0x0A MQA flag, 0x1B DSD flag, 0x04 back to PCM
 //
 // Between power 1 and power 2 the FPGA wants its bitstream, the Gowin .fs
 // text at /usr/data/shanlingmcu (a bitstream despite the name), written to

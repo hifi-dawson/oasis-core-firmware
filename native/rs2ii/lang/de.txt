@@ -1533,3 +1533,6 @@
 1599=MEINE TELEFONE UND COMPUTER
 1600=Zum Verbinden tippen
 1601=Mit %s gekoppelt
+1602=Dieser Player hat kein Line-Out
+1603=Seine Buchsen sind für Kopfhörer
+1604=Nicht über USB-C

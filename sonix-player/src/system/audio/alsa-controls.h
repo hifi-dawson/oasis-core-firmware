@@ -81,6 +81,15 @@ void set_volume(long volume);
 // The DAC's digital filter (0..3, see alsa-controls.c). Written only when
 // it changes.
 void set_dac_filter(int filter);
+
+// Whether the converter loses the filter in force as a stream starts: the AP80
+// Pro Max's does, with Slow roll-off (filterhold.c). Asked for every write of
+// the playback thread: never waits.
+bool dac_filter_undone_by_start(void);
+
+// Writes it again where it does. Waits for the converter's bus: for
+// filterhold.c's thread.
+void dac_filter_write_again(void);
 int get_dac_filter(void);
 
 // The DAC's Dynamic Range Enhancement ("DRE_EN", 0/1). Written only when it

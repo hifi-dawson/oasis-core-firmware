@@ -1536,3 +1536,6 @@
 1599=MEUS CELULARES E COMPUTADORES
 1600=Toque para conectar
 1601=Pareado com %s
+1602=Este player não tem saída de linha
+1603=Seus conectores são para fones
+1604=Não pelo USB-C

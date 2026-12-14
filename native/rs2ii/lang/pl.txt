@@ -1529,3 +1529,6 @@
 1599=MOJE TELEFONY I KOMPUTERY
 1600=Dotknij, aby połączyć
 1601=Sparowano z %s
+1602=Ten odtwarzacz nie ma wyjścia liniowego
+1603=Jego gniazda są dla słuchawek
+1604=Nie przez USB-C

@@ -32,6 +32,8 @@
 #include "look_owed.h"
 #include "usb_release.h"
 #include "battery_voltage.h"
+#include "power_hold.h"
+#include "power_reason.h"
 #include <pthread.h>
 #include <sys/sysinfo.h>
 #include "display_lease.h"
@@ -164,9 +166,7 @@ static const char *backlight_file(const char *name) {
 #define STALL_MS 20000
 #define POWER_HOLD_EXIT_MS 3000
 #define CLOCK_CHECK_MS 60000
-#define POWER_MENU_CLOSES_MS 15000 /* unattended: it may be a pocket holding the key (D76) */
 #define BATTERY_TEST_FILE "/tmp/oasis-test-battery" /* "percent millivolts", to try the empty battery */
-#define POWER_TAP_MS 1000
 /* The Fn slider: a slide that springs back reports a press and a release
  * this close together, and counts once; one that stays where it was put
  * counts once when it gets there and once when it is slid back. */
@@ -275,7 +275,7 @@ typedef struct {
     int card_checks, card_tries; /* to read it; to mount the one just put in */
     bool card_back; /* Take the card back was pressed (D73) */
     uint32_t cable_gone_at; /* the card lent: when the computer was first seen gone, 0 while it is there (D223) */
-    uint32_t power_menu_at; /* it came up, 0 when it is not up (D76) */
+    PowerHold power_hold; /* the power menu and the hold that brings it up (D76, D385) */
     uint32_t clock_at;
     uint32_t began_at;  /* D83 */
     bool boot_proven;
@@ -483,6 +483,15 @@ static void log_keep(void) {
         puts("OASIS_LOG could not be kept on the card");
 }
 static int battery_level(void);
+/* Why the player last went off and what started it, as the power chip has it (D386): what a forced power-off or a start
+ * that hung leaves behind, when no log of Oasis's could. Read only; a player whose chip cannot be asked (the F28) says so. */
+static void power_reason_note(void) {
+    uint8_t reg;
+    int off_reg = axpcharge_reg_read(POWER_REASON_OFF_REG, &reg) ? reg : -1;
+    int on_reg = axpcharge_reg_read(POWER_REASON_ON_REG, &reg) ? reg : -1;
+    char off[200], on[200];
+    printf("OASIS_POWER_LAST off=%s; on=%s\n", power_reason_off(off, sizeof(off), off_reg), power_reason_on(on, sizeof(on), on_reg));
+}
 /* A line every five minutes, so that the log says how long the player went on and how it was doing,
  * which a freeze cannot say for itself (D120). Called every 30 seconds. */
 static void alive_note(Session *s) {
@@ -1438,15 +1447,16 @@ void oasis_charge_screen(bool ask) {
 }
 static void power_menu_poll(Session *s) {
     uint32_t now = now_ms();
-    if (s->power_menu_at && now - s->power_menu_at >= POWER_MENU_CLOSES_MS) {
-        s->power_menu_at = 0;
+    PowerHoldStep step = power_hold_step(&s->power_hold, now, oasis_alone && s->power_down, s->power_at, oasis_power_menu_up());
+    if (step == POWER_HOLD_CLOSE)
         oasis_close_power_menu();
-    }
-    if (oasis_alone && s->power_down && !s->power_menu_at && now - s->power_at >= POWER_TAP_MS) {
+    else if (step == POWER_HOLD_OPEN) {
         screen(s, true);
         s->active_at = now;
-        if (oasis_offer_power_menu())
-            s->power_menu_at = now;
+        if (oasis_offer_power_menu()) {
+            power_hold_opened(&s->power_hold, now, s->power_at);
+            puts("OASIS_POWER_MENU up, by a hold");
+        }
     }
 }
 /* Sonix's power_shutdown, less what needs its interface or its services (D76).
@@ -2721,6 +2731,7 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
         snprintf(queue_file, sizeof(queue_file), "%s", NO_CARD_DATA "/queue.txt");
     }
     clock_init(); /* the time zone, for all that follows, and the time if the system's is behind */
+    power_reason_note();
     oasis_clock_unset = !clock_is_set();
     oasis_clock_12h = !clock_use_24h();
     /* Where the last session left off, paused, before the screens are drawn. */

@@ -132,7 +132,7 @@ Before it, since 2026-12-03 it ran `2cfd9ba5` (`main` at `1fc38ce`, PR 131: a co
 | --- | --- |
 | Chip and system | Ingenic X1600E; SonixOS 1.3.0 (build 161020262142) on Sonix's `4.4.94-sonix` kernel |
 | Screen and touch | 480x720, the only HiBy not 800 tall, 16 bits, two pages; touch `goodix-ts` (D171) |
-| Converter | Two CS43198 behind HiBy's HBC3000; 3.5 mm and 4.4 mm; line out on the 3.5 mm socket only, as stock (D193) |
+| Converter | Two CS43198 behind HiBy's HBC3000; 3.5 mm and 4.4 mm; line out on both, as HiBy has it since 1.4 b4 (D384) |
 | Controls | Power (116) and the lower skip key (165, on PC28) on `md-gpio-keys`; play (164), volume down (114), volume up (115, 1700 mV) and the upper skip key (163) on `jz adc keyboard`; the skip keys report each other's codes (`skip_keys_swapped`) |
 | Radios | Broadcom Wi-Fi and Bluetooth |
 | Memory | 64 MB; about 23 MB free beside SonixOS |
@@ -147,7 +147,9 @@ Before it, since 2026-12-03 it ran `2cfd9ba5` (`main` at `1fc38ce`, PR 131: a co
 
 **Never at power-on.** Read on 2026-11-14 (D241): its boot loader is the R1's code, and starts the recovery for 1600 to 1800 mV on the key line. **Volume up** (1700 mV) is that key: held at power-on it reflashes `r3proii.upt` or `update.upt` from the card. The **lower skip key** is on PC28, the chip's USB boot pin. Never hold either. Volume down (1115 mV), Play (0 mV) and the upper skip key (2200 mV) do nothing there; power alone, for about a second. The recovery has run twice on this unit from `bootmode.sh Recovery` (2026-11-15: once refusing an image and writing nothing, once installing). Not tried: the recovery key, and any key held at power-on.
 
-**Since 2026-12-13 (D382)** it runs `9943b176`, `fix/receiver-keeps-pairing` at `1b8004e` (`0.9.0-beta.12+development`, Sonix `bt-receiver-ready` at `780f882`): a phone is asked for the endpoints it has now. It passed `session.py check` and was installed with `boot on` over `e9786b20`; past its minute, no `boot-tries`.
+**Since 2026-12-14 (D383, D384)** it runs `f7352bb5`, `fix/notice-over-pull-down` at `bf257bd` (`0.9.0-beta.13+development`, Sonix `bt-receiver-ready` at `780f882`): line out on the 4.4 mm socket too, and notices over the pull-down. It passed `session.py check` and was installed with `boot on` over `9943b176`; past its minute, no `boot-tries`.
+
+**From 2026-12-13 (D382)** it ran `9943b176`, `fix/receiver-keeps-pairing` at `1b8004e` (`0.9.0-beta.12+development`, Sonix `bt-receiver-ready` at `780f882`): a phone is asked for the endpoints it has now. It passed `session.py check` and was installed with `boot on` over `e9786b20`; past its minute, no `boot-tries`.
 
 **Earlier on 2026-12-13 (D381, the second build)** it ran `e9786b20`, `fix/receiver-keeps-pairing` at `307cdcd` (`0.9.0-beta.12+development`, Sonix `bt-receiver-ready` at `c16c4fd`): Low Energy kept off, read from the kernel itself after a restart. In its trial the phone kept its pairing and came back once, then was refused for another reason (D382). It passed `session.py check` and was installed with `boot on` over `5c14a74a`; past its minute, no `boot-tries`.
 
@@ -199,7 +201,15 @@ The first player with no SonixOS behind Oasis: Oasis runs on Hidizs' own HiBy OS
 
 **Since 2026-12-10 (D353)** it runs `f3a622a2`, `main` at `fd8935a` (`0.9.0-beta.5+development`): the parametric EQ's values typed on a keypad, and the folders step that once failed `session.py check` on this card for any build (PR 192). It passed `session.py check` there on the card's 1,155 tracks and was installed with `boot on` over `0.9.0-beta.5` (`bc722afe`). After a restart it was ready in 3.3 s, still running after its trial minute, with `boot-tries` cleared. `previous.txt` names `b16061a7`, the image's own copy in `/usr/oasis` (beta.3's `hiby` program): with no `oasis-ui.previous` kept, that is what going back would run. The keypad and the rest of it have not been tried by hand ([Test history](TEST-HISTORY.md)).
 
-**Since 2026-12-13** it runs `68c079ed`, `main` at `1eb5cd9` (`0.9.0-beta.12+development`, Sonix `bt-receiver-ready` at `1cb56d1`): D373 to D379. It passed `session.py check` and was installed with `boot on` over `62e28080`; after a restart it was past its minute with no `boot-tries` ([Test history](TEST-HISTORY.md)). The same evening it ran `778630eb` for a few minutes, with D380's silence ahead of a track, and went back.
+**Since 2026-12-14 (D386, D387)** it runs `23ebf04e`, `fix/ap80-slow-filter` at `d034bf7` (`0.9.0-beta.13+development`, Sonix `filter-hold` at `03d4af8`): Slow roll-off written again after each start, and the log says why the player last went off. It passed `session.py check` and was installed with `boot on` over `819f1a6f`, the same without D386 and D388; past its minute, no `boot-tries`.
+
+**Earlier on 2026-12-14 (D385)** it ran `93cc2146`, `fix/power-menu-again` at `e6d2bfa` (`0.9.0-beta.13+development`, Sonix `bt-receiver-ready` at `780f882`): the power menu at every hold. It passed `session.py check` and was installed with `boot on` over `f7352bb5`; past its minute, no `boot-tries`.
+
+**Earlier on 2026-12-14 (D381 to D384)** it ran `f7352bb5`, `fix/notice-over-pull-down` at `bf257bd` (`0.9.0-beta.13+development`, Sonix `bt-receiver-ready` at `780f882`): a phone keeps its pairing and is asked for the endpoints it has now, and a refused Line out says why over the pull-down. It passed `session.py check` and was installed with `boot on` over `68c079ed`; past its minute, no `boot-tries`.
+
+**From 2026-12-13** it ran `68c079ed`, `main` at `1eb5cd9` (`0.9.0-beta.12+development`, Sonix `bt-receiver-ready` at `1cb56d1`): D373 to D379. It passed `session.py check` and was installed with `boot on` over `62e28080`; after a restart it was past its minute with no `boot-tries` ([Test history](TEST-HISTORY.md)). The same evening it ran `778630eb` for a few minutes, with D380's silence ahead of a track, and went back.
+
+**Slow roll-off (D387):** the converter's driver puts it back on Fast at each start of a stream, read on the unit on 2026-12-14 (`i2cget -f -y 3 0x48 7` while a track plays: `0xc0` Slow, `0x00` Fast). The fix holds there. In its first trial the user heard a click, then once with Fast too, where the fix does nothing; in the last, none. Rare, and not explained.
 
 **If an owner says the starts of tracks are cut off:** not heard on this unit, but its driver's code says they could be. The fix is made and kept on a branch: D380 says where, and what to ask them.
 
@@ -251,7 +261,7 @@ The first Shanling player and the first on the X2000. The full reading of the pl
 | --- | --- |
 | Chip and system | Ingenic X2000, two XBurst II cores (MIPS32r5); 128 MB; Shanling V2.1, kernel 5.10.21+, glibc 2.28. Built with the Codescape toolchain, `-mfp64 -mnan=2008` (D200) |
 | Screen and touch | 3.2", 320x480; `jzfb` XRGB8888, two pages, Oasis's RGB565 widened as it is copied; the panel keeps its own picture (D211); touch Goodix GT9xx, a finger told by pressure alone |
-| Converter | ES9069Q behind a Gowin FPGA: Shanling's eight filters by Shanling's names, gain Low or High (D208); 3.5 mm and 4.4 mm; line out on 3.5 mm only |
+| Converter | ES9069Q behind a Gowin FPGA: Shanling's eight filters by Shanling's names, gain Low or High (D208); 3.5 mm and 4.4 mm; line out on both, as Shanling has it (D384), at the gain in force, where Shanling sets its own |
 | Controls | Power 116, play 164, next 163, previous 165; the wheel is the volume (115, 114) |
 | Radios | Realtek RTL8733BS: Wi-Fi with Shanling's `wpa_supplicant`, Bluetooth over H5 with BlueZ, both brought up by Sonix (D212, D213) |
 | Card | One slot, mounted by the firmware at `/mnt/mmc` (D200) |
@@ -260,6 +270,10 @@ The first Shanling player and the first on the X2000. The full reading of the pl
 | Image | `V2.1-OASIS-I1` since 2026-12-03 (D331, [The M1 Plus's image](M1PLUS-IMAGE.md)): stock V2.1 with `oasis_launch.sh` where stock starts its player and Oasis in `/usr/oasis`. Before it Sonix's launcher image `V2.1-OASIS-L3` (D216), with Oasis on the card alone |
 
 **State of the code.** On `main` since D235 (2026-11-14). Since 2026-11-26 the unit runs `ef78a4dd`, `main` at `72a16a9` (D236 to D303, the rest of the players' work since November 13 with it), built against Sonix `settings-pass` (`863a69a`), where it ran `bc2fa4cb` of November 13. Later the same day, after its UI pass, `91a66e7f` with D304. Since 2026-11-27 `45544813`, `main` at `f2c31bb` with D316 (its converter board off before a sleep), `58fd92cc` kept as `oasis-ui.previous`. The card's `oasis/oasis-core/oasis-ui.previous` is `ef78a4dd`, a way back: renamed over `oasis-ui`. Since 2026-12-10 its installed program is release 0.9.0-beta.8.1 (`8a08af5f`, D350, in `/mnt/data/oasis-program`); the same day, D361's build `9475e81f` (`fix/m1plus-board-revive`, Sonix `86e0e82`) ran from `/tmp/oasis-core` for a trial, then release 0.9.0-beta.8.2 (`f4eaee7b`, D361) was installed by Software update, beta.8.1 kept as `oasis-ui.previous`. On 2026-12-11 D365's build `ed0ab18c` (`fix/m1plus-battery-from-voltage`, the battery from its voltage) was started from `/tmp/oasis-core` for a trial, then release 0.9.0-beta.10.1 (`2f505121`, D365 on beta.10) was installed by Software update the same day, beta.8.2 kept as `oasis-ui.previous`.
+
+**Since 2026-12-14 (D388)** it runs `d9a57709`, the commit `2a584e0` (`0.9.0-beta.13+development`, Sonix `m1plus-balanced` at `4811c17`): the 4.4 mm socket by Shanling's own command. Installed the same way over `57144590`, which is kept as `oasis-ui.previous`; past its minute. The socket has sound, line out on and off (the user).
+
+**Earlier on 2026-12-14 (D383 to D386)** it ran `57144590`, the commit `364d74c` on `main` at `7cda67f` (`0.9.0-beta.13+development`, Sonix `780f882`): line out on the 4.4 mm socket too, the power menu at every hold, and why it last went off in the log. Beta.10.1 (`2f505121`) is kept as `oasis-ui.previous`. Installed over ADB by Software update's own steps done by hand, as a release takes no file signed with the development key: the program whole beside the old one and its sum checked, `update-trial` written, the two renames, `/tmp/oasis-updated`, then `kill -TERM`. The run script started it on trial, and the mark was gone after its minute.
 
 **How Oasis starts.** At each boot the launcher waits for the card, three seconds where none is seen. With no card, or none of Oasis's own on it, it starts the image's program, copied once to `/mnt/data/oasis-program` (D331; with no card, and with a card that has no `oasis` folder, both seen on 2026-12-03). Otherwise it runs the card's `oasis/run.sh` once if it is there, then `oasis/oasis-core/run-oasis.sh` unless `oasis/oasis-core/boot-off` is there: Oasis, its fonts and Sonix's language files are copied to `/tmp` and run from there, ADB comes up, and `oasis-ui --standalone` starts. When Oasis ends, Sonix if `oasis/sonix/enable` is there (it is `enable.off`), else the stock player. Logs: `oasis/oasis-run.log` and `oasis/launch.log` on the card.
 

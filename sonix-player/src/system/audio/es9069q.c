@@ -20,10 +20,11 @@
 
 #define DAC_IOW(n) (0xC0044D00u + (n))
 #define DAC_VOLUME 0x00
-#define DAC_OUTPUT 0x06
+#define DAC_DIGITAL 0x06
 #define DAC_GAIN 0x0D
 #define DAC_FILTER 0x19
 #define DAC_POWER 0x1A
+#define DAC_HEADSET 0x1C
 #define DAC_MUTE 0x1F
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -111,16 +112,20 @@ bool es9069q_power_up(void) {
 		pthread_mutex_unlock(&lock);
 		return true;
 	}
-	bool ok = put(DAC_POWER, 1, "power") && load_bitstream() && put(DAC_POWER, 2, "power");
+	// The socket before power 2, which is where the module reads it: 4.4 mm only when that was asked for last.
+	int balanced = want_balanced > 0 ? 1 : 0;
+	bool ok = put(DAC_POWER, 1, "power") && load_bitstream() && put(DAC_HEADSET, balanced, "balanced") && put(DAC_POWER, 2, "power");
 	if (ok) {
 		powered = true;
 		// power 2 wrote the module's own defaults for these: what was asked
 		// for is written again just below.
 		cur_volume = cur_filter = cur_gain = cur_balanced = cur_mute = -1;
 		// Back up after a power-down (or with the first setter's value at the first power-up): what was asked for
-		// before, the output first, as it re-powers the DAC, and the volume last before the mute.
-		if (want_balanced >= 0 && put(DAC_OUTPUT, want_balanced, "balanced")) {
-			cur_balanced = want_balanced;
+		// before, the digital output off first, as it re-powers the DAC, and the volume last before the mute. Off is
+		// written though it starts off: the module outlives the player, and a build before this one left it on for
+		// the 4.4 mm socket. It also has a module that was powered already take the socket above.
+		if (put(DAC_DIGITAL, 0, "digital output")) {
+			cur_balanced = balanced;
 		}
 		if (want_filter >= 0 && put(DAC_FILTER, want_filter, "filter")) {
 			cur_filter = want_filter;
@@ -140,7 +145,7 @@ bool es9069q_power_up(void) {
 		if (put(DAC_MUTE, mute, "mute")) {
 			cur_mute = mute;
 		}
-		printf("es9069q: powered up\n");
+		printf("es9069q: powered up, the %s socket\n", balanced ? "4.4 mm" : "3.5 mm");
 	} else {
 		fprintf(stderr, "es9069q: power-up failed; no sound from the board\n");
 	}
@@ -291,4 +296,21 @@ void es9069q_set_filter(int filter) {
 
 void es9069q_set_gain(bool high) { set(DAC_GAIN, high ? 1 : 0, &cur_gain, &want_gain, "gain"); }
 
-void es9069q_set_balanced(bool balanced) { set(DAC_OUTPUT, balanced ? 1 : 0, &cur_balanced, &want_balanced, "balanced"); }
+// The socket, as the stock app changes it (set_outputchannel: mclSetHeadsetMode, then mclSetDacPwr(100)). 0x1C is
+// only noted by the module; power 100 mutes both sockets, waits half a second and writes the DAC again with the
+// volume, filter, gain and mute it keeps, the 4.4 mm amplifier on or off by that note.
+void es9069q_set_balanced(bool balanced) {
+	int value = balanced ? 1 : 0;
+	pthread_mutex_lock(&lock);
+	want_balanced = value;
+	pthread_mutex_unlock(&lock);
+	if (!es9069q_power_up()) {
+		return;
+	}
+	pthread_mutex_lock(&lock);
+	if (cur_balanced != value && put(DAC_HEADSET, value, "balanced") && put(DAC_POWER, 100, "power")) {
+		cur_balanced = value;
+		printf("es9069q: balanced %d\n", value);
+	}
+	pthread_mutex_unlock(&lock);
+}

@@ -2,7 +2,7 @@
 
 `sonix-player/` and `sonix-packer/` are [Sonix Player](https://github.com/Tartarus6/sonix-player), by M4ttiA and contributors, under the GNU General Public License, version 3. Each starts from the upstream commit named below and was changed for the players Oasis Core runs on and for Oasis Core. These are the files changed, with lines added and taken out.
 
-## `sonix-player/`, as of `780f882`, last changed 2026-12-13
+## `sonix-player/`, as of `03d4af8`, last changed 2026-12-14
 
 From upstream `3f72a85` (2026-10-26).
 
@@ -164,16 +164,18 @@ From upstream `3f72a85` (2026-10-26).
 | 6 | 6 | `sonix-player/src/gui/shell/volume_overlay.c` |
 | 32 | 4 | `sonix-player/src/gui/streaming/podcastpage.c` |
 | 38 | 26 | `sonix-player/src/main.c` |
-| 327 | 22 | `sonix-player/src/system/audio/alsa-controls.c` |
-| 32 | 0 | `sonix-player/src/system/audio/alsa-controls.h` |
-| 144 | 4 | `sonix-player/src/system/audio/audio.c` |
+| 350 | 23 | `sonix-player/src/system/audio/alsa-controls.c` |
+| 41 | 0 | `sonix-player/src/system/audio/alsa-controls.h` |
+| 151 | 4 | `sonix-player/src/system/audio/audio.c` |
 | 6 | 0 | `sonix-player/src/system/audio/audio.h` |
 | 237 | 0 | `sonix-player/src/system/audio/darwin.c` |
 | 80 | 0 | `sonix-player/src/system/audio/darwin.h` |
 | 243 | 0 | `sonix-player/src/system/audio/darwinvol.c` |
 | 70 | 0 | `sonix-player/src/system/audio/darwinvol.h` |
-| 294 | 0 | `sonix-player/src/system/audio/es9069q.c` |
-| 65 | 0 | `sonix-player/src/system/audio/es9069q.h` |
+| 316 | 0 | `sonix-player/src/system/audio/es9069q.c` |
+| 68 | 0 | `sonix-player/src/system/audio/es9069q.h` |
+| 122 | 0 | `sonix-player/src/system/audio/filterhold.c` |
+| 20 | 0 | `sonix-player/src/system/audio/filterhold.h` |
 | 98 | 0 | `sonix-player/src/system/audio/jackpins.c` |
 | 25 | 0 | `sonix-player/src/system/audio/jackpins.h` |
 | 0 | 299 | `sonix-player/src/system/audio/metronome.c` |

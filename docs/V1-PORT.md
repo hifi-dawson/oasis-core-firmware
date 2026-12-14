@@ -149,5 +149,5 @@ Each stage waits for the user's word; the flash waits for it at that moment.
 
 - Whether the V1 gets Pocket alone, or Pocket becomes a choice on the M1 Plus too; and whether the skip keys' selection (D258) is offered on other players once tried.
 - Gain: the database and the controls read do not show one; HiBy's player may set it through the HBC3000. For the unit.
-- Line out: `ot_devices.json` has a `lineout` port; whether the V1 offers it on either socket, as stock does on the R3 Pro II's 3.5 mm (D193).
+- Line out: `ot_devices.json` has a `lineout` port and no `balance_lineout`, so the 3.5 mm socket alone (D384). The V1 does not tell its sockets apart, so a cable in the 4.4 mm one can't be refused; to be looked at on the unit.
 - The Bluetooth receiver and DAC mode on the stock kernel.

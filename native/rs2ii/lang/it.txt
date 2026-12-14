@@ -1531,3 +1531,6 @@
 1599=I MIEI TELEFONI E COMPUTER
 1600=Tocca per connetterlo
 1601=Abbinato a %s
+1602=Questo lettore non ha l'uscita di linea
+1603=Le sue prese sono per le cuffie
+1604=Non via USB-C

@@ -111,6 +111,9 @@ gcc -g -O1 -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address,unde
 # of Sonix's.
 gcc -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/battery-voltage-test.c" \
   "$HERE/src/battery_voltage.c" -lm -o "$OUT/battery-voltage-test" && "$OUT/battery-voltage-test" || rc=1
+# The power menu's hold (src/power_hold.h, D385): opened again at once after it was closed by hand, once for each hold.
+gcc -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/power-hold-test.c" \
+  -o "$OUT/power-hold-test" && "$OUT/power-hold-test" || rc=1
 # The charge limit on the AXP2101 players (D341): Sonix's own axpcharge.c against a made-up PMIC and power_supply
 # node. Only where the Sonix checkout has the limit that never puts the target below the battery (the fork's
 # axp-charge-limit, from bdd0d60): an older one sets the cap over a full battery, which this test refuses.
@@ -122,6 +125,17 @@ if grep -q CAP_SET_MV "$SONIX/src/system/device/axpcharge.c"; then
   tail -1 "$OUT/axp-charge-test.log"
 else
   echo "axp-charge-test: skipped, $SONIX has no charge limit of D341"
+fi
+# The M1 Plus's two sockets (D388): Sonix's own es9069q.c against a made-up driver that does what Shanling's does with
+# each command. Only where the Sonix checkout has the fork's m1plus-balanced: an older one has no sound at 4.4 mm.
+if grep -q DAC_HEADSET "$SONIX/src/system/audio/es9069q.c"; then
+  gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$SONIX" "$HERE/tools/es9069q-socket-test.c" \
+    "$SONIX/src/system/audio/es9069q.c" -lpthread -Wl,--wrap=open -Wl,--wrap=ioctl -Wl,--wrap=fopen \
+    -o "$OUT/es9069q-socket-test" && "$OUT/es9069q-socket-test" > "$OUT/es9069q-socket-test.log" 2>&1 ||
+    { cat "$OUT/es9069q-socket-test.log"; rc=1; }
+  tail -1 "$OUT/es9069q-socket-test.log"
+else
+  echo "es9069q-socket-test: skipped, $SONIX sends the digital output for the 4.4 mm socket (D388)"
 fi
 # The RS2 II's two volume laws (D357): Sonix's own darwinvol.c, with its config.c on a stand-in config, as a start
 # with a card topping at 52 (HiBy 1.3) and one at 100 (1.2) would convert it; then the law it compiles in held
@@ -143,6 +157,18 @@ if [ -f "$SONIX/src/system/audio/darwinvol.c" ]; then
 else
   echo "volume-law-test: skipped, $SONIX has no darwinvol.c of D357"
 fi
+# Slow roll-off kept on the AP80 Pro Max (D387): Sonix's own filterhold.c and alsa-controls.c against a converter whose
+# driver puts it back on Fast 100 ms into every stream. Only where the Sonix checkout has it (the fork's filter-hold).
+if [ -f "$SONIX/src/system/audio/filterhold.c" ]; then
+  gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$SONIX" "$HERE/tools/filter-hold-test.c" \
+    "$SONIX/src/system/audio/filterhold.c" "$SONIX/src/system/audio/alsa-controls.c" -lasound -lpthread \
+    -Wl,--wrap=snd_ctl_open,--wrap=snd_ctl_close,--wrap=snd_ctl_elem_write,--wrap=snd_pcm_state,--wrap=snd_pcm_name \
+    -o "$OUT/filter-hold-test" && "$OUT/filter-hold-test" other > "$OUT/filter-hold-test.log" 2>&1 &&
+    "$OUT/filter-hold-test" >> "$OUT/filter-hold-test.log" 2>&1 || { cat "$OUT/filter-hold-test.log"; rc=1; }
+  tail -1 "$OUT/filter-hold-test.log"
+else
+  echo "filter-hold-test: skipped, $SONIX has no filterhold.c of D387"
+fi
 # Bluetooth's radio put down when nothing uses it (bt_radio.c, D296), against a made-up rfkill switch and /proc.
 gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/bt-radio-test.c" \
   "$HERE/src/bt_radio.c" -Wl,--wrap=fopen -o "$OUT/bt-radio-test" && "$OUT/bt-radio-test" "$OUT/bt-radio" || rc=1
@@ -162,6 +188,9 @@ fi
 # The last start's log kept on the card (log_card.c, D299).
 gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/log-card-test.c" \
   "$HERE/src/log_card.c" -o "$OUT/log-card-test" && "$OUT/log-card-test" "$OUT/log-card" || rc=1
+# What the power chip says of the last power-off and power-on, in words (power_reason.c, D386).
+gcc -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/power-reason-test.c" \
+  "$HERE/src/power_reason.c" -o "$OUT/power-reason-test" && "$OUT/power-reason-test" || rc=1
 # The look a card is owed, kept on it across restarts (look_owed.c, D325).
 gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/look-owed-test.c" \
   "$HERE/src/look_owed.c" -o "$OUT/look-owed-test" && "$OUT/look-owed-test" "$OUT/look-owed" > "$OUT/look-owed-test.log" 2>&1 ||

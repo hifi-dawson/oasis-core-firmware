@@ -1535,3 +1535,6 @@
 1599=MES TÉLÉPHONES ET ORDINATEURS
 1600=Touchez pour connecter
 1601=Jumelé avec %s
+1602=Pas de sortie ligne sur ce lecteur
+1603=Ses prises sont pour un casque
+1604=Pas en USB-C

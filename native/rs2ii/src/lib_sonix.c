@@ -42,6 +42,7 @@
 #include "src/gui/nowplaying/cover.h"
 #include "src/gui/shell/gui.h"
 #include "src/system/audio/alsa-controls.h"
+#include "src/system/audio/usbaudio.h"
 #include "src/system/audio/audio.h"
 #include "src/system/audio/darwin.h"
 #include "src/system/audio/eq.h"
@@ -1208,7 +1209,8 @@ static int play_setting(int which) {
     case PLAY_LINEOUT: /* D193 */
         return lineout_is_active();
     case PLAY_LINEOUT_BLOCK: /* as the engine refuses it, said before asking */
-        return volume_profile_is_bluetooth()                    ? 2
+        return usbaudio_active()                                ? 4
+               : volume_profile_is_bluetooth()           ? 2
                : headphone_jack_state() == JACK_NONE     ? 1
                : headphone_jack_state() == JACK_BALANCED ? 3
                                                          : 0;
@@ -5378,7 +5380,10 @@ static bool poll_state(unsigned left) {
     static uint32_t lineout_at;
     if (lineout_is_active() && t - lineout_at >= 1000) {
         lineout_at = t;
-        lineout_check_jack();
+        if (usbaudio_active()) /* gone out by USB-C since: there is no jack to drive (D384) */
+            lineout_set(false);
+        else
+            lineout_check_jack();
     }
     /* A book: noted as it plays, at once when it stops or pauses (D67). */
     book_note(state.status != state_status && state.status != AUDIO_STATUS_PLAYING);
