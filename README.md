@@ -15,7 +15,7 @@
 
 **Downloads:** [the latest release](https://github.com/hifi-dawson/oasis-core-firmware/releases/latest)
 
-> **This is a beta.** It's free, it comes as it is, and it's still being worked on. Changing a player's firmware carries risk, and you do it at your own. Read your player's section below before you start.
+> **This is a beta.** It's free, it comes as it is, and it's still being worked on. Changing a player's firmware carries risk, and you do it at your own. Read [Before you start](#before-you-start) first.
 
 ## What it is
 
@@ -60,60 +60,48 @@ Every picture is in [design/players](design/players/), and the PC preview's page
 - Sync with [Oasis Core Player](https://core.hifioasis.com/player) on a Mac or PC: plays, favorites, playlists and places, and updates brought to the card
 - 12 languages
 
-## Two kinds of file
-
-Oasis Core comes as two kinds of file. You need the first once, and the second from then on.
-
-| | The image | The update file |
-| --- | --- | --- |
-| What it is | A whole system for the player: its maker's own system, with Oasis Core put in to start in place of the maker's interface | Oasis Core's program alone, signed by Oasis Core |
-| Named | Your player's own firmware name: `rs2ii.upt`, `r1.upt`, `r3proii.upt`, `ap80max.upt`, or `update.bin` on the M1 Plus | `Oasis-Core-Firmware-<version>-<program>.bin` |
-| When | Once, to move the player off its stock system. Now and then again, when a release brings a new one ([the RS2 II's 100 volume steps](#100-volume-steps-moving-to-the-new-image)) | Every new version after that |
-| How | Flashed through the player's own firmware update, as a maker's update is | Settings › Software update, from the card. Oasis Core Player can put it on the card at a sync, and players with Wi-Fi can download it themselves |
-
-An update file is only for a player that already runs Oasis Core from its image. A stock player can't install one.
-
-There are two programs, and each update file is for one of them:
-
-| Program | Players |
-| --- | --- |
-| `hiby` | HiBy RS2 II, HiBy R1, HiBy R3 Pro II, Hidizs AP80 Pro Max |
-| `m1plus` | Shanling M1 Plus |
-
-Software update refuses a file that isn't signed by Oasis Core, a file for another program, and a file older than the version it's running.
-
 ## Before you start
 
-- **Use only the image for your player.** Each image is built from that player's own system and is wrong for any other.
-- **Charge the player to at least half.** Leave it alone while it installs: no buttons, and the card stays in.
-- **Keep your player's stock firmware.** Download it from the maker's website before you start, and keep it safe. It's how you go back.
+- **Use only the image for your player.** Each one is built from that player's own system and is wrong for any other.
+- **Charge the player to at least half,** and leave it alone while it installs.
+- **Keep your player's stock firmware** from its maker's website. It's your way back.
 - **Back up the card** if there's anything on it you can't replace.
-- **Check the download.** Each release lists every file's SHA-256 in `SHA256SUMS`. To see a file's: `Get-FileHash rs2ii.upt` in PowerShell on Windows, or `shasum -a 256 rs2ii.upt` on a Mac.
-- **Learn your player's buttons below.** Some players have a button that does something you didn't mean when it's held as the player powers on. Each section says which ones.
 
-Each image is repacked from its maker's stock firmware, as SonixOS's own images are, so it carries the maker's own system software. That part is the maker's, and it isn't covered by this repository's licence.
+<a name="installing-player-by-player"></a>
 
-## Installing, player by player
+## Installing
 
-Every player follows the same three steps: put the image at the top of the card, install it through the player's own firmware update, then wait. The first start reads your music, which can take a few minutes on a large library.
+Not on Oasis Core yet? Install the image for your player, from [the latest release](https://github.com/hifi-dawson/oasis-core-firmware/releases/latest).
 
-Each image is the one that runs on our own player of that model, with this release's program put in. [docs/PLAYERS.md](docs/PLAYERS.md) has the full detail for each player.
+| Player | Image | Install it with |
+| --- | --- | --- |
+| HiBy RS2 II | `rs2ii.upt` | HiBy's firmware update, from the card |
+| HiBy R1 | `r1.upt` | HiBy's firmware update, or on SonixOS Settings › System › Update firmware › From SD card |
+| HiBy R3 Pro II | `r3proii.upt` | HiBy's firmware update, or on SonixOS Settings › System › Update firmware › From SD card |
+| Hidizs AP80 Pro Max | `ap80max.upt` | Hidizs' firmware update, from the card |
+| Shanling M1 Plus | `update.bin` | Shanling's System update › TF card update, from Shanling's firmware V2.1 |
 
-### HiBy RS2 II
+1. Copy the image to the top of the microSD card, keeping its name.
+2. On the player, start the install from the card, as the table says.
+3. Wait. It restarts into Oasis Core. The first start reads your music, which can take a few minutes.
 
-1. Copy `rs2ii.upt` to the top of the microSD card, not into a folder. If a stock `rs2ii.upt` is already there, rename it first, for example to `rs2ii-stock.upt`.
-2. On the player, start HiBy's firmware update from the card, as for a HiBy update.
-3. Wait. It restarts into Oasis Core.
+## Updating
 
-**Going back, or if it won't start.** See [Going back](#going-back-to-the-makers-firmware-sonixos-or-another-image). Its recovery key is the button under the volume knob, held at power-on.
+Already on Oasis Core? Update using the file for your player.
 
-**If it already runs Oasis Core** and its volume goes from 0 to 50, see [100 volume steps](#100-volume-steps-moving-to-the-new-image).
+| Players | Update file |
+| --- | --- |
+| RS2 II, R1, R3 Pro II, AP80 Pro Max | `Oasis-Core-Firmware-<version>-hiby.bin` |
+| M1 Plus | `Oasis-Core-Firmware-<version>-m1plus.bin` |
 
-**Never hold at power-on** the lowest side button. It puts the chip into a USB mode with a blank screen. When that happened to ours, unplugging it and a long press of the knob brought it back, though not at the first try.
+- **Over Wi-Fi** (R1, R3 Pro II, AP80 Pro Max, M1 Plus): join Wi-Fi and open Settings › Software update. Choose Check for updates and then Download, if they're there, then Install update.
+- **From the card** (any player, and the RS2 II, which has no Wi-Fi): copy the update file from [the latest release](https://github.com/hifi-dawson/oasis-core-firmware/releases/latest) to the top of the card, then open Settings › Software update › Install update. [Oasis Core Player](https://core.hifioasis.com/sync) for Mac and Windows can also put it on the card at a sync.
 
-The RS2 II has no Wi-Fi, so its updates come from Oasis Core Player at a sync, or by hand (see [Updating](#updating)).
+If the new version fails to start, the one before it comes back by itself.
 
-#### 100 volume steps: moving to the new image
+**Now and then a release brings a new image too,** for something an update file can't change. Its release notes say so. Install it once, after the update: with [the recovery key](#the-recovery-key), or on the M1 Plus with Shanling's System update. Your music and settings stay.
+
+### 100 volume steps: moving to the new image
 
 From 0.9.0-beta.15, the RS2 II's image is built on HiBy's firmware 1.3, where the earlier ones were built on 1.2. With it the volume goes from 0 to 100 in steps of one, where it went from 0 to 50. The steps come from HiBy's own drivers, which are in the image, so **an update file alone doesn't bring them**. Without the new image, everything else in a new version still works, with 50 steps.
 
@@ -131,72 +119,28 @@ Software update can't install this image over an earlier one, because it has ano
 
 **To go back to 50 steps,** put an earlier `rs2ii.upt` on the card and use the recovery key in the same way. The volumes are moved back too, as long as the player runs beta 7 or later. Where a level has no match among the 50, it goes to the one below, never louder.
 
-### HiBy R1
+## The recovery key
 
-1. Copy `r1.upt` to the top of the microSD card. Rename any `r1.upt` already there first.
-2. Start the update from the card. On HiBy's firmware, use its firmware update. On SonixOS, use Settings › System › Update firmware › From SD card.
-3. Wait. It restarts into Oasis Core.
+A last resort, for a player that won't start. Give it a few starts first: if an update fails to start three times, the version before it comes back by itself.
 
-**For one start without the installed update.** Hold Volume down as you power it on. The image's own Oasis Core starts, passing over any update installed since.
+The recovery key reinstalls the image at the top of the card, whether or not Oasis Core starts. Your music and settings stay.
 
-**Going back to HiBy's own firmware.** Use the recovery key: [way 2](#2-the-recovery-key-at-power-on-hiby-rs2-ii-r1-r3-pro-ii-hidizs-ap80-pro-max), Volume up held at power-on. Oasis Core's Software update can't install HiBy's firmware on this player, as it has a kernel of its own; Software update goes back to SonixOS only ([way 1](#1-from-oasis-core-software-update-same-kernel-only)).
+| Player | Recovery key | Never hold at power-on |
+| --- | --- | --- |
+| HiBy RS2 II | The button under the volume knob | The lowest side button |
+| HiBy R1 | Volume up | Next |
+| HiBy R3 Pro II | Volume up | The lower skip button |
+| Hidizs AP80 Pro Max | The button marked Next | The button marked Previous |
 
-**If it won't start.** The recovery key too: Volume up, held at power-on.
+1. On a computer, copy your player's image to the top of the card, keeping its name. Make sure it's the right one: the recovery installs whatever is there under that name, and checks nothing.
+2. Charge the player to at least half. Take the cable out, and put the card in.
+3. Turn the player off. If it's stuck, hold power until it goes off.
+4. Hold the recovery key, then press power as usual. Keep the key held until the player starts updating.
+5. Leave it alone. It installs the image and comes back on by itself.
 
-**Never hold at power-on** the Next button. Don't hold power for more than a second: at six seconds it cuts the power. And keep any other player's `update.upt` off the top of the card, because the R1's recovery reads that name too.
+On the R1, R3 Pro II and AP80 Pro Max, the recovery also reads a file named `update.upt`, so keep any other player's off the top of the card.
 
-### HiBy R3 Pro II
-
-1. Copy `r3proii.upt` to the top of the microSD card. Rename any `r3proii.upt` already there first.
-2. Start the update from the card. On HiBy's firmware, use its firmware update. On SonixOS, use Settings › System › Update firmware › From SD card.
-3. Wait. It restarts into Oasis Core.
-
-**For one start without the installed update.** Hold Volume down as you power it on.
-
-**Going back to HiBy's own firmware.** Use the recovery key: [way 2](#2-the-recovery-key-at-power-on-hiby-rs2-ii-r1-r3-pro-ii-hidizs-ap80-pro-max), Volume up held at power-on. Oasis Core's Software update can't install HiBy's firmware on this player, as it has a kernel of its own; Software update goes back to SonixOS only ([way 1](#1-from-oasis-core-software-update-same-kernel-only)).
-
-**If it won't start.** The recovery key too: Volume up, held at power-on.
-
-**Never hold at power-on** the lower skip button. Power alone, for about a second, is all a start needs.
-
-### Hidizs AP80 Pro Max
-
-1. Copy `ap80max.upt` to the top of the microSD card. Rename any `ap80max.upt` already there first, for example to `ap80max-stock.upt`.
-2. On the player, start its firmware update from the card, as for a Hidizs update.
-3. Wait. It restarts into Oasis Core.
-
-**For one start without the installed update.** Hold Play as you power it on.
-
-**Going back, or if it won't start.** See [Going back](#going-back-to-the-makers-firmware-sonixos-or-another-image). Its recovery key is the button marked Next, held at power-on.
-
-**Never hold at power-on** the button marked Previous. Hold Next only when you mean to reinstall from the card.
-
-### Shanling M1 Plus
-
-1. Bring the player to Shanling's firmware V2.1 first. The image is built from that version.
-2. Download the M1 Plus's image, `update.bin`, and copy it to the top of the microSD card. Keep the name `update.bin`: Shanling's System update finds no other. If the card already has an `update.bin` at its top, rename that one first, for example to `update-old.bin`.
-3. On the player, use Shanling's System update › TF card update.
-4. Wait. It restarts into Oasis Core.
-
-Oasis Core starts from the player's own memory, with or without a card in.
-
-**For one start of Shanling's player.** Hold Play/Pause as it powers on.
-
-**Going back to Shanling's firmware.** Start Shanling's player (Play/Pause held at power-on) and use its System update › TF card update with Shanling's own V2.1 `update.bin` at the top of the card: [way 3](#3-the-shanling-m1-plus-shanlings-system-update-or-previous-at-power-on).
-
-**If it won't start.** Previous held at power-on, with a way-back kit made from Shanling's own firmware, on a spare card: also [way 3](#3-the-shanling-m1-plus-shanlings-system-update-or-previous-at-power-on).
-
-**Never hold at power-on** Previous with a folder named `recovery-update` on the card. That starts a recovery which writes whatever is in that folder, with no checks of any kind.
-
-## Updating
-
-Once a player runs Oasis Core, a new version comes as an update file. There are three ways to get it onto the card:
-
-- **At a sync.** [Oasis Core Player](https://core.hifioasis.com/sync) for Mac and Windows brings the right file for the player.
-- **Over Wi-Fi.** The R1, R3 Pro II, AP80 Pro Max and M1 Plus check for a new version about once a day while they're on Wi-Fi. They never turn Wi-Fi on to check. Settings › Software update › Over Wi-Fi chooses whether they check and download, only check, or wait until you ask.
-- **By hand.** Download the file for your player's program from the [releases](https://github.com/hifi-dawson/oasis-core-firmware/releases) and copy it to the top of the card as it is. A player on 0.9 beta 1 or beta 2 finds it only when it is renamed `oasis-update.bin`; from the next release on, any name will do.
-
-Then open Settings › Software update and choose Install update. We have updated this way, from the card, on every player in the beta. The new version is on trial for its first minute. If it fails to start three times, the one before it comes back. Go back, on the same page, returns to the version before.
+**The Shanling M1 Plus** has no key that reinstalls its image. For one that won't start, there's [a way-back kit](#3-the-shanling-m1-plus-shanlings-system-update-or-previous-at-power-on), made beforehand on a spare card.
 
 ## Going back to the maker's firmware, SonixOS or another image
 
@@ -228,22 +172,7 @@ If the kernel isn't the same, the page says that the file needs the recovery key
 
 ### 2. The recovery key at power-on (HiBy RS2 II, R1, R3 Pro II, Hidizs AP80 Pro Max)
 
-The player's own recovery, started by a key held at power-on, installs the image at the top of the card whatever its kernel, and whether or not the player starts. It checks nothing about what it's given, so the image must be the right one.
-
-1. Put the firmware you want at the top of the card under your player's name, as in way 1, steps 1 to 3. Check its SHA-256 if the maker gives one.
-2. Charge to at least half. Take the cable out, and put the card in.
-3. Turn the player off. If it's stuck, hold power until it goes off.
-4. Hold the recovery key, then press power as usual. Keep the key held until the player starts updating.
-5. Leave it alone. It installs the image and comes back on by itself.
-
-| Player | Recovery key | Never hold at power-on |
-| --- | --- | --- |
-| HiBy RS2 II | The button under the volume knob | The lowest side button |
-| HiBy R1 | Volume up | Next |
-| HiBy R3 Pro II | Volume up | The lower skip button |
-| Hidizs AP80 Pro Max | The button marked Next | The button marked Previous |
-
-The recovery key installs whatever is at the top of the card under that name, so **never leave a wrong or damaged image there**. On the R1, R3 Pro II and AP80 Pro Max the recovery also reads `update.upt`, so keep any other player's `update.upt` off the top of the card.
+It installs firmware whatever its kernel. Put the firmware you want at the top of the card under your player's name, as in way 1, steps 1 to 3, then follow [The recovery key](#the-recovery-key) from step 2. Check the file's SHA-256 if the maker gives one.
 
 ### 3. The Shanling M1 Plus: Shanling's System update, or Previous at power-on
 
@@ -258,7 +187,7 @@ Oasis Core's image keeps Shanling's own player, so the way back is the one you c
 5. In Shanling's player, open System update and choose TF card update. It checks the file first, then restarts to install it.
 6. Leave it alone until it starts again, into Shanling's firmware. Then you can delete `update.bin` from the card.
 
-Coming back to Oasis Core later is the same, with Oasis Core's `update.bin`, as in [installing](#shanling-m1-plus).
+Coming back to Oasis Core later is the same, with Oasis Core's `update.bin`, as in [Installing](#installing).
 
 **If it won't start: Previous at power-on, with a way-back kit.** The M1 Plus's recovery, started by Previous held at power-on, writes a folder named `recovery-update` from the top of the card: the kernel and the system inside it. It works whether or not the player starts, but it asks nothing and checks nothing, so keep it for a player that won't start. Shanling's own firmware package has that folder in it.
 
