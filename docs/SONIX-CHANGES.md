@@ -2,7 +2,7 @@
 
 `sonix-player/` and `sonix-packer/` are [Sonix Player](https://github.com/Tartarus6/sonix-player), by M4ttiA and contributors, under the GNU General Public License, version 3. Each starts from the upstream commit named below and was changed for the players Oasis Core runs on and for Oasis Core. These are the files changed, with lines added and taken out.
 
-## `sonix-player/`, as of `03d4af8`, last changed 2026-12-14
+## `sonix-player/`, as of `904fd93`, last changed 2026-12-15
 
 From upstream `3f72a85` (2026-10-26).
 
@@ -184,6 +184,8 @@ From upstream `3f72a85` (2026-10-26).
 | 11 | 0 | `sonix-player/src/system/audio/replaygain.h` |
 | 795 | 94 | `sonix-player/src/system/bluetooth/bluetooth.c` |
 | 28 | 2 | `sonix-player/src/system/bluetooth/bluetooth.h` |
+| 45 | 0 | `sonix-player/src/system/bluetooth/btformat.h` |
+| 17 | 9 | `sonix-player/src/system/bluetooth/btreceiver.c` |
 | 35 | 0 | `sonix-player/src/system/bluetooth/btstack.c` |
 | 8 | 0 | `sonix-player/src/system/bluetooth/btstack.h` |
 | 12 | 0 | `sonix-player/src/system/core/brand.h` |

@@ -1611,3 +1611,9 @@ The player asks the network for the time when it joins Wi-Fi, and keeps the time
 Set automatically
 The time and the time zone, over Wi-Fi
 You set the time yourself, and Wi-Fi leaves it alone. The player keeps it, also when it's off.
+%s · PCM
+A device can play through this player's DAC and amplifier.
+Waiting for audio
+On the connected device, choose this player as the sound output.
+Playing over USB
+The connected device chooses the rate.

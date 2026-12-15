@@ -422,14 +422,14 @@ typedef struct {
     void (*set_modes)(bool shuffle, int repeat);
     bool (*play)(Item item, int index);     /* an album, playlist or track */
     bool (*play_list)(ListKind kind, int owner, int position); /* a page's list from a row */
-    void (*toggle)(void);
+    bool (*toggle)(void); /* false when refused (DAC mode, D400) or there is nothing to play or pause */
     void (*step)(int direction);
     void (*seek)(int seconds);
     int (*enqueue)(Item item, bool next);
     /* And played as the whole queue, or queued, one after another (D155). */
     bool (*play_items)(const Item *items, int count);
     int (*enqueue_items)(const Item *items, int count, bool next);
-    void (*queue_select)(int index);
+    bool (*queue_select)(int index); /* false when refused (DAC mode, D400) or not there */
     void (*queue_move)(int from, int to);
     void (*queue_remove)(int index);
     int (*queue_clear_upcoming)(void); /* everything after the current track; how many went */
@@ -569,6 +569,7 @@ extern bool demo_as_m1plus;    /* for the test: the demo as the M1 Plus, its ES9
 extern bool demo_as_f28;       /* for the test: the demo as the Surfans F28, its ES9018K2M (D261) */
 extern char demo_scanned[256]; /* the folders the demo's last scan was asked to read, ";" between */
 extern bool demo_no_podcasts;  /* for the test: a card with no Podcast folder */
+extern bool demo_refuses_play; /* for the test: playback refused, as DAC mode refuses it on a player (D400) */
 extern bool demo_album_artists_fewer; /* for the test: an artist who only guests, in All artists and not Artists (D269) */
 extern bool demo_playlist_files, demo_cleared_playlists; /* for the test: what was asked of playlists (D154) */
 extern int demo_exports, demo_imports_many, demo_import_skipped;

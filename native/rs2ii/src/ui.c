@@ -575,6 +575,7 @@ static int context_list = -1, context_place = -1; /* the playlist and place a tr
 static lv_obj_t *root, *body, *sheet, *countdown;
 static lv_obj_t *progress_slider, *progress_text, *progress_total;
 static const char *const GAIN_NAMES[DARWIN_GAINS] = {"Low", "Mid", "High"};
+static const char *const DAC_GAINS[2] = {"Low", "High"}; /* a converter's two (the R1's, D169) */
 /* The R1's CS43131 filters, as SonixOS names them (its musicsettings.c), and the AP80 Pro Max's ES9219C's
  * two (D180). */
 static const char *const DAC_FILTER_NAMES[DAC_FILTERS] = {"Fast roll-off, low latency", "Fast roll-off, phase compensated",
@@ -2668,8 +2669,11 @@ static void open_item(Item i) {
     case ITEM_PLAYLIST:
         navigate(PLAYLIST, i.id);
         break;
-    case ITEM_TRACK:
-        lib->play(i, 0);
+    case ITEM_TRACK: /* refused (DAC mode, D400): the page stays */
+        if (!lib->play(i, 0)) {
+            tell(T("Could not start playback"));
+            break;
+        }
         navigate(PLAYER, 0);
         break;
     case ITEM_BOOK:
@@ -2791,7 +2795,27 @@ static int now_playing(const char **title, char *artist, size_t size) {
     }
     return t >= 0 ? lib->album_of(item) : -1;
 }
+static bool dac_on(void);
+static void dac_state_words(char *out, size_t size);
+/* The wave mark where a cover would be, in the accent: the player is a USB DAC (D397). */
+static void dac_mark(lv_obj_t *p, int x, int y, int size, int radius) {
+    lv_obj_t *mark = box(p, x, y, size, size, accent);
+    lv_obj_set_style_radius(mark, radius, 0);
+    lv_obj_set_clickable(mark, false);
+    small_icon(mark, IC_WAVE, (size - 24) / 2, (size - 24) / 2, on_accent);
+}
 static int player_card(lv_obj_t *p, int y) {
+    if (dac_on()) { /* the computer is what plays (D397): one row, the screen a tap away, no transport */
+        char state[48];
+        dac_state_words(state, sizeof(state));
+        int w = 432 - WD, h = 72;
+        lv_obj_t *c = button(p, "", 0, y, w, h, A_NAV, 100);
+        card_shape(c);
+        dac_mark(c, 8, 8, 56, 14);
+        label(c, T("USB DAC"), 76, h / 2 - lv_font_get_line_height(bold), w - 90, bold, ink);
+        label(c, state, 76, h / 2 + 1, w - 90, small, accent);
+        return y + h + (POCKET ? 8 : 20);
+    }
     const char *title;
     char artist[100];
     int a = now_playing(&title, artist, sizeof(artist));
@@ -2837,9 +2861,10 @@ static int player_card(lv_obj_t *p, int y) {
  * along its bottom edge moves with the music. */
 #define MINI_PLAYER_Y (SCREEN_H - (POCKET ? (oasis.large_controls ? 54 : 46) : oasis.large_controls ? (COMPACT ? 84 : 100) : COMPACT ? 72 : 88)) /* 92 px tall with Larger controls, else 80 (D145); 76 and 64 compact (D204); on Pocket 40, 48 with Larger controls, 6 px above the foot (D257) */
 #define MINI_PLAYER_H (POCKET ? SCREEN_H - 6 - MINI_PLAYER_Y : SCREEN_H - 8 - MINI_PLAYER_Y)
-/* Not on Now Playing or Up next, which are themselves what it would say (D103). */
+/* Not on Now Playing or Up next, which are themselves what it would say (D103); nor on the USB DAC screen while it
+ * stands in Now Playing's place (D397). */
 static bool bar_on_page(int page) {
-    return oasis.bottom_player && page != PLAYER && page != QUEUE;
+    return oasis.bottom_player && page != PLAYER && page != QUEUE && !(page == SET_DAC && dac_on());
 }
 static lv_obj_t *mini_bar, *mini_track, *mini_fill;
 static lv_obj_t *tick_bar; /* in its place while rows are ticked (D155) */
@@ -2869,6 +2894,40 @@ static void bottom(void) {
     }
     if (!bar_on_page(route.page) || keyboard_up())
         return;
+    if (dac_on()) { /* the computer is what plays (D397): what DAC mode is doing, the whole bar the way to its screen */
+        char state[48];
+        dac_state_words(state, sizeof(state));
+        int h = MINI_PLAYER_H, x = POCKET ? 6 : 12, w = POCKET ? SCREEN_W - 12 : (456 - SW), radius = POCKET ? 10 : R_CARD;
+        lv_obj_t *b = box(root, x, MINI_PLAYER_Y, w, h, raised);
+        card_shape(b);
+        lv_obj_set_style_radius(b, radius, 0);
+        mini_bar = b;
+        lv_obj_t *open = quiet(button(b, "", 0, 0, w, h, A_NAV, 100));
+        lv_obj_set_style_radius(open, radius, 0);
+        lv_obj_set_style_bg_color(open, lv_color_hex(line), LV_STATE_PRESSED);
+        int cs = POCKET ? h - 10 : COMPACT ? 48 : 64, cx = POCKET ? 5 : 8, tx = cx + cs + (POCKET ? 8 : 12);
+        dac_mark(open, cx, (h - cs) / 2, cs, POCKET ? 8 : 14);
+        if (POCKET) { /* one line: the name, and what it is doing in the room left, a size down if it needs to be */
+            lv_point_t named;
+            lv_text_get_size(&named, T("USB DAC"), normal, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            int name_w = named.x + 2, state_w = w - 8 - tx - name_w - 8;
+            lv_point_t said;
+            lv_text_get_size(&said, state, tiny, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            bool named_too = said.x <= state_w; /* else the state alone, the wave mark saying what it is (DSD's long rate) */
+            if (!named_too)
+                state_w = w - 8 - tx;
+            lv_font_t *sf = fitting_any(state, small, tiny, state_w);
+            if (named_too)
+                label(open, T("USB DAC"), tx, (h - lv_font_get_line_height(normal)) / 2, name_w, normal, ink);
+            lv_obj_t *l = label(open, state, w - 8 - state_w, (h - lv_font_get_line_height(sf)) / 2, state_w, sf, accent);
+            lv_obj_set_style_text_align(l, named_too ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT, 0);
+            return;
+        }
+        int two_h = lv_font_get_line_height(normal) + lv_font_get_line_height(small) + 2, ty = (h - two_h) / 2;
+        label(open, T("USB DAC"), tx, ty, w - tx - 16, normal, ink);
+        label(open, state, tx, ty + lv_font_get_line_height(normal) + 2, w - tx - 16, small, accent);
+        return;
+    }
     const char *title;
     char artist[100];
     int a = now_playing(&title, artist, sizeof(artist));
@@ -5336,6 +5395,43 @@ static void dac_words(const OasisDac *d, char *out, size_t size) {
     else
         snprintf(out, size, T("%.1f kHz"), d->rate / 1000.0);
 }
+/* On the USB DAC screen, the rate and what kind of stream (D397): PCM, or DSD as before. Not the bit depth, which
+ * the driver does not say (it hands over 32-bit words whatever the computer sends), nor DoP, which comes as PCM. */
+static void dac_format_words(const OasisDac *d, char *out, size_t size) {
+    char rate[40];
+    dac_words(d, rate, sizeof(rate));
+    if (d->dsd)
+        snprintf(out, size, "%s", rate);
+    else
+        snprintf(out, size, T("%s · PCM"), rate);
+}
+/* What still matters with a computer playing, as this player's board has it (D397): Darwin's filter, gain and page;
+ * a converter's filter and two gains; nothing where the player has neither. Its y below them. */
+static int dac_shortcuts(int y) {
+    DarwinState dw;
+    DacState dc;
+    if (lib->darwin(&dw)) {
+        char filter[48];
+        const char *what = filter_parts(dw.filter, filter, sizeof(filter));
+        Group g = group(body, y);
+        grow(&g, NO_ICON, T("Filter"), what, END_VALUE, false, filter, A_FILTERS, 0);
+        y = group_end(&g);
+        section(body, T("GAIN"), y);
+        pills(body, y + 28, GAIN_NAMES, DARWIN_GAINS, dw.gain, A_GAIN);
+        g = group(body, y + 96);
+        grow(&g, TILE_DARWIN, T("Darwin"), NULL, END_CHEVRON, false, NULL, A_DARWIN, 0);
+        return group_end(&g);
+    }
+    if (dac_board() && lib->dac(&dc)) {
+        Group g = group(body, y);
+        grow(&g, NO_ICON, T("Filter"), dac_filter_name(&dc, dc.filter), END_CHEVRON, false, NULL, A_DARWIN, 0);
+        y = group_end(&g);
+        section(body, T("GAIN"), y);
+        pills(body, y + 28, DAC_GAINS, 2, dc.high_gain, A_CONV_GAIN);
+        return y + 96;
+    }
+    return y;
+}
 /* DAC mode in a few words, for Home's row: empty while it is off. */
 static void dac_state_words(char *out, size_t size) {
     OasisDac d = {0};
@@ -5349,7 +5445,9 @@ static void dac_state_words(char *out, size_t size) {
     else if (d.active || d.starting)
         snprintf(out, size, "%s", T("Waiting"));
 }
+static int dac_pages_built; /* for the test: the screen drawn, a picture of it included (D397) */
 static void dac_page(void) {
+    dac_pages_built++;
     if (!oasis_dac_set || !oasis_dac_get) {
         note(T("The demo cannot be a USB DAC; a session on the player can."), 0);
         return;
@@ -5368,14 +5466,14 @@ static void dac_page(void) {
         line = T("Making the player a USB sound card.");
     } else if (!d.active) {
         title = T("Off");
-        line = T("A computer on the USB-C cable can play through this player's DAC and amplifier.");
+        line = T("A device can play through this player's DAC and amplifier.");
     } else if (!d.streaming) {
-        title = T("Waiting for the computer");
-        line = T("Choose the player as the computer's sound output.");
+        title = T("Waiting for audio");
+        line = T("On the connected device, choose this player as the sound output.");
     } else {
-        title = T("Playing from the computer");
-        line = T("The rate is the computer's choice.");
-        dac_words(&d, format, sizeof(format));
+        title = T("Playing over USB");
+        line = T("The connected device chooses the rate.");
+        dac_format_words(&d, format, sizeof(format));
     }
     lv_obj_t *card = box(body, 0, 0, (432 - WD), 100, surface);
     card_shape(card);
@@ -5389,8 +5487,12 @@ static void dac_page(void) {
     lv_obj_update_layout(head);
     int y = LV_MAX(64, 26 + lv_obj_get_height(head) + 6);
     if (format[0]) {
-        label(card, format, 92, y, (320 - WD), title_font, accent);
-        y += 44;
+        /* a size down where the card is narrow, and on a second line rather than cut (D397) */
+        lv_obj_t *rate = label(card, format, 92, y, (320 - WD), fitting_any(format, title_font, bold, 320 - WD), accent);
+        lv_label_set_long_mode(rate, LV_LABEL_LONG_WRAP);
+        lv_obj_set_height(rate, LV_SIZE_CONTENT);
+        lv_obj_update_layout(rate);
+        y += LV_MAX(44, lv_obj_get_height(rate) + 8);
     }
     lv_obj_t *l = label(card, line, 92, y, (320 - WD), small, muted);
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
@@ -5398,7 +5500,7 @@ static void dac_page(void) {
     lv_obj_update_layout(l);
     int h = y + lv_obj_get_height(l) + 24; /* as tall as what it says */
     lv_obj_set_height(card, h < 100 ? 100 : h);
-    int top = (h < 100 ? 100 : h) + 16;
+    int top = dac_shortcuts((h < 100 ? 100 : h) + 16);
     bool on = d.active || d.starting;
     lv_obj_t *b = button(body, on ? T("Stop DAC mode") : T("Start DAC mode"), 0, top, (432 - WD), 56, A_DAC, !on);
     if (!on)
@@ -9564,7 +9666,6 @@ static void darwin_page(void) {
  * compensation, as SonixOS's music settings have them. The R3 Pro II's two CS43198 the same, on both sockets (D236). The AP80 Pro Max's ES9219C the same with its two
  * filters and no NOS (D180). */
 static const char *const DAC_DSD_NAMES[DAC_DSD_GAINS] = {"Off", "+1", "+2", "+3", "+4", "+5", "+6"};
-static const char *const DAC_GAINS[2] = {"Low", "High"};
 /* The signal path (D289), behind Now Playing's format chip, as the Mac, Windows and the Launcher have it: the file,
  * what changes the sound on its way, where it goes, and the converter, each a tap from its own page. */
 static void db_words(char *out, size_t size, int hundredths) {
@@ -12893,7 +12994,13 @@ static void build_screen(bool activate) {
     overlay_pending = false;
     status_text();
 }
+/* The page a route shows: while the computer is what plays, the USB DAC screen is Now Playing (D397), drawn or
+ * pictured (the swipe up's, Back's). */
+static Route shown_route(Route r) {
+    return r.page == PLAYER && dac_on() ? (Route){SET_DAC, -1, 0, 0, 0} : r;
+}
 static void render(void) {
+    route = shown_route(route);
     if (route.page != SET_CLOCK)
         clock_draft_live = false;
     if (route.page != FILES)
@@ -12964,7 +13071,7 @@ static lv_draw_buf_t *snapshot_route(Route r) {
     memcpy(kept_keys, key_text, sizeof(kept_keys));
     __typeof__(big) kept_big = big;
     rows.on = false;
-    route = r;
+    route = shown_route(r);
     body = NULL;
     drawing_preview = true;
     build_screen(false);
@@ -13350,6 +13457,8 @@ static void action(int a, int v) {
         break;
     case A_NAV:
         modal = NONE;
+        if (v == 100 && route.page == SET_DAC && dac_on())
+            break; /* already where Now Playing is while the computer plays (D397): no second copy for Back */
         if (v == 100)
             navigate(PLAYER, 0);
         else
@@ -13435,8 +13544,10 @@ static void action(int a, int v) {
         lib->book_now(&now);
         modal = NONE;
         if (now.book == v) { /* it is loaded: on with it, not back to where it was last noted */
-            if (!lib->playing())
-                lib->toggle();
+            if (!lib->playing() && !lib->toggle()) { /* refused (DAC mode, D400): the page stays */
+                tell(T("Could not start the book"));
+                break;
+            }
         } else if (!lib->book_play(v, -1)) {
             tell(T("Could not start the book"));
             break;
@@ -13933,11 +14044,14 @@ static void action(int a, int v) {
     case A_ADD_PIN:
         modal = ADD_PIN;
         break;
-    case A_QUEUE_SELECT:
-        if (v >= 0 && v < lib->queue_count()) {
-            lib->queue_select(v);
-            navigate(PLAYER, 0);
+    case A_QUEUE_SELECT: /* refused (DAC mode, D400): the Queue stays */
+        if (v < 0 || v >= lib->queue_count())
+            break;
+        if (!lib->queue_select(v)) {
+            tell(T("Could not start playback"));
+            break;
         }
+        navigate(PLAYER, 0);
         break;
     case A_QUEUE_MENU:
         queue_selection = v;
@@ -14063,8 +14177,13 @@ static void action(int a, int v) {
         oasis.charge_slow = !oasis.charge_slow;
         break;
     case A_DAC:
-        if (oasis_dac_set)
-            oasis_dac_set(v != 0);
+        if (oasis_dac_set && oasis_dac_set(v != 0) && v && route.page != SET_DAC) { /* turned on elsewhere: its screen (D397) */
+            modal = NONE;
+            if (route.page == PLAYER) /* in Now Playing's place, not over it: Back goes where Now Playing's would */
+                route = (Route){SET_DAC, -1, 0, 0, 0}, pending = true;
+            else
+                navigate(SET_DAC, 0);
+        }
         break;
     case A_LOG_TO_CARD:
         oasis.log_to_card = !oasis.log_to_card;
@@ -15360,8 +15479,10 @@ void oasis_pointer(lv_event_t *e) {
             if (naming_keys && o == naming_keys)
                 on_keyboard = true;
         }
-        if (on_keyboard)
-            started_on_slider = true; /* the same: no Back, no shade, from here */
+        /* The same: no Back, no shade, from here. Nor from the screensaver, whose swipe up is its own (D396): Now
+         * Playing rising under it took the page away, and on the receiver's that ended the stream. */
+        if (on_keyboard || saver)
+            started_on_slider = true;
         /* A touch anywhere but on the volume bar sends it away at once (D158). The touch goes on to the
          * page, as one through a bar that cannot be touched always has (D132): a tap on a control is not
          * lost to the bar, and one on nothing only closes it. */
@@ -15390,6 +15511,7 @@ void oasis_pointer(lv_event_t *e) {
         rise_up = route.page != PLAYER;
         bool bar = bar_on_page(route.page) && !keyboard_up();
         rise_candidate = !started_on_slider && !modal && !rise_layer && !ticking() &&
+                         !(route.page == SET_DAC && dac_on()) && /* the screen in Now Playing's place (D397) */
                          (rise_up ? down.y >= (bar ? MINI_PLAYER_Y : SCREEN_H - RISE_EDGE) : down.y >= heading);
         rise_claimed = false;
         select_clear(); /* a finger on the glass: the keys are the track's again (D258) */
@@ -16512,9 +16634,11 @@ void oasis_fn_run(int what) {
     case FN_PREV:
         action(A_PREV, 0);
         break;
-    case FN_NOW_PLAYING:
-        action(route.page == PLAYER ? A_BACK : A_NAV, route.page == PLAYER ? 0 : 100);
+    case FN_NOW_PLAYING: { /* away again from Now Playing, or from the USB DAC screen in its place (D397) */
+        bool there = route.page == PLAYER || (route.page == SET_DAC && dac_on());
+        action(there ? A_BACK : A_NAV, there ? 0 : 100);
         break;
+    }
     case FN_QUEUE:
         action(A_QUEUE, 0);
         break;
@@ -18198,6 +18322,23 @@ static void gesture_test(void (*capture)(const char *)) {
     action(A_BACK, 0);
     oasis_update(38);
     assert(route.page == HOME); /* and Back from it returns */
+    { /* D396: over the screensaver the finger is the screensaver's. A pull down from the top leaves it up and opens no
+       * pull-down; a swipe up from the foot takes it away and brings no Now Playing, so the page under it stays. */
+        bool kept_saver = oasis.saver;
+        oasis.saver = true;
+        oasis_saver_raise();
+        lv_obj_update_layout(lv_layer_top()); /* laid out as a frame would, so the finger finds it */
+        assert(saver);
+        drag_test_input(input, 240, 16, 0, 200, 10);
+        assert(saver && modal == NONE && route.page == HOME);
+        drag_test_input(input, 200, 752, 0, -300, 10);
+        assert(!saver && modal == NONE && route.page == HOME);
+        for (int i = 0; i < 20; i++) { /* its slide away finished */
+            lv_tick_inc(16);
+            lv_timer_handler();
+        }
+        oasis.saver = kept_saver;
+    }
     /* Immersive (D174): no heading, so a pull down on the art itself leaves, and the pull-down is the status line's
      * alone; a tap on the art opens the words. */
     oasis.immersive = true;
@@ -18633,6 +18774,63 @@ static int getenv_language(void) {
     return -2;
 }
 static void words_sync_stub(void) {}
+/* A stand-in for the session's DAC mode (D56), for the page's states. */
+static OasisDac fake_dac;
+static bool fake_dac_set(bool on) {
+    fake_dac = (OasisDac){.active = on};
+    return true;
+}
+static void fake_dac_get(OasisDac *out) { *out = fake_dac; }
+/* DAC mode's screen and Home with both players, in each state it can say (D397): waiting, PCM, DSD and failed. Their
+ * cut words, and a picture of each where a pass names one ("" for none). The backend and the players put back. */
+static lv_obj_t *find_text(lv_obj_t *p, const char *s);
+static int dac_words_cut(const char *prefix, void (*capture)(const char *)) {
+    bool (*kept_set)(bool) = oasis_dac_set;
+    void (*kept_get)(OasisDac *) = oasis_dac_get;
+    OasisDac kept_dac = fake_dac;
+    bool kept_bottom = oasis.bottom_player, kept_home = oasis.home_player;
+    oasis_dac_set = fake_dac_set;
+    oasis_dac_get = fake_dac_get;
+    oasis.bottom_player = oasis.home_player = true;
+    static const char *const STATES[] = {"waiting", "pcm", "dsd", "failed"};
+    int cut = 0;
+    char where[96];
+    for (int st = 0; st < 4; st++) {
+        fake_dac = (OasisDac){.active = st < 3, .streaming = st == 1 || st == 2, .dsd = st == 2,
+                              .rate = st == 1 ? 352800 : st == 2 ? 11289600 : 0};
+        if (st == 3)
+            snprintf(fake_dac.error, sizeof(fake_dac.error), "usbdac_no_uac");
+        static const int PAGES[] = {SET_DAC, HOME};
+        for (int i = 0; i < 2; i++) {
+            depth = 0;
+            route = (Route){PAGES[i], -1, 0, 0, 0};
+            modal = NONE;
+            drop_open = DROP_NONE;
+            render();
+            lv_obj_update_layout(root);
+            snprintf(where, sizeof(where), "%s, DAC mode %s%s", PAGES[i] == HOME ? "Home" : "the USB DAC screen", STATES[st],
+                     oasis.large_text ? ", larger text" : "");
+            if (PAGES[i] == SET_DAC)
+                cut += cut_labels(root, where);
+            else { /* on Home only what DAC mode changes: the pins' names are Home's own business */
+                lv_obj_t *named = find_text(body, T("USB DAC"));
+                cut += cut_labels(mini_bar, where) + (named ? cut_labels(lv_obj_get_parent(named), where) : 0);
+            }
+            if (capture && prefix[0] && (st == 1 || st == 3)) {
+                char name[96];
+                oasis_update(38);
+                lv_refr_now(NULL);
+                snprintf(name, sizeof(name), "%s-%s-dac-%s.ppm", prefix, PAGES[i] == HOME ? "home" : "screen", STATES[st]);
+                capture(name);
+            }
+        }
+    }
+    fake_dac = kept_dac;
+    oasis_dac_set = kept_set;
+    oasis_dac_get = kept_get;
+    oasis.bottom_player = kept_bottom, oasis.home_player = kept_home;
+    return cut;
+}
 static int words_in_full(void) {
     static const int pages[] = {SETTINGS,     CUSTOM_HOME, CUSTOM_MUSIC,        SET_MUSIC,       SET_PLAYBACK,
                                 SET_DISPLAY,  SET_CONTROLS, SET_ABOUT,          SET_LICENSES,    FN_CHOICE,       PLAYLIST_ORDER_PAGE,
@@ -18700,6 +18898,8 @@ static int words_in_full(void) {
             snprintf(where, sizeof(where), T("sheet %d%s"), sheets[i], size ? T(", larger text") : "");
             cut += cut_labels(sheet, where);
         }
+        if (!oasis_device()->no_dac_mode) /* D397: where the player has DAC mode */
+            cut += dac_words_cut("", NULL);
         {   /* Files with its bar for a playlist's picture (D267) */
             depth = 0;
             route = (Route){FILES, 0, 0, 0, 0};
@@ -18958,6 +19158,7 @@ static void ui_pass(void (*capture)(const char *)) {
         }
         oasis = kept;
     }
+    dac_words_cut("pass", capture); /* DAC mode's screen and Home, playing and failed (D397) */
     oasis.day = day;
     oasis.black = black;
     oasis.large_text = large;
@@ -18967,13 +19168,6 @@ static void ui_pass(void (*capture)(const char *)) {
     action(A_HOME, 0);
     oasis_update(38);
 }
-/* A stand-in for the session's DAC mode (D56), for the page's states. */
-static OasisDac fake_dac;
-static bool fake_dac_set(bool on) {
-    fake_dac = (OasisDac){.active = on};
-    return true;
-}
-static void fake_dac_get(OasisDac *out) { *out = fake_dac; }
 static int test_card_lends, test_card_backs, test_card_syncs;
 static void test_card_lend(void) { test_card_lends++; }
 static void test_card_back(void) { test_card_backs++; }
@@ -19433,6 +19627,8 @@ static void screen_pass(const char *env, const char *prefix, const char *tag, vo
     }
     /* Software update's sheets for the update over Wi-Fi (D336), the same way. */
     online_sheets_here(capture, prefix, tag, &over_all, &low_all, &cut_all);
+    if (!oasis_device()->no_dac_mode) /* DAC mode's screen and players, where the player has it (D397) */
+        cut_all += dac_words_cut(prefix, capture);
     int words = words_in_full();
     printf("OASIS_%s_DONE pages=%d over=%d low=%d cut=%d words_cut=%d\n", tag, shot, over_all, low_all, cut_all,
            words);
@@ -23270,15 +23466,115 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     oasis_dac_get = fake_dac_get;
     action(A_PAGE, SET_DAC);
     oasis_update(38);
-    assert(find_text(root, "Off") && find_text(root, "DEMO"));
+    assert(find_text(root, "Off") && find_text(root, "A device can play through this player's DAC and amplifier.") && find_text(root, "DEMO"));
     tap_text("Start DAC mode");
     oasis_update(38);
-    assert(fake_dac.active && find_text(root, "Waiting for the computer") && !find_text(root, "DEMO"));
+    assert(fake_dac.active && find_text(root, "Waiting for audio") && find_text(root, "On the connected device, choose this player as the sound output.") && !find_text(root, "DEMO"));
     fake_dac.streaming = true;
     fake_dac.rate = 44100;
     oasis_update(38);
-    assert(find_text(root, "Playing from the computer") && find_text(root, "44.1 kHz"));
+    assert(find_text(root, "Playing over USB") && find_text(root, "The connected device chooses the rate.") && find_text(root, "44.1 kHz · PCM"));
     capture("dac.ppm");
+    { /* The screen takes Now Playing's place while DAC mode is on (D397): the mini player's, the Home card's and
+       * the pull-down's way there (A_NAV 100); no mini player over the screen itself. */
+        assert(QUICK_ITEMS[QUICK_NOW_PLAYING].action == A_NAV && QUICK_ITEMS[QUICK_NOW_PLAYING].value == 100);
+        action(A_HOME, 0);
+        action(A_NAV, 100);
+        oasis_update(38);
+        assert(route.page == SET_DAC && !mini_bar);
+        /* Now Playing open as DAC mode comes on from the pull-down: the screen in its place, and Back never to a
+         * Now Playing with nothing in it. */
+        tap_text("Stop DAC mode");
+        action(A_HOME, 0);
+        navigate(PLAYER, 0);
+        oasis_update(38);
+        assert(route.page == PLAYER);
+        action(A_DAC, 1);
+        oasis_update(38);
+        assert(fake_dac.active && route.page == SET_DAC && modal == NONE);
+        action(A_BACK, 0);
+        oasis_update(38);
+        assert(route.page != PLAYER && route.page != SET_DAC);
+        /* DAC mode stopping on the screen: it stays, Off and Start; Now Playing is its own again. */
+        action(A_NAV, 100);
+        oasis_update(38);
+        tap_text("Stop DAC mode");
+        oasis_update(38);
+        assert(route.page == SET_DAC && find_text(root, "Off") && find_text(root, "Start DAC mode"));
+        action(A_NAV, 100);
+        oasis_update(38);
+        assert(route.page == PLAYER);
+        /* Once left, nothing brings it back by itself: the computer starting, or another rate. */
+        action(A_DAC, 1);
+        action(A_HOME, 0);
+        oasis_update(38);
+        fake_dac.streaming = true;
+        fake_dac.rate = 192000;
+        oasis_update(38);
+        assert(route.page == HOME);
+        action(A_NAV, 100);
+        fake_dac.rate = 44100;
+        oasis_update(38);
+        assert(route.page == SET_DAC);
+        /* What it plays, and its shortcuts by the board, here Darwin's (D397): the filter, the gain, Darwin. */
+        assert(find_text(root, "44.1 kHz · PCM"));
+        assert(find_text(root, "Filter") && find_text(root, "GAIN") && find_text(root, "Mid") && find_text(root, "Darwin"));
+        capture("dac-screen.ppm");
+        tap_text("Filter");
+        oasis_update(38);
+        assert(route.page == FILTERS);
+        action(A_BACK, 0);
+        oasis_update(38);
+        assert(route.page == SET_DAC);
+        tap_text("Darwin");
+        oasis_update(38);
+        assert(route.page == DARWIN);
+        action(A_BACK, 0);
+        oasis_update(38);
+        DarwinState dw;
+        assert(lib->darwin(&dw));
+        int kept_gain = dw.gain;
+        tap_text("High");
+        oasis_update(38);
+        assert(lib->darwin(&dw) && dw.gain == 2 && route.page == SET_DAC);
+        action(A_GAIN, kept_gain);
+        fake_dac.dsd = true;
+        fake_dac.rate = 2822400;
+        oasis_update(38);
+        assert(find_text(root, "DSD, 2822400 Hz") && !find_text(root, "DSD, 2822400 Hz · PCM"));
+        fake_dac.dsd = false;
+        fake_dac.rate = 44100;
+        /* The shortcuts with DAC mode off too: they are the player's settings either way. */
+        fake_dac_set(false);
+        oasis_update(38);
+        assert(find_text(root, "Start DAC mode") && find_text(root, "Filter") && find_text(root, "Darwin"));
+        fake_dac_set(true);
+        fake_dac.streaming = true;
+        fake_dac.rate = 44100;
+        oasis_update(38);
+        { /* On the screen as on Now Playing (D397): the Fn key's Now Playing goes back from it, the pull-down's tile
+           * adds nothing to Back; and the swipe up's picture is the screen, not the track left paused. */
+            action(A_HOME, 0);
+            oasis_update(38);
+            int built = dac_pages_built;
+            lv_draw_buf_t *pic = snapshot_route((Route){PLAYER, 0, 0, 0});
+            assert(pic && dac_pages_built == built + 1);
+            lv_draw_buf_destroy(pic);
+            oasis_fn_run(FN_NOW_PLAYING);
+            oasis_update(38);
+            assert(route.page == SET_DAC);
+            int deep = depth;
+            action(A_NAV, 100);
+            oasis_update(38);
+            assert(route.page == SET_DAC && depth == deep && modal == NONE);
+            oasis_fn_run(FN_NOW_PLAYING);
+            oasis_update(38);
+            assert(route.page == HOME);
+            action(A_NAV, 100);
+            oasis_update(38);
+            assert(route.page == SET_DAC);
+        }
+    }
     tap_text("Stop DAC mode");
     oasis_update(38);
     assert(!fake_dac.active && find_text(root, "Off") && find_text(root, "DEMO"));
@@ -23300,6 +23596,34 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     oasis_update(38);
     assert(route.page == HOME && find_text(root, "96 kHz"));
     capture("home-dac.ppm");
+    { /* The mini player and Home's card say it while DAC mode is on (D397): no track, no transport; a tap the screen. */
+        bool kept_bottom = oasis.bottom_player, kept_home = oasis.home_player;
+        oasis.bottom_player = oasis.home_player = true;
+        render();
+        oasis_update(38);
+        assert(mini_bar && find_text(mini_bar, "USB DAC") && find_text(mini_bar, "96 kHz"));
+        assert(!mini_track && !mini_fill && !find_text(root, "NOW PLAYING"));
+        capture("home-dac-players.ppm");
+        lv_obj_t *card = find_text(body, "USB DAC");
+        assert(card);
+        lv_obj_send_event(lv_obj_get_parent(card), LV_EVENT_SHORT_CLICKED, NULL);
+        oasis_update(38);
+        assert(route.page == SET_DAC);
+        action(A_HOME, 0);
+        snprintf(fake_dac.error, sizeof(fake_dac.error), "x");
+        oasis_update(38);
+        assert(find_text(mini_bar, "Failed"));
+        fake_dac.error[0] = 0;
+        fake_dac_set(false);
+        oasis_update(38);
+        assert(mini_bar && !find_text(mini_bar, "USB DAC") && mini_track && find_text(root, "NOW PLAYING"));
+        fake_dac_set(true);
+        fake_dac.streaming = true;
+        fake_dac.rate = 96000;
+        oasis.bottom_player = kept_bottom, oasis.home_player = kept_home;
+        render();
+        oasis_update(38);
+    }
     action(A_NAV, NAV_USB_DAC);
     oasis_update(38);
     assert(route.page == SET_DAC);
@@ -23923,8 +24247,11 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             tap_in_sheet("Key lock");
             assert(test_lock_count == 1 && modal == SHADE);
             oasis_update(38);
-            tap_in_sheet("USB DAC");
-            assert(fake_dac.active && modal == SHADE);
+            tap_in_sheet("USB DAC"); /* on: its screen, the menu closed (D397) */
+            assert(fake_dac.active && modal == NONE && route.page == SET_DAC);
+            action(A_SHADE, 0);
+            oasis_update(38);
+            finish_test_shade();
             oasis_update(38);
             capture("shade-lit.ppm");
             tap_in_sheet("USB DAC");
@@ -25508,6 +25835,32 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     action(A_BOOK_PLAY, 0);
     oasis_update(38);
     assert(route.page == PLAYER && lib->playing() && lib->elapsed() == 2395);
+    { /* Playback refused, as DAC mode refuses it (D400): the book's button, a track and a Queue row leave the page
+       * where it was, and nothing starts. */
+        lib->toggle();
+        navigate(BOOK, 0);
+        oasis_update(38);
+        demo_refuses_play = true;
+        action(A_BOOK_PLAY, 0);
+        oasis_update(38);
+        assert(route.page == BOOK && !lib->playing());
+        navigate(ALBUM, 0);
+        oasis_update(38);
+        open_item((Item){ITEM_TRACK, 3});
+        oasis_update(38);
+        assert(route.page == ALBUM && !lib->playing());
+        navigate(QUEUE, 0);
+        oasis_update(38);
+        int queued = lib->queue_count(), was = lib->queue_current();
+        assert(queued > 1);
+        action(A_QUEUE_SELECT, (was + 1) % queued);
+        oasis_update(38);
+        assert(route.page == QUEUE && lib->queue_current() == was && !lib->playing());
+        demo_refuses_play = false;
+        action(A_BOOK_PLAY, 0);
+        oasis_update(38);
+        assert(route.page == PLAYER && lib->playing());
+    }
     lib->seek(2400);
     /* The sleep timer: minutes, then the end of the chapter, which pauses the
      * book at the start of the next. */
@@ -27248,6 +27601,28 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         modal = NONE;
         oasis_fn_run(FN_DARWIN_FILTER);
         assert(lib->dac(&dc) && dc.filter == 3 && !strcmp(fn_label(FN_DARWIN), "DAC"));
+        { /* The USB DAC screen's shortcuts on a converter (D397): its filter and two gains, no Darwin. */
+            bool (*kept_set)(bool) = oasis_dac_set;
+            void (*kept_get)(OasisDac *) = oasis_dac_get;
+            oasis_dac_set = fake_dac_set;
+            oasis_dac_get = fake_dac_get;
+            fake_dac_set(true);
+            depth = 0;
+            navigate(SET_DAC, 0);
+            oasis_update(38);
+            assert(find_text(root, "Filter") && find_text(root, "Slow roll-off, phase compensated") && find_text(root, "Low") &&
+                   find_text(root, "High") && !find_text(root, "Mid") && !find_text(root, "Darwin"));
+            capture("dac-screen-r1.ppm");
+            tap_text("High");
+            oasis_update(38);
+            assert(lib->dac(&dc) && dc.high_gain && route.page == SET_DAC);
+            tap_text("Filter");
+            oasis_update(38);
+            assert(route.page == CONVERTER_PAGE);
+            fake_dac_set(false);
+            oasis_dac_set = kept_set;
+            oasis_dac_get = kept_get;
+        }
         /* Its buttons: play, next and the volume's two, no previous or Fn slider; the volume buttons kept
          * with the rest of the settings, and pressed twice like any other. */
         oasis_device_choose("R1");

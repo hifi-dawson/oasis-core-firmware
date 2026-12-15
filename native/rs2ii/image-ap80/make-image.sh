@@ -14,7 +14,9 @@
 # (package/fonts), and Sonix's words in /usr/resource/sonix/language (OASIS_SONIX_LANGUAGE, the folder of .ini files the
 # build's Sonix checkout carries for the R1, which is what the AP80 has run them from). hiby_player-oasis-only.sh is
 # the boot script. Everything below HiBy's player stays: the kernel, the init scripts, the system server, the radios'
-# firmware and HiBy's config.json, which says what player this is.
+# firmware and HiBy's config.json, which says what player this is, but for bluealsa: Sonix's 4.3.1 and its ALSA plugin
+# (D399), from the build's Sonix checkout (OASIS_SONIX_BLUEALSA, its sonix-packer/assets/R1/usr), in place of HiBy's
+# 4.1.1, which decodes a phone's aptX packets one by one and loses its place in those that end inside a codeword.
 #
 # Run in WSL, as root, with 7z, squashfs-tools and genisoimage.
 set -euo pipefail
@@ -29,6 +31,9 @@ OUT="${2:?usage: $0 [--oasis-only] SOURCE.upt OUT.upt}"
 BIN="$HERE/build/sonix/oasis-ui"
 CROSS="${CROSS:-/root/sonix-rs2ii/sonix-player/rockbox-toolchain/bin/mipsel-rockbox-linux-gnu-}"
 PARTITION=47185920 # mtd2, the AP80's system partition, as the R1's
+# Sonix's bluealsa 4.3.1 and its PCM plugin (D399), the files the R1's and the R3 Pro II's images carry.
+BLUEALSA_MD5=9500aec906f574888f8c3f0032bd0c36
+BLUEALSA_PLUGIN_MD5=8215e6c7328ea8683b1d98eb16aa977b
 STOCK_MD5=c863aa7210a16d52369e2d225f6019d2 # Hidizs' ap80max.upt, HiBy OS 1.2, the one the user's AP80 runs
 die() { echo "make-image: $*" >&2; exit 1; }
 
@@ -50,6 +55,12 @@ EOF
 	[ -n "$LANGUAGE" ] || die "name the folder of the language files of Sonix: OASIS_SONIX_LANGUAGE"
 	[ -f "$LANGUAGE/English.ini" ] || die "no English.ini in $LANGUAGE"
 	[ -f "$HERE/package/fonts/default.otf" ] && [ -f "$HERE/package/fonts/bold.otf" ] || die "Oasis's fonts are not in package/fonts"
+	SONIX_USR="${OASIS_SONIX_BLUEALSA:-}"
+	[ -n "$SONIX_USR" ] || die "name the Sonix checkout's sonix-packer/assets/R1/usr, for its bluealsa: OASIS_SONIX_BLUEALSA"
+	[ "$(md5sum < "$SONIX_USR/bin/bluealsa" | cut -d' ' -f1)" = "$BLUEALSA_MD5" ] ||
+		die "$SONIX_USR/bin/bluealsa is not Sonix's bluealsa 4.3.1"
+	[ "$(md5sum < "$SONIX_USR/lib/alsa-lib/libasound_module_pcm_bluealsa.so" | cut -d' ' -f1)" = "$BLUEALSA_PLUGIN_MD5" ] ||
+		die "$SONIX_USR/lib/alsa-lib/libasound_module_pcm_bluealsa.so is not Sonix's 4.3.1 plugin"
 fi
 
 W="$(mktemp -d /root/oasis-build/ap80-image.XXXXXX)"
@@ -93,6 +104,13 @@ if [ $ONLY = 1 ]; then
 	cp -f "$LANGUAGE"/*.ini "$R/usr/resource/sonix/language/"
 	chmod 755 "$R/usr/oasis" "$R/usr/oasis/fonts" "$R/usr/oasis/oasis-ui" "$R/usr/resource/sonix" "$R/usr/resource/sonix/language"
 	chmod 644 "$R/usr/oasis/fonts/"* "$R/usr/resource/sonix/language/"*
+	# bluealsa 4.3.1 (D399) where HiBy's 4.1.1 was. HiBy's ALSA configuration stays: it names the same arguments.
+	[ -f "$R/usr/bin/bluealsa" ] && [ -f "$R/usr/lib/alsa-lib/libasound_module_pcm_bluealsa.so" ] ||
+		die "HiBy's bluealsa is not where it was"
+	grep -q 'softvol \$SOFTVOL' "$R/etc/alsa/conf.d/20-bluealsa.conf" || die "HiBy's 20-bluealsa.conf is not the one expected"
+	# Written into HiBy's files, which keep their owners and modes.
+	cat "$SONIX_USR/bin/bluealsa" > "$R/usr/bin/bluealsa"
+	cat "$SONIX_USR/lib/alsa-lib/libasound_module_pcm_bluealsa.so" > "$R/usr/lib/alsa-lib/libasound_module_pcm_bluealsa.so"
 	# Oasis alone, the boot script where HiBy's was.
 	cp -f "$HERE/image-ap80/hiby_player-oasis-only.sh" "$R/usr/bin/hiby_player.sh"
 else

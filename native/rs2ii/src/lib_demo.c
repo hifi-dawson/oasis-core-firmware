@@ -161,6 +161,8 @@ static bool demo_empty;
 /* Podcasts (D68): three shows' folders on the pretend card, covers borrowed
  * from the albums. Newest first in each. */
 bool demo_no_podcasts;
+/* Playback refused, as a player in DAC mode refuses it (D56, D400). */
+bool demo_refuses_play;
 /* Deleted from the player (D280): their files gone from the pretend card, and so from the lists. The test puts them back. */
 bool demo_episode_gone[EPISODE_COUNT];
 static bool episode_here(int e) { return e >= 0 && e < EPISODE_COUNT && !demo_episode_gone[e]; }
@@ -791,7 +793,7 @@ static void book_unload(void) {
     book_playing = false;
 }
 static bool book_play(int b, int part) {
-    if (b < 0 || b >= BOOK_COUNT)
+    if (demo_refuses_play || b < 0 || b >= BOOK_COUNT)
         return false;
     if (part >= 0) {
         book_state[b].part = part < books[b].parts ? part : 0;
@@ -890,7 +892,7 @@ static bool show_counts(int show, int *all, int *fresh) {
     return true;
 }
 static bool episode_play(int e) {
-    if (e < 0 || e >= EPISODE_COUNT)
+    if (demo_refuses_play || e < 0 || e >= EPISODE_COUNT)
         return false;
     if (episode_state[e].played) /* heard already: from its start */
         episode_state[e].played = false;
@@ -1070,6 +1072,8 @@ static void set_modes(bool shuffle, int repeat) {
     repeating = repeat;
 }
 static bool play(Item item, int index) {
+    if (demo_refuses_play)
+        return false;
     if (item.type == ITEM_BOOK)
         return book_play(item.id, -1);
     if (item.type == ITEM_EPISODE)
@@ -1182,7 +1186,9 @@ static bool play_list(ListKind kind, int owner, int position) {
     }
     }
 }
-static void toggle(void) {
+static bool toggle(void) {
+    if (demo_refuses_play)
+        return false;
     if (episode_loaded >= 0) {
         int *at = &episode_state[episode_loaded].at;
         if (!book_playing)
@@ -1196,6 +1202,9 @@ static void toggle(void) {
         book_playing = !book_playing;
     } else if (oasis.queue_count)
         oasis.playing = !oasis.playing;
+    else
+        return false;
+    return true;
 }
 static void step(int direction) {
     if (episode_loaded >= 0)
@@ -1224,6 +1233,8 @@ static int add(Item item, bool next) { return enqueue(&oasis, item, next); }
 /* A selection (D155): the queue made of them all, or each queued in turn. Those to go next are put in
  * last first, each straight after what plays, so they end up in their order. */
 static bool play_items(const Item *items, int count) {
+    if (demo_refuses_play)
+        return false;
     book_unload();
     oasis.queue_count = oasis.current = oasis.elapsed = 0;
     for (int i = 0; i < count; i++)
@@ -1239,13 +1250,14 @@ static int add_items(const Item *items, int count, bool next) {
         added += enqueue(&oasis, items[next ? count - 1 - i : i], next);
     return added;
 }
-static void queue_select(int v) {
-    if (v >= 0 && v < oasis.queue_count) {
-        book_unload();
-        oasis.current = v;
-        oasis.elapsed = 0;
-        oasis.playing = true;
-    }
+static bool queue_select(int v) {
+    if (demo_refuses_play || v < 0 || v >= oasis.queue_count)
+        return false;
+    book_unload();
+    oasis.current = v;
+    oasis.elapsed = 0;
+    oasis.playing = true;
+    return true;
 }
 static void move(int from, int to) { queue_move(&oasis, from, to); }
 static void remove_entry(int index) { queue_remove(&oasis, index); }

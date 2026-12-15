@@ -4,6 +4,7 @@
 
 #include "src/system/audio/audio.h"
 #include "src/system/bluetooth/bluetooth.h"
+#include "src/system/bluetooth/btformat.h"
 #include "src/system/core/config.h"
 #include "src/system/core/lang.h"
 #include "src/system/core/utils.h"
@@ -213,7 +214,8 @@ static snd_pcm_t *open_capture(const char *mac, unsigned rate, unsigned channels
 		return NULL;
 	}
 
-	snd_pcm_format_t format = (bits == 32) ? SND_PCM_FORMAT_S32_LE : SND_PCM_FORMAT_S16_LE;
+	// As bluealsa decodes it (btformat.h): 24 bits in a 32-bit word, not packed.
+	snd_pcm_format_t format = bits == 32 ? SND_PCM_FORMAT_S32_LE : bits == 24 ? SND_PCM_FORMAT_S24_LE : SND_PCM_FORMAT_S16_LE;
 	err = snd_pcm_set_params(pcm, format, SND_PCM_ACCESS_RW_INTERLEAVED, (unsigned)channels, (unsigned)rate,
 							 0, // no resampling: the rate is the sender's and has to stay it
 							 (unsigned)capture_ms() * 1000u);
@@ -269,6 +271,11 @@ static session_t capture_session(const char *mac, const char *name, bool may_gue
 	unsigned channels = info.channels ? info.channels : FALLBACK_CHANNELS;
 	unsigned in_bits = info.bits ? info.bits : FALLBACK_BITS;
 	publish_format(name, &info);
+	if (!btformat_sample_bytes(in_bits)) {
+		fprintf(stderr, "btreceiver: %u-bit samples are not read here\n", in_bits);
+		set_error(tr("btreceiver_output_refused"));
+		return SESSION_OVER;
+	}
 
 	snd_pcm_t *pcm = open_capture(mac, rate, channels, in_bits);
 	if (!pcm) {
@@ -277,16 +284,18 @@ static session_t capture_session(const char *mac, const char *name, bool may_gue
 
 	// The output, and the same widening the AirPlay receiver needs: this DAC
 	// takes 32-bit words, so 16-bit frames are left-justified into the top half
-	// of one rather than handed over as they came. Asked in that order because
-	// 32 is the path the hardware is known to take.
+	// of one rather than handed over as they came, and 24-bit ones into the top
+	// three bytes (btformat.h). Asked in that order because 32 is the path the
+	// hardware is known to take. A 24-bit stream has no other way out: the
+	// output's 24 bits are packed, three bytes to a sample, and bluealsa's are not.
 	bool widen = false;
 	bool opened = false;
 	int buffer_ms = output_ms();
-	if (in_bits == 16) {
+	if (in_bits != 32) {
 		opened = audio_external_begin_latency((int)rate, (int)channels, 32, buffer_ms);
 		widen = opened;
 	}
-	if (!opened) {
+	if (!opened && in_bits != 24) {
 		opened = audio_external_begin_latency((int)rate, (int)channels, (int)in_bits, buffer_ms);
 	}
 	if (!opened) {
@@ -296,7 +305,7 @@ static session_t capture_session(const char *mac, const char *name, bool may_gue
 		return SESSION_OVER;
 	}
 
-	size_t in_frame = (size_t)channels * (in_bits / 8);
+	size_t in_frame = (size_t)channels * btformat_sample_bytes(in_bits);
 	void *chunk = malloc(CHUNK_FRAMES * in_frame);
 	int32_t *wide = widen ? malloc(CHUNK_FRAMES * (size_t)channels * sizeof(int32_t)) : NULL;
 	if (!chunk || (widen && !wide)) {
@@ -398,9 +407,8 @@ static session_t capture_session(const char *mac, const char *name, bool may_gue
 		pthread_mutex_unlock(&lock);
 
 		if (widen) {
-			const int16_t *src = chunk;
-			for (snd_pcm_sframes_t i = 0; i < got * (snd_pcm_sframes_t)channels; i++) {
-				wide[i] = (int32_t)((uint32_t)(uint16_t)src[i] << 16);
+			for (size_t i = 0; i < (size_t)got * channels; i++) {
+				wide[i] = btformat_widen(chunk, i, in_bits);
 			}
 			audio_external_write(wide, (int)got);
 		} else {

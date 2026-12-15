@@ -5123,7 +5123,7 @@ static void episode_note(bool force) {
     else if (ms() - episode_saved_at >= 15000)
         episode_save_later(episode_now);
 }
-static void toggle(void);
+static bool toggle(void);
 static bool episode_play(int e) {
     Row *r = row(&episodes_table, e);
     if (!r || dac_owns_output())
@@ -5548,9 +5548,9 @@ static bool play(Item item, int index) {
     }
     return false;
 }
-static void toggle(void) {
+static bool toggle(void) {
     if (dac_owns_output())
-        return;
+        return false;
     /* A paused book plays again a few seconds back, unless the player stopped
      * it itself (the sleep timer, a chapter's end), as Sonix does. */
     if (books_open && audiobook_is_playing() && state_status != AUDIO_STATUS_PLAYING && book_rewind > 0 &&
@@ -5562,9 +5562,11 @@ static void toggle(void) {
         double back = state.progress_current_secs - episode_rewind;
         device_state_seek(back > 0 ? back : 0);
     }
-    if (state_file[0] || playlist_count() > 0)
+    bool any = state_file[0] || playlist_count() > 0;
+    if (any)
         device_state_toggle_play_pause();
     refresh_soon();
+    return any;
 }
 bool device_state_step_paused(int direction); /* src/device_state_oasis.inc (D128) */
 extern Model oasis;
@@ -5634,6 +5636,10 @@ static int enqueue_items(const Item *items, int count, bool next) {
     char **paths = calloc((size_t)max, sizeof(char *));
     if (!paths)
         return 0;
+    if (!playlist_count() && dac_owns_output()) { /* the first would be loaded, the decoder started (D400) */
+        free(paths);
+        return 0;
+    }
     int n = items_paths(items, count, paths, max), added = 0;
     if (!playlist_count() && n) {
         /* Nothing queued yet: the selection becomes the queue, paused at its start. */
@@ -5675,9 +5681,12 @@ static int queue_track(int index) {
     return playlist_path_at(index, path, sizeof(path)) ? track_id(path, NULL, NULL) : -1;
 }
 static int queue_current(void) { return playlist_current_index(); }
-static void queue_select(int index) {
-    device_state_play_queue_index(index);
+static bool queue_select(int index) {
+    if (dac_owns_output()) /* a Queue row is local playback too (D400) */
+        return false;
+    bool ok = device_state_play_queue_index(index);
     refresh_soon();
+    return ok;
 }
 static void move_entry(int from, int to) {
     if (from >= 0 && to >= 0 && to < playlist_count() && playlist_move(from, to))

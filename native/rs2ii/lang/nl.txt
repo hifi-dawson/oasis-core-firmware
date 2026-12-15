@@ -1533,3 +1533,9 @@
 1609=Nog niet gevonden
 1610=De speler vraagt het netwerk om de tijd zodra wifi verbonden is, en houdt die daartussen zelf bij, ook als hij uit staat.
 1613=De tijd wordt met de hand ingesteld en wifi verandert die niet. De speler houdt die bij, ook als hij uit staat.
+1614=%s · PCM
+1615=Een apparaat kan afspelen via de DAC en versterker van deze speler.
+1616=Wachten op audio
+1617=Kies op het verbonden apparaat deze speler als geluidsuitvoer.
+1618=Afspelen via USB
+1619=Het verbonden apparaat kiest de frequentie.

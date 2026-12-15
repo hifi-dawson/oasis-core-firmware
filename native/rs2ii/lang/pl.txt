@@ -1541,3 +1541,9 @@
 1609=Jeszcze nie znaleziono
 1610=Odtwarzacz pyta sieć o czas po połączeniu z Wi-Fi, a poza tym utrzymuje go sam, także po wyłączeniu.
 1613=Czas ustawia się ręcznie, a Wi-Fi go nie zmienia. Odtwarzacz utrzymuje go także po wyłączeniu.
+1614=%s · PCM
+1615=Urządzenie może grać przez DAC i wzmacniacz tego odtwarzacza.
+1616=Czekanie na dźwięk
+1617=Na podłączonym urządzeniu wybierz ten odtwarzacz jako wyjście dźwięku.
+1618=Odtwarzanie przez USB
+1619=Częstotliwość wybiera podłączone urządzenie.

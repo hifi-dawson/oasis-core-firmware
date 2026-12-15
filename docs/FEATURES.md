@@ -126,7 +126,8 @@ How to read it:
 ## USB
 
 - **USB audio out** to a DAC or USB-C headphones, with the music paused when the output carrying it is unplugged (D55).
-- **DAC mode** for a computer: the computer's sound through the player's own converter (D56, D75); on Home if added (D57). Not on the M1 Plus, whose kernel cannot make it (D226).
+- **DAC mode** for a computer: the computer's sound through the player's own converter (D56, D75); on Home if added (D57). Not on the M1 Plus, whose kernel cannot make it (D226). While it is on, playing here is refused wherever it is asked for, a Queue row and a book's Play included, and the page stays where it was (D400).
+- **The USB DAC screen** (D397; tried on the RS2 II): the rate the connected computer, phone or tablet chose and PCM or DSD, with Filter, gain and, on the RS2 II, Darwin a tap away. While DAC mode is on it is Now Playing: the bottom player and Home's card say USB DAC and open it. It comes up as DAC mode is turned on.
 - **Share the card** with a computer: a sheet asks once per cable; the card goes as a plain drive and comes back on an eject, an unplug or Take the card back, after which the library looks for changes (D73). The port is held for the computer while it has the card, which a Mac needs (D223). A card another program holds is not offered (D209; not yet in the HiBy players' or the AP80's build). On the M1 Plus the card goes in ADB's place (D217).
 - The RS2 II's USB-C port is not renegotiated by a charge-state flip (D150).
 

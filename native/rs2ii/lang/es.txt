@@ -1548,3 +1548,9 @@
 1609=Aún sin encontrar
 1610=El reproductor pide la hora a la red al conectarse a una Wi-Fi y entretanto la mantiene solo, también apagado.
 1613=La hora se ajusta a mano y la Wi-Fi no la cambia. El reproductor la mantiene, también apagado.
+1614=%s · PCM
+1615=Un dispositivo puede reproducir a través del DAC y el amplificador de este reproductor.
+1616=Esperando audio
+1617=En el dispositivo conectado, elige este reproductor como salida de sonido.
+1618=Reproduciendo por USB
+1619=La frecuencia la elige el dispositivo conectado.

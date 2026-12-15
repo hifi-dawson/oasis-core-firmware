@@ -1540,3 +1540,9 @@
 1609=Zatím nenalezeno
 1610=Přehrávač se na čas zeptá sítě, když se připojí k Wi-Fi, a mezitím ho drží sám, i když je vypnutý.
 1613=Čas nastavujete sami a Wi-Fi ho nemění. Přehrávač ho drží, i když je vypnutý.
+1614=%s · PCM
+1615=Zařízení může hrát přes DAC a zesilovač tohoto přehrávače.
+1616=Čekání na zvuk
+1617=Na připojeném zařízení vyberte tento přehrávač jako zvukový výstup.
+1618=Hraje přes USB
+1619=Frekvenci volí připojené zařízení.

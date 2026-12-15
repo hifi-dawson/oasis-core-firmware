@@ -1545,3 +1545,9 @@
 1609=Noch nicht gefunden
 1610=Der Player fragt das Netzwerk nach der Uhrzeit, sobald ein WLAN verbunden ist, und hält sie dazwischen selbst, auch wenn er aus ist.
 1613=Die Uhrzeit wird von Hand eingestellt, und das WLAN ändert sie nicht. Der Player hält sie, auch wenn er aus ist.
+1614=%s · PCM
+1615=Ein Gerät kann über DAC und Verstärker dieses Players spielen.
+1616=Warte auf Audio
+1617=Wähle auf dem verbundenen Gerät diesen Player als Tonausgabe.
+1618=Wiedergabe über USB
+1619=Die Rate bestimmt das verbundene Gerät.

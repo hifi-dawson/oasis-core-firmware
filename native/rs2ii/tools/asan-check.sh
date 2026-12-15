@@ -189,6 +189,13 @@ if [ -f "$SONIX/src/system/audio/filterhold.c" ]; then
 else
   echo "filter-hold-test: skipped, $SONIX has no filterhold.c of D387"
 fi
+# A phone's stream read as bluealsa hands it over, aptX HD's 24 bits each in a 32-bit word (Sonix's btformat.h, D398).
+if [ -f "$SONIX/src/system/bluetooth/btformat.h" ]; then
+  gcc -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$SONIX" "$HERE/tools/bt-format-test.c" \
+    -o "$OUT/bt-format-test" && "$OUT/bt-format-test" || rc=1
+else
+  echo "bt-format-test: skipped, $SONIX has no btformat.h of D398"
+fi
 # Bluetooth's radio put down when nothing uses it (bt_radio.c, D296), against a made-up rfkill switch and /proc.
 gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/bt-radio-test.c" \
   "$HERE/src/bt_radio.c" -Wl,--wrap=fopen -o "$OUT/bt-radio-test" && "$OUT/bt-radio-test" "$OUT/bt-radio" || rc=1

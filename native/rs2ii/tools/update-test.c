@@ -293,6 +293,18 @@ static void hiby(void) {
     CHECK(same_file(at("home/oasis-ui"), at("b.ref")) && same_file(at("home/oasis-ui.previous"), at("a.ref")) &&
               there(at("home/update-trial")) && !there(at("home/oasis-ui.new")),
           "installed, the one before kept, on trial");
+    /* D395: the one that installed it runs on, from the file now kept as the one before, and its minute comes after
+     * the install: the trial is the new one's, and stays. The new one's own minute ends it. */
+    env("OASIS_UPDATE_TEST_SELF", at("home/oasis-ui.previous"));
+    update_proven();
+    CHECK(there(at("home/update-trial")), "the old one's minute leaves the new one on trial");
+    env("OASIS_UPDATE_TEST_SELF", at("home/oasis-ui"));
+    update_proven();
+    CHECK(!there(at("home/update-trial")), "the new one's minute ends its trial");
+    char sha_b[65];
+    sha_of(at("b.ref"), sha_b);
+    run("printf %%s '%s' > '%s/home/update-trial'", sha_b, dir); /* back on trial, for what follows */
+    env("OASIS_UPDATE_TEST_SELF", "");
     CHECK(look(&u) == UPDATE_SAME && !strcmp(u.running, build_b) && !strcmp(u.previous, build_a), "after it: the same build, %d", u.state);
     char why[80];
     CHECK(update_back(why, sizeof(why)) && same_file(at("home/oasis-ui"), at("a.ref")) && same_file(at("home/oasis-ui.previous"), at("b.ref")),

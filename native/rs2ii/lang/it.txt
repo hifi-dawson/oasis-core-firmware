@@ -1543,3 +1543,9 @@
 1609=Non ancora trovato
 1610=Il lettore chiede l'ora alla rete quando si collega al Wi-Fi e nel frattempo la tiene da solo, anche da spento.
 1613=L'ora si imposta a mano e il Wi-Fi non la cambia. Il lettore la tiene, anche da spento.
+1614=%s · PCM
+1615=Un dispositivo può suonare attraverso DAC e amplificatore di questo lettore.
+1616=In attesa dell'audio
+1617=Sul dispositivo collegato, scegli questo lettore come uscita audio.
+1618=Riproduzione via USB
+1619=La frequenza la sceglie il dispositivo collegato.

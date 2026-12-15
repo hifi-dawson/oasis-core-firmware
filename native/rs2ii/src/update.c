@@ -55,12 +55,17 @@ extern int oasis_update_test_key_count;
 static const char *this_version(void) { return getenv("OASIS_UPDATE_TEST_VERSION"); }
 static const char *this_program(void) { return getenv("OASIS_UPDATE_TEST_PROGRAM"); }
 static const char *own_home(void) { return getenv("OASIS_UPDATE_TEST_HOME"); }
+static const char *self_exe(void) { /* the file the test says is running: the test itself is not one of its programs */
+    const char *self = getenv("OASIS_UPDATE_TEST_SELF");
+    return self && self[0] ? self : "/proc/self/exe";
+}
 #else
 #define KEYS OASIS_UPDATE_KEYS
 #define KEY_COUNT OASIS_UPDATE_KEY_COUNT
 static const char *this_version(void) { return OASIS_VERSION; }
 static const char *this_program(void) { return OASIS_PROGRAM; }
 static const char *own_home(void) { return OASIS_DATA_ROOT "/oasis"; } /* /data/oasis on the F28 (D276) */
+static const char *self_exe(void) { return "/proc/self/exe"; }
 #endif
 
 /* Where the program and its notes are. Oasis's folder on the player's own storage; on the M1 Plus the card's
@@ -837,8 +842,28 @@ bool update_back(char *why, size_t size) {
     printf("OASIS_UPDATE back to %.8s from %.8s\n", was, now);
     return true;
 }
+/* Whether the update on trial is this program (D395). An Oasis that installs one runs on until it ends, and its own
+ * minute can come after the install: the trial is the new one's, and only the new one may end it. Here, the program in
+ * place, as the same file (renamed over, the old one runs on from a file that is no longer there); on the M1 Plus's
+ * card run, from /tmp, the sum its script names. What cannot be told is taken as this one, as before D395. */
+static bool trial_is_this_one(const Places *p, const char *trial) {
+    if (p->card) {
+        const char *said = getenv("OASIS_RUNNING_SHA");
+        return !said || strlen(said) != SHA_LENGTH || !strcmp(said, trial);
+    }
+    struct stat self, placed;
+    if (stat(self_exe(), &self) || stat(p->program, &placed))
+        return true;
+    return self.st_dev == placed.st_dev && self.st_ino == placed.st_ino;
+}
 void update_proven(void) {
-    if (!unlink(places()->trial)) {
+    const Places *p = places();
+    char trial[SHA_LENGTH + 2];
+    if (read_note(p->trial, trial, sizeof(trial)) && !trial_is_this_one(p, trial)) {
+        printf("OASIS_UPDATE up a minute, but %.8s is the one on trial: its trial stays\n", trial);
+        return;
+    }
+    if (!unlink(p->trial)) {
         sync();
         puts("OASIS_UPDATE stayed up: it stays");
     }
