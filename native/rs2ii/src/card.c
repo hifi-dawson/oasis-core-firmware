@@ -125,6 +125,18 @@ bool card_bring_up(const char *root) {
     return slot_node(device, sizeof(device)) && mount_device(device, root) && card_readable(root);
 }
 bool card_mounted(const char *root) { return is_mounted(root); }
+int card_disk_ro(void) {
+    char name[64], path[128], text[8] = "";
+    if (!slot_device(name, sizeof(name)))
+        return -1;
+    snprintf(path, sizeof(path), "/sys/block/%s/ro", name);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return -1;
+    bool read = fgets(text, sizeof(text), f) != NULL;
+    fclose(f);
+    return read ? text[0] == '1' : -1;
+}
 bool card_unmount(const char *root) {
     sync();
     for (int i = 0; i < 10 && is_mounted(root); i++) {
@@ -214,13 +226,17 @@ static bool controller(char *out, size_t size) {
 }
 static bool android_usb(void) { return !access(ANDROID_USB "/functions", F_OK); }
 bool card_computer_attached(void) {
-    char name[64], path[120], state[32];
+    char name[64], path[120], state[32], speed[32];
+    /* Configured or not: Windows with no driver for ADB's gadget addresses it, then suspends it (D401, issue 15). */
     if (android_usb()) /* its controller's own state says "not attached" whatever the host is doing */
-        return read_line(ANDROID_USB "/state", state, sizeof(state)) && !strcasecmp(state, "CONFIGURED");
+        return read_line(ANDROID_USB "/state", state, sizeof(state)) && usb_state_is_computer(state, NULL);
     if (!controller(name, sizeof(name)))
         return false;
     snprintf(path, sizeof(path), "/sys/class/udc/%s/state", name);
-    return read_line(path, state, sizeof(state)) && !strcasecmp(state, "configured");
+    if (!read_line(path, state, sizeof(state)))
+        return false;
+    snprintf(path, sizeof(path), "/sys/class/udc/%s/current_speed", name);
+    return usb_state_is_computer(state, read_line(path, speed, sizeof(speed)) ? speed : NULL);
 }
 const char *card_adb_controller(void) {
     return adb_controller;

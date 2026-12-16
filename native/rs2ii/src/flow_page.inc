@@ -341,6 +341,8 @@ static void flow_hint_words(int index, char *out, size_t size) {
 }
 static void flow_names(void) {
     int c = flow_centre();
+    if (flow.owner != -2 && flow_owner_of_route() == flow.owner) /* only the row's own page: a book's keeps More there */
+        route.flow = c; /* where the page comes back to, names shown or not (Immersive Sleeves has none, D403) */
     if (c != flow.named && flow.name) {
         flow.named = c;
         int album = flow_album_at(c);
@@ -350,7 +352,6 @@ static void flow_names(void) {
             lib->subtitle(item, artist, sizeof(artist));
         lv_label_set_text(flow.name, album >= 0 ? item_name(item) : "");
         lv_label_set_text(flow.by, artist);
-        route.flow = c; /* where the page comes back to */
     }
     if (c != flow.hinted && flow.hint_text) {
         flow.hinted = c;

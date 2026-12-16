@@ -712,7 +712,8 @@ int card_format_check(const CardFormatPlaces *p, CardFormatCard *c, char *detail
     snprintf(path, sizeof(path), "%s/ro", sysdisk);
     if (!read_text(path, text, sizeof(text)))
         FAIL(CARD_FORMAT_UNSURE, "no %s", path);
-    if (strcmp(text, "0"))
+    c->read_only = strcmp(text, "0") != 0;
+    if (c->read_only && !p->read_only_ok)
         FAIL(CARD_FORMAT_LOCKED, "%s is read-only", c->disk);
     snprintf(path, sizeof(path), "%s/queue/logical_block_size", sysdisk);
     if (!read_text(path, text, sizeof(text)) || strcmp(text, "512"))
@@ -855,7 +856,7 @@ int card_format_open(const CardFormatPlaces *p, const CardFormatCard *want, int 
 #endif
     /* Exclusive: the kernel refuses it while any partition of the disk is mounted or held. Each write on the card
      * before the next (O_DSYNC), so what the progress says has happened, and no long flush waits at the end. */
-    int fd = open(now.node, O_RDWR | O_CLOEXEC | O_DSYNC | (image ? 0 : O_EXCL));
+    int fd = open(now.node, (p->read_only_ok ? O_RDONLY : O_RDWR | O_DSYNC) | O_CLOEXEC | (image ? 0 : O_EXCL));
     if (fd < 0)
         FAIL(errno == EBUSY ? CARD_FORMAT_IN_USE : CARD_FORMAT_UNSURE, "%s: %s", now.node, strerror(errno));
     struct stat st;

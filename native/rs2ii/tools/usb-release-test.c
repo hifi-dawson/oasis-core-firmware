@@ -201,6 +201,39 @@ int main(int argc, char **argv) {
     put(ADB_UDC, "\n");
     assert(!usb_release_poll(true, false, 486) && adb_bound() && !usb_release_released());
 
+    /* A computer is a host that has reset the bus and spoken to the gadget, configured or not (D401, issue 15). As
+     * read on the R1 with Windows 11, December 16, 2026: with no driver for ADB's gadget, "addressed high-speed" for
+     * about 10 s, then "suspended high-speed"; a charger "powered UNKNOWN"; the cable out "not attached", its speed
+     * still "high-speed" for a few seconds. So suspended counts only with a speed, which only a host's reset gives.
+     * android_usb's own state has no speed beside it and says it in its words: CONNECTED, CONFIGURED. */
+    assert(usb_state_is_computer("configured", "high-speed") && usb_state_is_computer("addressed", "high-speed") &&
+           usb_state_is_computer("default", "high-speed") && usb_state_is_computer("suspended", "high-speed") &&
+           usb_state_is_computer("suspended", "full-speed") && usb_state_is_computer("configured", NULL));
+    assert(usb_state_is_computer("CONFIGURED", NULL) && usb_state_is_computer("CONNECTED", NULL));
+    assert(!usb_state_is_computer("suspended", "UNKNOWN") && !usb_state_is_computer("suspended", "") &&
+           !usb_state_is_computer("suspended", NULL));
+    assert(!usb_state_is_computer("not attached", "high-speed") && !usb_state_is_computer("not attached", "UNKNOWN") &&
+           !usb_state_is_computer("attached", "UNKNOWN") && !usb_state_is_computer("powered", "UNKNOWN") &&
+           !usb_state_is_computer("DISCONNECTED", NULL) && !usb_state_is_computer("", "high-speed") &&
+           !usb_state_is_computer(NULL, NULL));
+    /* Such a computer, its power not read (D223): ADB's gadget is left on, as for one that configured it, and once it
+     * has suspended the port too. Suspended with no speed is not one. */
+#define SPEED "sys/class/udc/" UDC "/current_speed"
+    put(STATE, "addressed\n");
+    put(SPEED, "high-speed\n");
+    for (time_t t = 500; t < 520; t++)
+        assert(!usb_release_poll(false, false, t));
+    assert(adb_bound() && !usb_release_released());
+    put(STATE, "suspended\n");
+    for (time_t t = 520; t < 540; t++)
+        assert(!usb_release_poll(false, false, t));
+    assert(adb_bound() && !usb_release_released());
+    put(SPEED, "UNKNOWN\n");
+    for (time_t t = 540; t <= 543; t++)
+        usb_release_poll(false, false, t);
+    assert(adb_off() && usb_release_released());
+    assert(!usb_release_poll(true, false, 544) && adb_bound());
+
     printf("usb-release-test: OK\n");
     return 0;
 }

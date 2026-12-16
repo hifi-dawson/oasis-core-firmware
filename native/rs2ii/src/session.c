@@ -24,6 +24,7 @@
 #include "screenshot_file.h"
 #include "backup.h"
 #include "card_format.h"
+#include "card_check.h"
 #include "card_tidy.h"
 #include "oasis_sync.h"
 #include "prefs.h"
@@ -2043,6 +2044,254 @@ static void format_now(const char *asked) {
     if (card_format_on_card(getenv("OASIS_PROGRAM_HOME"), CARD))
         format_restart();
 }
+
+/* ---- Check card (card_check.c; docs/superpowers/specs/2026-12-16-card-repair-design.md) ---- */
+
+#define CHECK_ENV "OASIS_CHECK_CARD"                     /* what to do, and to which card, for the start that does it */
+#define CHECK_MARKER ALONE_HOME "/card-repair"           /* a repair under way: never started again by itself */
+#define CHECK_OUTPUT ALONE_HOME "/last-card-check.txt"   /* the checker's own words, the last time */
+#define CHECK_RUN_OUTPUT "/tmp/oasis-card-check.txt"
+static CardFormatCard check_seen; /* the card looked at as the sheet opened */
+static char check_done_cid[40];   /* the card this start's look found damage on: the only one a repair may be asked for */
+static bool check_seen_ok;
+/* Said once the session is up: CHECKED_*, or -1 for nothing; a refusal at the top of the start; pieces kept; the fs. */
+static int check_outcome = -1, check_refused = CARD_FORMAT_OK, check_fs = -1;
+static bool check_rescued;
+static bool card_rw_at_start; /* mounted to be written when this start began: the watch's starting point */
+static bool check_ro_said;    /* the watch has spoken, once a start */
+static int check_ro_pending = -1; /* RO_WATCH_* waiting for the screen, -1 none */
+static int check_guards(int mode, CardFormatCard *c, int *fs, char *detail, size_t size) {
+    CardFormatPlaces p = format_places();
+    int why = card_check_guards(&p, c, mode, card_check_free("/proc/meminfo"), battery_level(), usb_vbus_present(), fs, detail,
+                                size);
+    char who[64];
+    if (!why && oasis_backup_busy) {
+        snprintf(detail, size, "a backup is being made");
+        why = CARD_FORMAT_BUSY;
+    }
+    if (!why && c->mounted && card_held_elsewhere(CARD, who, sizeof(who))) {
+        snprintf(detail, size, "held by %s", who);
+        why = CARD_FORMAT_BUSY;
+    }
+    return why;
+}
+static bool check_look(OasisCardCheckLook *out, int mode) {
+    memset(out, 0, sizeof(*out));
+    out->fs = -1;
+    check_seen_ok = false;
+    CardFormatCard c;
+    char detail[200];
+    out->refused = check_guards(mode, &c, &out->fs, detail, sizeof(detail));
+    printf("OASIS_CARD_CHECK looked (%s): %s %s\n", mode == CARD_CHECK_REPAIR ? "repair" : "look", out->refused ? "refused," : "fine,",
+           detail);
+    out->locked = c.read_only;
+    out->bytes = (long long)c.bytes;
+    snprintf(out->maker, sizeof(out->maker), "%s", card_format_maker(c.maker));
+    snprintf(out->product, sizeof(out->product), "%s", c.name);
+    int fd = c.node[0] ? open(c.node, O_RDONLY | O_CLOEXEC) : -1;
+    if (fd >= 0) {
+        uint32_t signature;
+        int fs;
+        card_format_read(fd, &signature, &fs, out->label, sizeof(out->label));
+        close(fd);
+    }
+    if (!out->refused) {
+        check_seen = c;
+        check_seen_ok = true;
+    }
+    return true;
+}
+/* Asked: looked at again, the same card, then Oasis starts again from the top and checks it before anything opens it. */
+static int check_asked(int mode) {
+    CardFormatCard seen = check_seen;
+    bool was_seen = check_seen_ok;
+    OasisCardCheckLook again;
+    check_look(&again, mode);
+    if (again.refused)
+        return again.refused;
+    if (!was_seen || !check_seen_ok || strcmp(seen.cid, check_seen.cid) || seen.bytes != check_seen.bytes ||
+        strcmp(seen.disk, check_seen.disk))
+        return CARD_FORMAT_CHANGED;
+    if (mode == CARD_CHECK_REPAIR && strcmp(seen.cid, check_done_cid)) {
+        printf("OASIS_CARD_CHECK a repair asked for %s, but the look was of %s\n", seen.cid, check_done_cid[0] ? check_done_cid : "none");
+        return CARD_FORMAT_CHANGED;
+    }
+    char value[200];
+    snprintf(value, sizeof(value), "%s %s %u:%u %llu %s", mode == CARD_CHECK_REPAIR ? "repair" : "look", seen.disk, seen.major,
+             seen.minor, (unsigned long long)seen.bytes, seen.cid);
+    setenv(CHECK_ENV, value, 1);
+    printf("OASIS_CARD_CHECK asked: %s\n", value);
+    card_changed(live, mode == CARD_CHECK_REPAIR ? "to be repaired" : "to be checked");
+    return CARD_FORMAT_OK;
+}
+/* The marker's checker given its process, as soon as it has one: what a later start waits for. */
+static CardCheckMarker check_marker;
+static bool check_marker_on;
+static void check_beat(void *user) {
+    int *pid = user;
+    format_beat();
+    if (check_marker_on && *pid > 0 && check_marker.pid != *pid) {
+        check_marker.pid = *pid;
+        check_marker.pid_start = card_check_pid_start("/proc", *pid);
+        if (!card_check_marker_write(CHECK_MARKER, &check_marker))
+            puts("OASIS_CARD_CHECK the marker could not be written again");
+    }
+}
+static int check_run(int fs, int mode, const char *node, uint64_t limit) {
+    int pid = 0;
+    long peak = 0;
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    int status = card_check_run("/proc/self/exe", fs, mode, node, limit, CHECK_RUN_OUTPUT, &pid, &peak, check_beat, &pid);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    char *output = card_check_output(CHECK_RUN_OUTPUT, 256 * 1024); /* its end: what it is told by */
+    int outcome = card_check_outcome(fs, status, output ? output : "");
+    printf("OASIS_CARD_CHECK %s ran %ld ms, status %d, peak %ld kB, outcome %d\n", mode == CARD_CHECK_REPAIR ? "repair" : "look",
+           (long)((b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000), status, peak, outcome);
+    if (output) { /* its last forty lines in the log, the whole in the player's own storage */
+        const char *from = output + strlen(output);
+        for (int lines = 0; from > output && lines <= 40; from--)
+            lines += from[-1] == '\n';
+        printf("OASIS_CARD_CHECK said:\n%s\n", from);
+        if (!card_format_put(CHECK_OUTPUT, output))
+            puts("OASIS_CARD_CHECK its words were not kept");
+        free(output);
+    }
+    return outcome;
+}
+/* At the top of every start, before anything mounts the card: a repair's marker from before. Its checker still running
+ * (Oasis ended under it), it is waited for; gone, it is this card's to tell once, as a repair that didn't finish. */
+static void check_marker_now(void) {
+    CardCheckMarker m;
+    if (!card_check_marker_read(CHECK_MARKER, &m))
+        return;
+    for (int waited = 0; card_check_marker_live(&m, "/proc"); waited++) {
+        if (waited % 50 == 0)
+            printf("OASIS_CARD_CHECK a repair from before is still running (%d): waiting\n", m.pid);
+        format_beat();
+        usleep(200 * 1000);
+    }
+    CardFormatPlaces formats = format_places();
+    CardFormatPlaces p = card_check_places(&formats, CARD_CHECK_LOOK);
+    CardFormatCard c;
+    char detail[200];
+    card_format_check(&p, &c, detail, sizeof(detail));
+    if (!card_check_marker_mine(&m, c.cid)) {
+        printf("OASIS_CARD_CHECK a repair's marker for another card (%s): kept for it\n", m.cid);
+        return;
+    }
+    puts("OASIS_CARD_CHECK the last repair of this card didn't finish: said, and not started again");
+    unlink(CHECK_MARKER);
+    check_outcome = CHECKED_UNFINISHED;
+    check_fs = m.fs;
+}
+static void check_now(const char *asked) {
+    CardFormatCard want = {0};
+    char mode_word[12];
+    unsigned long long bytes = 0;
+    if (sscanf(asked, "%11s %31s %u:%u %llu %39s", mode_word, want.disk, &want.major, &want.minor, &bytes, want.cid) != 6) {
+        printf("OASIS_CARD_CHECK not understood: %s\n", asked);
+        return;
+    }
+    want.bytes = bytes;
+    int mode = !strcmp(mode_word, "repair") ? CARD_CHECK_REPAIR : CARD_CHECK_LOOK;
+    CardFormatCard c;
+    int fs = -1;
+    char detail[300];
+    int why = check_guards(mode, &c, &fs, detail, sizeof(detail));
+    if (!why && (strcmp(c.disk, want.disk) || c.bytes != want.bytes || strcmp(c.cid, want.cid)))
+        why = CARD_FORMAT_CHANGED;
+    if (why) {
+        printf("OASIS_CARD_CHECK refused at the top (%d): %s. Nothing was run.\n", why, detail);
+        check_outcome = card_check_refusal_outcome(why);
+        check_refused = check_outcome == CHECKED_OUTCOMES ? why : CARD_FORMAT_OK;
+        return;
+    }
+    check_fs = fs;
+    int rescued_before = c.mounted ? card_check_rescued(CARD, fs) : 0;
+    if (mode == CARD_CHECK_REPAIR) {
+        check_marker = (CardCheckMarker){.fs = fs, .when = (long long)time(NULL)};
+        snprintf(check_marker.cid, sizeof(check_marker.cid), "%s", c.cid);
+        check_marker_on = card_check_marker_write(CHECK_MARKER, &check_marker);
+        if (!check_marker_on) {
+            puts("OASIS_CARD_CHECK the marker could not be written: no repair without it");
+            check_outcome = CHECKED_BUSY;
+            return;
+        }
+    }
+    format_beat();
+    CardFormatPlaces formats = format_places();
+    CardFormatPlaces p = card_check_places(&formats, mode);
+    p.lent = false;
+    int fd = -1;
+    if (!card_unmount(CARD))
+        snprintf(detail, sizeof(detail), "%s would not unmount", CARD), why = CARD_FORMAT_IN_USE;
+    else
+        fd = card_format_open(&p, &want, &why, detail, sizeof(detail)); /* exclusive: nothing else holds it */
+    int disk_fs;
+    uint64_t clusters = 0, fat_bytes = 0;
+    bool dirty = false;
+    if (fd >= 0) {
+        if (!card_check_geometry(fd, &disk_fs, &clusters, &fat_bytes) || disk_fs != fs)
+            why = CARD_FORMAT_CHANGED, snprintf(detail, sizeof(detail), "not the file system looked at");
+        dirty = card_check_dirty(fd);
+        close(fd);
+    }
+    if (why) {
+        printf("OASIS_CARD_CHECK refused at the last check (%d): %s. Nothing was run.\n", why, detail);
+        check_outcome = card_check_refusal_outcome(why);
+        check_refused = check_outcome == CHECKED_OUTCOMES ? why : CARD_FORMAT_OK;
+    } else {
+        char node[80];
+        snprintf(node, sizeof(node), "/dev/%sp1", c.disk);
+        if (access(node, F_OK))
+            snprintf(node, sizeof(node), "/dev/%s", c.disk);
+        /* On top of the child's own size as it starts, which it adds itself (card_check_child.c). */
+        uint64_t limit = card_check_estimate(fs, clusters, fat_bytes) + 8ull * 1024 * 1024;
+        printf("OASIS_CARD_CHECK %s %s (%s), free %llu kB, limit %llu kB%s\n", mode == CARD_CHECK_REPAIR ? "repairing" : "looking at",
+               node, fs == CARD_FS_FAT32 ? "FAT32" : "exFAT", (unsigned long long)(card_check_free("/proc/meminfo") / 1024),
+               (unsigned long long)(limit / 1024), dirty ? ", marked not ejected" : "");
+        /* What is told is the look after a repair, unless the repair itself could not do its work. */
+        int ran = mode == CARD_CHECK_REPAIR ? check_run(fs, CARD_CHECK_REPAIR, node, limit) : -1;
+        int look = check_run(fs, CARD_CHECK_LOOK, node, limit);
+        check_outcome = mode == CARD_CHECK_REPAIR ? card_check_after_repair(ran, look) : look;
+        if (check_outcome == CHECKED_PROBLEMS || check_outcome == CHECKED_LEFT) /* a repair may be asked for this card */
+            snprintf(check_done_cid, sizeof(check_done_cid), "%s", c.cid);
+    }
+    format_beat();
+    bool up = card_bring_up(CARD);
+    printf("OASIS_CARD_CHECK the card %s\n", up ? "is mounted again" : "will not mount");
+    if (check_marker_on) { /* the repair has ended, whatever it found: the marker goes */
+        unlink(CHECK_MARKER);
+        check_marker_on = false;
+    }
+    if (up && mode == CARD_CHECK_REPAIR && !why) {
+        check_rescued = card_check_rescued(CARD, fs) > rescued_before;
+        printf("OASIS_LOOK owed after a repair: %d\n", look_owed_mark(DATA));
+    }
+}
+/* The watch, every few seconds while the card is in use: turned read-only, said once a start, at a lit screen. */
+static void check_ro_watch(Session *s) {
+    if (check_ro_said || !oasis_card_check_look)
+        return;
+    if (check_ro_pending < 0) {
+        bool ro_now = card_check_mount_ro("/proc/self/mountinfo", CARD) == 1; /* the file system's ro too, not statvfs's */
+        int disk_ro = card_disk_ro();
+        int watch = card_check_ro_watch(card_rw_at_start, ro_now, disk_ro == 1);
+        if (watch == RO_WATCH_NONE)
+            return;
+        printf("OASIS_CARD turned read-only (disk ro=%d)\n", disk_ro);
+        if (system("dmesg 2>/dev/null | grep -iE 'mmc|exfat|fat-fs|i/o error' | tail -8"))
+            puts("OASIS_CARD the kernel's lines could not be read");
+        if (!oasis_card_problem)
+            oasis_card_problem = CARD_READ_ONLY; /* nothing more is written to it */
+        check_ro_pending = watch;
+    }
+    if (!s->screen_off && oasis_card_turned_read_only(check_ro_pending == RO_WATCH_LOCKED)) {
+        check_ro_pending = -1;
+        check_ro_said = true;
+    }
+}
 static void card_poll(Session *s) {
     uint32_t now = now_ms();
     if (!oasis_alone || s->leaving || now - s->card_at < CARD_CHECK_MS)
@@ -2117,6 +2366,8 @@ static void card_poll(Session *s) {
             screen(s, true);
             s->active_at = now;
         }
+        if (in && !s->leaving && s->card_checks % CARD_READ_EVERY == 0) /* Check card's watch: turned read-only */
+            check_ro_watch(s);
     } else if (!in) {
         s->card_tries = 0;
         if (oasis_card_problem) /* taken out, to be seen to: whatever comes next is looked at afresh (D106) */
@@ -2133,6 +2384,8 @@ static void card_poll(Session *s) {
         else if (++s->card_tries == CARD_TRIES) {
             puts("OASIS_CARD will not mount");
             oasis_notice("This card can't be read");
+            /* Said as a card of no use, which Check card is offered for: a damaged one may not mount at all. */
+            oasis_card_problem = CARD_NO_USE;
         }
     }
 }
@@ -2695,12 +2948,20 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
     snprintf(queue_file, sizeof(queue_file), "%s/queue.txt", DATA);
     bool returned = false, lend_failed = false;
     if (oasis_alone) {
+        check_marker_now(); /* Check card: a repair from before, still running or cut short, before any mount */
         if (getenv(FORMAT_ENV)) { /* D292: before anything has the card open */
             char asked[256];
             snprintf(asked, sizeof(asked), "%s", getenv(FORMAT_ENV));
             unsetenv(FORMAT_ENV);
             unsetenv(LEND_ENV);
             format_now(asked);
+        }
+        if (getenv(CHECK_ENV)) { /* Check card: the same, before anything has the card open; asked once, never again */
+            char asked[200];
+            snprintf(asked, sizeof(asked), "%s", getenv(CHECK_ENV));
+            unsetenv(CHECK_ENV);
+            unsetenv(LEND_ENV);
+            check_now(asked);
         }
         if (getenv(LEND_ENV)) {
             unsetenv(LEND_ENV);
@@ -2736,6 +2997,9 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
                 oasis_no_card = !has_library;
             }
         }
+        /* The read-only watch's starting point: mounted to be written, full or not. */
+        card_rw_at_start = !oasis_no_card && card_check_mount_ro("/proc/self/mountinfo", CARD) == 0 &&
+                           (!oasis_card_problem || oasis_card_problem == CARD_FULL);
         settings_copy_folder(oasis_device()->settings_dir); /* this player's own copy on the card (D172) */
         if (!oasis_no_card && !oasis_card_problem) { /* what a computer's put-back cut short left (D293) */
             int tidied = card_tidy(CARD);
@@ -2794,6 +3058,8 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
         oasis_card_take_back = card_back_asked;
         oasis_card_format_look = format_look; /* D292 */
         oasis_card_format = format_asked;
+        oasis_card_check_look = check_look; /* Check card */
+        oasis_card_check = check_asked;
         oasis_power_choice = power_choice;
         oasis_sonixos_there = !access("/usr/bin/sonix_player", X_OK);
         /* The AP80 Pro Max's image (D186): HiBy OS beside Oasis, its boot choice read by oasis_boot_key. Not in a
@@ -2941,7 +3207,9 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
     /* Back from a computer (D73), as Sonix does, whatever the setting: it is why the card went. */
     if (lend_failed)
         oasis_notice("The card can't be shared right now");
-    if (oasis_card_problem && !oasis_no_card)
+    if (oasis_card_problem == CARD_READ_ONLY && !oasis_no_card && oasis_card_check_look && card_disk_ro() == 0)
+        check_ro_pending = RO_WATCH_OFFER; /* the offer to check it, at the first lit screen (Check card) */
+    else if (oasis_card_problem && !oasis_no_card)
         oasis_card_problem_notice();
     update_news_due = oasis_alone; /* once what is told below, and what a sync did, is over */
     if (oasis_alone) {
@@ -2972,6 +3240,8 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
             oasis_notice(format_made == CARD_FS_FAT32 ? "The card is formatted as FAT32" : "The card is formatted as exFAT");
         else if (format_outcome >= 0)
             oasis_notice(oasis_card_format_words(format_outcome));
+        if (check_outcome >= 0) /* Check card: what the top of this start found */
+            oasis_card_check_told(check_outcome, check_refused, check_rescued, check_fs);
     }
     oasis_notice_wait(); /* the sheet for a computer on the cable comes up over any of these */
     /* Back from the computer: what Oasis Core on it sent (plays, favourites, places) is taken in before the look for

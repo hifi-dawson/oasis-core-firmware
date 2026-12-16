@@ -328,7 +328,7 @@ static CardFormatPlaces places(void) {
     snprintf(swaps, sizeof(swaps), "%s/proc/swaps", root);
     snprintf(filesystems, sizeof(filesystems), "%s/proc/filesystems", root);
     snprintf(image, sizeof(image), "%s/usr/oasis", root);
-    return (CardFormatPlaces){sys, dev, mountinfo, swaps, filesystems, "mmc1:", "/mnt/sd_0", "/usr/data/oasis/oasis-ui", false, false, image, true};
+    return (CardFormatPlaces){sys, dev, mountinfo, swaps, filesystems, "mmc1:", "/mnt/sd_0", "/usr/data/oasis/oasis-ui", false, false, image, true, false};
 }
 static int refused(CardFormatPlaces p) {
     CardFormatCard c;

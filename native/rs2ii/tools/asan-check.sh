@@ -86,6 +86,36 @@ gcc -std=c11 -D_GNU_SOURCE -DCARD_FORMAT_TEST -g -O1 -Wall -Wextra -Werror -Wno-
   rm -rf "$OUT/card-format" && mkdir -p "$OUT/card-format" && "$OUT/card-format-test" "$OUT/card-format" > "$OUT/card-format-test.log" 2>&1 ||
   { cat "$OUT/card-format-test.log"; rc=1; }
 tail -1 "$OUT/card-format-test.log"
+# Check card: exfatprogs' fsck and dosfstools' fsck.fat as vendored (docs/THIRD-PARTY.md), each built as Oasis links it,
+# one object whose only global is its renamed main, with card_check_child.c as the child Oasis runs: with ASan, and
+# plain and static for card-check-test's memory limits. A clean image of each, made by the host's mkfs, looked at by the
+# ASan one. Never a real block device.
+CC_OUT="$OUT/card-check"
+rm -rf "$CC_OUT" && mkdir -p "$CC_OUT" && for kind in asan plain; do
+  [ $kind = asan ] && CC_FLAGS="-std=gnu11 -g -O1 -fsanitize=address,undefined -D_FILE_OFFSET_BITS=64" CC_LINK="-fsanitize=address,undefined" ||
+    CC_FLAGS="-std=gnu11 -g -O1 -D_FILE_OFFSET_BITS=64" CC_LINK="-static"
+  mkdir -p "$CC_OUT/$kind/exfat" "$CC_OUT/$kind/fat" &&
+  (cd "$CC_OUT/$kind/exfat" && gcc $CC_FLAGS -w -include "$HERE/vendor/exfatprogs/config.h" -I "$HERE/vendor/exfatprogs/include" \
+    -Dmain=card_check_exfat_main -c "$HERE"/vendor/exfatprogs/fsck/*.c "$HERE"/vendor/exfatprogs/lib/*.c) &&
+  (cd "$CC_OUT/$kind/fat" && gcc $CC_FLAGS -w -include "$HERE/vendor/dosfstools/config.h" -I "$HERE/vendor/dosfstools" \
+    -Dmain=card_check_fat_main -c "$HERE"/vendor/dosfstools/src/*.c) &&
+  ld -r "$CC_OUT/$kind"/exfat/*.o -o "$CC_OUT/$kind/exfat-fsck.o" &&
+  objcopy --keep-global-symbol=card_check_exfat_main "$CC_OUT/$kind/exfat-fsck.o" &&
+  ld -r "$CC_OUT/$kind"/fat/*.o -o "$CC_OUT/$kind/fat-fsck.o" && objcopy --keep-global-symbol=card_check_fat_main "$CC_OUT/$kind/fat-fsck.o" &&
+  gcc $CC_FLAGS -Wall -Wextra -Werror -I "$HERE/src" "$HERE/tools/card-check-main-test.c" "$HERE/src/card_check_child.c" \
+    "$CC_OUT/$kind/exfat-fsck.o" "$CC_OUT/$kind/fat-fsck.o" $CC_LINK -o "$CC_OUT/card-check-$kind" || { echo "CARD_CHECK_LINK $kind failed"; rc=1; }
+done
+truncate -s 64M "$CC_OUT/exfat.img" && mkfs.exfat -q "$CC_OUT/exfat.img" > /dev/null &&
+  truncate -s 64M "$CC_OUT/fat.img" && mkfs.fat -F 32 "$CC_OUT/fat.img" > /dev/null &&
+  "$CC_OUT/card-check-asan" --card-check exfat look "$CC_OUT/exfat.img" > "$CC_OUT/exfat.log" 2>&1 &&
+  "$CC_OUT/card-check-asan" --card-check fat look "$CC_OUT/fat.img" > "$CC_OUT/fat.log" 2>&1 &&
+  echo "CARD_CHECK_LINK_OK exfat and fat clean" || { cat "$CC_OUT"/*.log 2>/dev/null; echo "CARD_CHECK_LINK failed"; rc=1; }
+# Check card's guards, estimate, marker and read-only rule (card_check.c), against a made-up /sys and disk images.
+gcc -std=c11 -D_GNU_SOURCE -DCARD_FORMAT_TEST -g -O1 -Wall -Wextra -Werror -Wno-format-truncation -fsanitize=address,undefined \
+  -I "$HERE/src" "$HERE/tools/card-check-test.c" "$HERE/src/card_check.c" "$HERE/src/card_format.c" -lrt -o "$OUT/card-check-test" &&
+  rm -rf "$OUT/card-check-run" && mkdir -p "$OUT/card-check-run" &&
+  "$OUT/card-check-test" "$OUT/card-check-run" "$CC_OUT/card-check-plain" > "$OUT/card-check-test.log" 2>&1 || { cat "$OUT/card-check-test.log"; rc=1; }
+tail -1 "$OUT/card-check-test.log"
 python3 "$HERE/tools/upcase-gen.py" check || rc=1
 # The boot screen's pictures and what is built from them (D270).
 python3 "$HERE/tools/boot-screen.py" check || rc=1

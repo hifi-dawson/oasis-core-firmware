@@ -1617,3 +1617,42 @@ Waiting for audio
 On the connected device, choose this player as the sound output.
 Playing over USB
 The connected device chooses the rate.
+Check card
+Check this card?
+This card has turned read-only
+The card is fine
+This card has problems
+The card is repaired
+Some problems are left
+The repair didn't finish
+The card couldn't be checked
+It plays, but nothing can be saved on it. Oasis can check it for damage.
+Oasis restarts and reads the whole card, without changing anything. The music stops while it does. A large card can take a few minutes.
+Oasis found nothing wrong with it.
+It was taken out without being ejected last time, which did no harm.
+Some of its folders or files are damaged. Oasis can try to repair it.
+A repair can shorten or remove damaged files. If you can, copy your music to a computer first.
+It takes a few minutes. Keep the player charged.
+Parts of it couldn't be read, so it may be failing. Copy what you can to a computer.
+This player ran out of memory checking a card this large. Check it on a computer.
+A second check found nothing wrong. Oasis now looks for changes in your library.
+Pieces it couldn't place are in FSCK files at the top of the card.
+Pieces it couldn't place are in the LOST+FOUND folder.
+Repair it on a computer, or copy what you can to a computer and format it.
+Oasis won't try again by itself. Check the card again, or use a computer.
+Check
+Repair
+The card has stopped taking changes
+It may be worn out. Copy what you can to a computer.
+Repairing the card
+Checking the card
+The card can be checked.
+Oasis can't tell for sure which card this is, so it won't check it.
+This isn't a microSD card, so Oasis won't check it.
+The card won't take changes. It may be locked or worn out, so a repair can't help. Copy what you can to a computer.
+Oasis checks cards from 64 MB to 2 TB.
+Part of the card is in use elsewhere, so it can't be checked now.
+This isn't the card you checked, so nothing was changed.
+Oasis checks exFAT and FAT32 cards. Check this one on a computer.
+This player doesn't have the memory to check a card this large. Check it on a computer.
+Charge the player to 50%, or to 20% with the cable in, first.

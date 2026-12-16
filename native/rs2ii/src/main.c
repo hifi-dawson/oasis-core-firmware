@@ -14,6 +14,7 @@
 #include <pthread.h>
 #endif
 #include "card.h"
+#include "card_check.h"
 #include "sonix_glue.h"
 #include "rg_oasis.h"
 #include "src/system/net/webcgi.h"
@@ -268,6 +269,9 @@ int main(int argc, char **argv) {
         printf("OASIS_CARD_UP %d\n", up);
         return up ? 0 : 1;
     }
+    /* Check card's child (card_check.c): exfatprogs' fsck or fsck.fat run as its own program, at the top of a start. */
+    if (argc == 5 && !strcmp(argv[1], "--card-check"))
+        return card_check_child_main(argc, argv);
     /* Replay gain measured as the pass does it (D148), for the PC: the figures, what the tags say, and the speed. */
     if (argc >= 3 && !strcmp(argv[1], "--rg-measure"))
         return rg_measure_command(argc - 2, argv + 2);
@@ -375,7 +379,7 @@ int main(int argc, char **argv) {
         }
     }
     if (!session) /* the backend check reads the card's library and scans it (D60): longer */
-        alarm(backend ? 170 : 150);
+        alarm(backend ? 170 : 210); /* the offscreen pages: 150 s until the RS2 II ran past it with D403 and D404 */
     lv_init();
     lv_display_t *d = lv_display_create(SCREEN_W, SCREEN_H);
     rs2ii_display_lease_set_geometry(SCREEN_W, SCREEN_H, oasis_device()->fb_width, oasis_device()->fb_x, oasis_fb_bpp());

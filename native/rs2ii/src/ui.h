@@ -72,6 +72,27 @@ extern bool (*oasis_card_format_look)(OasisCardFormatLook *out);
 extern int (*oasis_card_format)(int fs);
 /* The words for a refusal, in the language chosen. */
 const char *oasis_card_format_words(int refused);
+/* Check card, alone: the card as its sheet shows it, looked at as the sheet opens for a look or a repair
+ * (CARD_CHECK_LOOK, CARD_CHECK_REPAIR, card_check.h), and the session's answer (NULL: not offered): CARD_FORMAT_OK when
+ * Oasis starts again to check or repair it, else why not (CARD_FORMAT_* or CARD_CHECK_*). */
+typedef struct {
+    int refused;         /* CARD_FORMAT_OK, or why it can't be */
+    char label[48];      /* the card's name as it is, "" for none */
+    char maker[24], product[16];
+    long long bytes;
+    int fs;              /* CARD_FS_EXFAT or CARD_FS_FAT32, -1 when not read */
+    bool locked;         /* the card refuses writes: looked at, never repaired */
+} OasisCardCheckLook;
+extern bool (*oasis_card_check_look)(OasisCardCheckLook *out, int mode);
+extern int (*oasis_card_check)(int mode);
+/* What the last start's check or repair found (CHECKED_*), said once the session is up: `refused` instead when it was
+ * refused at the top of the start (CHECKED_OUTCOMES then), `rescued` pieces were kept, of a card of `fs`. */
+void oasis_card_check_told(int outcome, int refused, bool rescued, int fs);
+/* The card in use turned read-only (Check card's watch, card_check_ro_watch): the offer to check it, or for a card
+ * that refuses writes itself (`locked`) a notice. False when it can't be shown now (the screen dark, or a sheet up): ask again later. */
+bool oasis_card_turned_read_only(bool locked);
+/* The words for a refusal of Check card, in the language chosen. */
+const char *oasis_card_check_words(int refused);
 /* The screen-off delay before preferences say otherwise: Sonix's own, in a session. */
 extern int oasis_screen_off_default;
 extern bool oasis_screen_dark; /* set by the session: nothing moves for no one (D121) */

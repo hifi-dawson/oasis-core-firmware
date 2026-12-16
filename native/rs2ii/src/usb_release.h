@@ -32,6 +32,13 @@ bool usb_release_poll(bool vbus, bool host_device, time_t now);
 /* ADB's gadget bound again now, if this module took it off: before DAC mode or sharing the card read its binding. */
 void usb_release_take_back(const char *why);
 
+/* Whether a USB controller's state and speed (/sys/class/udc/<name>/state and current_speed) or android_usb's state
+ * (its "state", speed NULL) say a computer is on the cable: a host has reset the bus, whether or not it went on to
+ * configure the gadget (D401). Windows with no driver for ADB's gadget addresses it and, about 10 s later, suspends it
+ * (issue 15; read on the R1). Suspended counts only with a known speed, which only a host's reset gives: a charger
+ * reads "powered" and "UNKNOWN". */
+bool usb_state_is_computer(const char *state, const char *speed);
+
 /* Whether ADB's gadget is off the controller by this module's doing. */
 bool usb_release_released(void);
 

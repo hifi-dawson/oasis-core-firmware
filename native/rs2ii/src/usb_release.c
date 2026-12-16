@@ -4,6 +4,7 @@
 #include <dirent.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 static bool enabled;
 static char root[200];
@@ -111,8 +112,24 @@ static bool udc_reads(const char *udc, const char *name, const char *want) {
     snprintf(path, sizeof(path), "%s/sys/class/udc/%s/%s", root, udc, name);
     return read_first(path, value, sizeof(value)) && !strcmp(value, want);
 }
-/* A computer has enumerated the gadget. */
-static bool computer_on(const char *udc) { return udc_reads(udc, "state", "configured"); }
+bool usb_state_is_computer(const char *state, const char *speed) {
+    static const char *const computer[] = {"configured", "addressed", "default", "connected"};
+    if (!state)
+        return false;
+    for (size_t i = 0; i < sizeof(computer) / sizeof(computer[0]); i++)
+        if (!strcasecmp(state, computer[i]))
+            return true;
+    return !strcasecmp(state, "suspended") && speed && speed[0] && strcasecmp(speed, "UNKNOWN");
+}
+/* A computer on the cable, configured or not (usb_state_is_computer). */
+static bool computer_on(const char *udc) {
+    char path[400], state[32], speed[32];
+    snprintf(path, sizeof(path), "%s/sys/class/udc/%s/state", root, udc);
+    if (!read_first(path, state, sizeof(state)))
+        return false;
+    snprintf(path, sizeof(path), "%s/sys/class/udc/%s/current_speed", root, udc);
+    return usb_state_is_computer(state, read_first(path, speed, sizeof(speed)) ? speed : NULL);
+}
 /* The controller's own reading of the cable: this player the host end. */
 static bool host_end(const char *udc) { return udc_reads(udc, "device/id_status", "host"); }
 

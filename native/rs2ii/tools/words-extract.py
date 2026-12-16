@@ -27,7 +27,7 @@ for m in re.finditer(r'\bT\(((?:\s*' + LIT + r')+)\s*\)', ui[:end]):
     add(joined(m.group(1)))
 TABLES = ['GAIN_NAMES', 'THEME_NAMES', 'months', 'HOME_VIEW_NAMES', 'WALL_MENU_NAMES', 'units', 'singular', 'BOOK_TABS', 'PODCAST_TABS', 'album_orders', 'disc_views',
           'playlist_orders', 'led_modes', 'AUTO_OFF_NAMES', 'OUTPUT_NAMES', 'REPLAY_GAINS', 'skip_words', 'PARAM_TYPES', 'battery_views', 'lock_buttons',
-          'BUTTON_NAMES', 'TITLES', 'SEARCH_NAMES', 'home_views', 'QUICK_ITEMS', 'STRENGTH', 'NOISE_NAMES', 'POD_PARTS', 'SERVICE_TITLES', 'DAC_FILTER_NAMES', 'DAC_ES9219_FILTER_NAMES', 'DAC_ES9069Q_FILTER_NAMES', 'RG_SAVES', 'BACKUP_KIND_NAMES', 'CROSSFADES', 'START_VOLUMES', 'DSD_OUTPUTS', 'sync_parts', 'artist_pages', 'WALL_EVERY_NAMES', 'FORMAT_REFUSALS', 'FIGURES']
+          'BUTTON_NAMES', 'TITLES', 'SEARCH_NAMES', 'home_views', 'QUICK_ITEMS', 'STRENGTH', 'NOISE_NAMES', 'POD_PARTS', 'SERVICE_TITLES', 'DAC_FILTER_NAMES', 'DAC_ES9219_FILTER_NAMES', 'DAC_ES9069Q_FILTER_NAMES', 'RG_SAVES', 'BACKUP_KIND_NAMES', 'CROSSFADES', 'START_VOLUMES', 'DSD_OUTPUTS', 'sync_parts', 'artist_pages', 'WALL_EVERY_NAMES', 'FORMAT_REFUSALS', 'CHECK_REFUSALS', 'FIGURES']
 for name in TABLES:
     m = re.search(r'\b' + name + r'(?:\[[^\]]*\])*\s*=\s*\{', ui[:end])
     assert m, name

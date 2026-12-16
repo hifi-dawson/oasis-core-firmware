@@ -10,6 +10,7 @@
 #include "loudness.h"
 #include "flow.h"
 #include "card_format.h"
+#include "card_check.h"
 #include "oasis_presets.h"
 #include "version.h"
 #include <assert.h>
@@ -148,6 +149,8 @@ void (*oasis_card_lend)(void);
 void (*oasis_card_take_back)(void);
 bool (*oasis_card_format_look)(OasisCardFormatLook *out); /* D292 */
 int (*oasis_card_format)(int fs);
+bool (*oasis_card_check_look)(OasisCardCheckLook *out, int mode); /* Check card */
+int (*oasis_card_check)(int mode);
 /* The card looked at again for an update file (D240): one that came by Wi-Fi transfer, or any way but a share,
  * is found when Software update is opened, not only at the next start. */
 void (*oasis_update_relook)(void);
@@ -291,7 +294,7 @@ enum { NONE, CONTEXT, SHADE, PLAYLIST_PICKER, QUEUE_CONTEXT, ADD_PIN, CLEAR_QUEU
        CHAPTERS, CARD_ASK, POWER_ASK, SOUND_DELETE_ASK, UPDATE_ASK, FIRMWARE_ASK, RESET_ASK, RG_ALL_ASK, BACKUP_ASK,
        LINEOUT_ASK, FILE_ASK, FILE_DELETE_ASK /* D229 */, NOW_SHEET /* Pocket's Now Playing controls, D257 */,
        HOME_MENU /* Home's rows over Pocket's wall, D257 */, PLAYLIST_COVER /* what a playlist shows, D267 */,
-       FORMAT_ASK, FORMAT_SURE /* Format card's two steps, D292 */, WIFI_SYNC_PAIR /* a computer asks to pair, D297 */,
+       FORMAT_ASK, FORMAT_SURE /* Format card's two steps, D292 */, CHECK_ASK, CHECK_RESULT, CHECK_READ_ONLY /* Check card */, WIFI_SYNC_PAIR /* a computer asks to pair, D297 */,
        SHARED_PAIR /* pairing with a shared library, D327 */, ONLINE_ASK /* Over Wi-Fi's three, D339 */ };
 enum {
     A_BACK = 1,
@@ -982,8 +985,10 @@ static lv_obj_t *two_lines(lv_obj_t *label_obj, lv_font_t *f) {
 }
 /* Format card (D292): its steps, on Reset's two actions, as every action's byte is taken (A_EXIT is 255):
  * A_ASK_RESET's values (0 is Reset all settings' sheet) and A_RESET's (0 resets). */
-enum { RESET_SETTINGS, FORMAT_OPEN, FORMAT_PICK_EXFAT, FORMAT_PICK_FAT32 };
+enum { RESET_SETTINGS, FORMAT_OPEN, FORMAT_PICK_EXFAT, FORMAT_PICK_FAT32, CHECK_OPEN /* Check card's sheet */ };
 #define FORMAT_GO 1
+#define CHECK_GO 2  /* Check card: the look, from its sheet */
+#define REPAIR_GO 3 /* the repair, from the sheet that found damage */
 static void event(lv_event_t *e) {
     uintptr_t d = (uintptr_t)lv_event_get_user_data(e);
     action((int)(d >> 24), (int)(d & 0xffffff) - 1);
@@ -3293,7 +3298,10 @@ static int empty_state(int y, const char *none, const char *hint) {
         return hint ? note(hint, y + 48 + more) - y : 56 + more;
     }
     if (oasis_no_card) { /* D72, D73 */
-        int high = oasis_card_lent ? 196 : oasis_card_problem ? 150 : 124;
+        /* A read-only card, or one that will not mount, can be checked from here (Check card). */
+        bool check = !oasis_card_lent && (oasis_card_problem == CARD_READ_ONLY || oasis_card_problem == CARD_NO_USE) &&
+                     oasis_card_check_look;
+        int high = oasis_card_lent ? 196 : check ? 222 : oasis_card_problem ? 150 : 124;
         lv_obj_t *c = box(body, 0, y, (432 - WD), high, surface);
         card_shape(c);
         icon_tile(c, IC_CARD, 16, 18);
@@ -3310,6 +3318,10 @@ static int empty_state(int y, const char *none, const char *hint) {
                             72, 48 + more, (344 - WD), small, muted);
         lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
         lv_obj_set_height(l, LV_SIZE_CONTENT);
+        if (check) {
+            primary(button(c, T("Check card"), 16, 150 + more, (400 - WD), 56, A_ASK_RESET, CHECK_OPEN));
+            return 238 + more;
+        }
         if (!oasis_card_lent)
             return (oasis_card_problem ? 166 : 140) + more;
         primary(button(c, T("Take the card back"), 16, 124 + more, (400 - WD), 56, A_CARD_BACK, 0));
@@ -5913,6 +5925,8 @@ static void settings(void) {
                 snprintf(last, sizeof(last), "%s", T("No backups yet"));
             grow(&g, IC_ARCHIVE, T("Backup and restore"), NULL, END_VALUE, false, last, A_PAGE, BACKUP_PAGE);
         }
+        if (oasis_card_check_look) /* Check card */
+            grow(&g, IC_CARD, T("Check card"), NULL, END_NONE, false, NULL, A_ASK_RESET, CHECK_OPEN);
         if (oasis_card_format_look) /* D292 */
             grow(&g, IC_CARD, T("Format card"), NULL, END_NONE, false, NULL, A_ASK_RESET, FORMAT_OPEN);
         grow(&g, IC_RESTART, T("Reset all settings"), NULL, END_NONE, false, NULL, A_ASK_RESET, 0);
@@ -11293,6 +11307,159 @@ static const char *const FORMAT_REFUSALS[CARD_FORMAT_REASONS] = {
 const char *oasis_card_format_words(int refused) {
     return T(FORMAT_REFUSALS[refused > 0 && refused < CARD_FORMAT_REASONS ? refused : CARD_FORMAT_FAILED]);
 }
+/* Check card: the card as its sheet looked at it, and what the last start's check found (CHECKED_*, -1 none). */
+static OasisCardCheckLook check_view = {.refused = CARD_FORMAT_NO_CARD, .fs = -1};
+static int check_told = -1, check_told_refused, check_told_fs = -1;
+static bool check_told_rescued;
+static const char *const CHECK_REFUSALS[CARD_CHECK_REASONS] = {
+    "The card can be checked.",
+    "There's no card in the player.",
+    "Oasis can't tell for sure which card this is, so it won't check it.",
+    "This isn't a microSD card, so Oasis won't check it.",
+    "The card won't take changes. It may be locked or worn out, so a repair can't help. Copy what you can to a computer.",
+    "Oasis checks cards from 64 MB to 2 TB.",
+    "Part of the card is in use elsewhere, so it can't be checked now.",
+    "The card is shared with your computer. Eject it there first.",
+    "Oasis can't tell for sure which card this is, so it won't check it.",
+    "This isn't the card you checked, so nothing was changed.",
+    "Oasis checks exFAT and FAT32 cards. Check this one on a computer.",
+    "The card is busy: a backup is being made, or another program has it open. Try again in a moment.",
+    "Parts of it couldn't be read, so it may be failing. Copy what you can to a computer.",
+    "Oasis checks exFAT and FAT32 cards. Check this one on a computer.",
+    "This player doesn't have the memory to check a card this large. Check it on a computer.",
+    "Charge the player to 50%, or to 20% with the cable in, first.",
+};
+const char *oasis_card_check_words(int refused) {
+    return T(CHECK_REFUSALS[refused > 0 && refused < CARD_CHECK_REASONS ? refused : CARD_FORMAT_UNSURE]);
+}
+static void card_size_words(long long bytes, char *out, size_t size);
+static const char *check_title(void) {
+    if (modal == CHECK_ASK)
+        return check_view.refused ? T("Check card") : T("Check this card?");
+    if (modal == CHECK_READ_ONLY)
+        return T("This card has turned read-only");
+    return check_told == CHECKED_FINE || check_told == CHECKED_FINE_UNEJECTED ? T("The card is fine")
+           : check_told == CHECKED_PROBLEMS                                 ? T("This card has problems")
+           : check_told == CHECKED_REPAIRED                                 ? T("The card is repaired")
+           : check_told == CHECKED_LEFT                                     ? T("Some problems are left")
+           : check_told == CHECKED_UNFINISHED                               ? T("The repair didn't finish")
+                                                                            : T("The card couldn't be checked");
+}
+static void check_words(char *out, size_t size) {
+    if (modal == CHECK_READ_ONLY) {
+        snprintf(out, size, "%s", T("It plays, but nothing can be saved on it. Oasis can check it for damage."));
+        return;
+    }
+    if (modal == CHECK_ASK) {
+        if (check_view.refused) {
+            snprintf(out, size, "%s", oasis_card_check_words(check_view.refused));
+            return;
+        }
+        char total[24];
+        card_size_words(check_view.bytes, total, sizeof(total));
+        size_t at = (size_t)snprintf(out, size, "%s · %s", check_view.label[0] ? check_view.label : T("No name"), total);
+        if (at < size && (check_view.maker[0] || check_view.product[0]))
+            at += (size_t)snprintf(out + at, size - at, " · %s%s%s", check_view.maker, check_view.maker[0] && check_view.product[0] ? " " : "",
+                                   check_view.product);
+        if (at < size)
+            snprintf(out + at, size - at, "\n\n%s",
+                     T("Oasis restarts and reads the whole card, without changing anything. The music stops while it does. A large "
+                       "card can take a few minutes."));
+        return;
+    }
+    switch (check_told) {
+    case CHECKED_FINE:
+        snprintf(out, size, "%s", T("Oasis found nothing wrong with it."));
+        break;
+    case CHECKED_FINE_UNEJECTED:
+        snprintf(out, size, "%s %s", T("Oasis found nothing wrong with it."),
+                 T("It was taken out without being ejected last time, which did no harm."));
+        break;
+    case CHECKED_PROBLEMS:
+        snprintf(out, size, "%s\n\n%s\n\n%s", T("Some of its folders or files are damaged. Oasis can try to repair it."),
+                 T("A repair can shorten or remove damaged files. If you can, copy your music to a computer first."),
+                 T("It takes a few minutes. Keep the player charged."));
+        break;
+    case CHECKED_UNREADABLE:
+        snprintf(out, size, "%s", T("Parts of it couldn't be read, so it may be failing. Copy what you can to a computer."));
+        break;
+    case CHECKED_NO_MEMORY:
+        snprintf(out, size, "%s", T("This player ran out of memory checking a card this large. Check it on a computer."));
+        break;
+    case CHECKED_REPAIRED:
+        snprintf(out, size, "%s%s%s", T("A second check found nothing wrong. Oasis now looks for changes in your library."),
+                 check_told_rescued ? " " : "",
+                 !check_told_rescued ? ""
+                 : check_told_fs == CARD_FS_FAT32 ? T("Pieces it couldn't place are in FSCK files at the top of the card.")
+                                                  : T("Pieces it couldn't place are in the LOST+FOUND folder."));
+        break;
+    case CHECKED_LEFT:
+        snprintf(out, size, "%s", T("Repair it on a computer, or copy what you can to a computer and format it."));
+        break;
+    case CHECKED_UNFINISHED:
+        snprintf(out, size, "%s", T("Oasis won't try again by itself. Check the card again, or use a computer."));
+        break;
+    case CHECKED_BUSY:
+        snprintf(out, size, "%s", oasis_card_check_words(CARD_FORMAT_BUSY));
+        break;
+    default: /* refused at the top of the start, or the repair refused as it was asked */
+        snprintf(out, size, "%s", oasis_card_check_words(check_told_refused));
+    }
+}
+/* The rows under the words: Check and Cancel, Repair and Not now, Check card and Not now, or Close. */
+static int check_items(void) {
+    if (modal == CHECK_ASK)
+        return check_view.refused ? 1 : 2;
+    if (modal == CHECK_READ_ONLY)
+        return 2;
+    return check_told == CHECKED_PROBLEMS ? 2 : 1;
+}
+static int check_sheet_top(void) {
+    char words[900];
+    check_words(words, sizeof(words));
+    lv_point_t size;
+    lv_text_get_size(&size, words, small, 0, 0, (416 - SW), LV_TEXT_FLAG_NONE);
+    int top = 86 + size.y + 14;
+    return top < 170 ? 170 : top;
+}
+static void check_sheet(void) {
+    char words[900];
+    check_words(words, sizeof(words));
+    lv_obj_t *note = label(sheet, words, 24, 86, (416 - SW), small, muted);
+    lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
+    lv_obj_set_height(note, LV_SIZE_CONTENT);
+    int y = check_sheet_top();
+    if (modal == CHECK_ASK && !check_view.refused) {
+        menu_item(T("Check"), IC_CARD, y, A_RESET, CHECK_GO);
+        menu_item(T("Cancel"), IC_CLOSE, y + 58, A_CLOSE, 0);
+    } else if (modal == CHECK_READ_ONLY) {
+        menu_item(T("Check card"), IC_CARD, y, A_ASK_RESET, CHECK_OPEN);
+        menu_item(T("Not now"), IC_CLOSE, y + 58, A_CLOSE, 0);
+    } else if (modal == CHECK_RESULT && check_told == CHECKED_PROBLEMS) {
+        menu_item(T("Repair"), IC_RESTART, y, A_RESET, REPAIR_GO);
+        lv_obj_t *row = lv_obj_get_child(sheet, (int32_t)lv_obj_get_child_count(sheet) - 1); /* what can't be undone */
+        lv_obj_set_style_text_color(lv_obj_get_child(row, 2), lv_color_hex(danger), 0);
+        lv_obj_set_style_image_recolor(lv_obj_get_child(row, 1), lv_color_hex(danger), 0);
+        menu_item(T("Not now"), IC_CLOSE, y + 58, A_CLOSE, 0);
+    } else
+        menu_item(T("Close"), IC_CLOSE, y, A_CLOSE, 0);
+}
+void oasis_card_check_told(int outcome, int refused, bool rescued, int fs) {
+    check_told = outcome;
+    check_told_refused = refused;
+    check_told_rescued = rescued;
+    check_told_fs = fs;
+    modal = CHECK_RESULT;
+}
+bool oasis_card_turned_read_only(bool locked) {
+    if (modal || oasis_screen_dark)
+        return false;
+    if (locked)
+        tell_with(T("The card has stopped taking changes"), T("It may be worn out. Copy what you can to a computer."), IC_CARD);
+    else
+        modal = CHECK_READ_ONLY;
+    return true;
+}
 /* A card's size as its maker counts it: "31.9 GB". */
 static void card_size_words(long long bytes, char *out, size_t size) {
     if (bytes >= 1000000000000LL)
@@ -11401,6 +11568,7 @@ static void modal_ui(void) {
                  : modal == BACKUP_ASK      ? backup_sheet_top() + 58 * backup_sheet_items()
                  : modal == FORMAT_ASK      ? format_sheet_top() + 58 * format_choices()
                  : modal == FORMAT_SURE     ? format_sheet_top() + 116
+                 : modal == CHECK_ASK || modal == CHECK_RESULT || modal == CHECK_READ_ONLY ? check_sheet_top() + 58 * check_items()
                  : modal == POWER_ASK       ? (oasis_sonixos_there ? 364 : 306)
                  : modal == SOUND_DELETE_ASK ? 270
                  : modal == WIFI_SYNC_PAIR  ? wifisync_pair_height() /* D297 */
@@ -11448,6 +11616,7 @@ static void modal_ui(void) {
                           : modal == RESET_ASK     ? T("Reset all settings?")
                           : modal == FORMAT_ASK    ? (format_view.refused ? T("Format card") : T("Format this card?"))
                           : modal == FORMAT_SURE   ? T("Erase this card?")
+                          : modal == CHECK_ASK || modal == CHECK_RESULT || modal == CHECK_READ_ONLY ? check_title()
                           : modal == LINEOUT_ASK   ? T("Switch to line out?")
                           : modal == FILE_DELETE_ASK && file_held_episode >= 0 ? item_name((Item){ITEM_EPISODE, file_held_episode}) /* D280 */
                           : (modal == FILE_ASK || modal == FILE_DELETE_ASK) && files_many_asked() ? files_many_title() /* D358 */
@@ -11825,6 +11994,8 @@ static void modal_ui(void) {
             }
             menu_item(T("Cancel"), IC_CLOSE, y, A_CLOSE, 0);
         }
+    } else if (modal == CHECK_ASK || modal == CHECK_RESULT || modal == CHECK_READ_ONLY) { /* Check card */
+        check_sheet();
     } else if (modal == WIFI_SYNC_PAIR) { /* D297 */
         wifisync_pair_sheet();
     } else if (modal == SHARED_PAIR) { /* D327 */
@@ -14189,7 +14360,14 @@ static void action(int a, int v) {
         oasis.log_to_card = !oasis.log_to_card;
         break;
     case A_ASK_RESET:
-        if (v == FORMAT_OPEN) { /* D292: looked at now, as the sheet opens */
+        if (v == CHECK_OPEN) { /* Check card: looked at now, as the sheet opens */
+            memset(&check_view, 0, sizeof(check_view));
+            check_view.refused = CARD_FORMAT_NO_CARD;
+            check_view.fs = -1;
+            if (!oasis_card_check_look || !oasis_card_check_look(&check_view, CARD_CHECK_LOOK))
+                check_view.refused = CARD_FORMAT_UNSURE;
+            modal = CHECK_ASK;
+        } else if (v == FORMAT_OPEN) { /* D292: looked at now, as the sheet opens */
             memset(&format_view, 0, sizeof(format_view));
             format_view.refused = CARD_FORMAT_NO_CARD;
             if (!oasis_card_format_look || !oasis_card_format_look(&format_view))
@@ -14205,6 +14383,30 @@ static void action(int a, int v) {
             modal = RESET_ASK;
         break;
     case A_RESET:
+        if (v == CHECK_GO || v == REPAIR_GO) { /* Check card: only from the sheet that offers each */
+            bool repair = v == REPAIR_GO;
+            if (repair ? modal != CHECK_RESULT || check_told != CHECKED_PROBLEMS : modal != CHECK_ASK || check_view.refused)
+                break;
+            if (repair) { /* its own guards first: the card taking writes, the battery */
+                OasisCardCheckLook now = {.refused = CARD_FORMAT_UNSURE, .fs = -1};
+                if (!oasis_card_check_look || !oasis_card_check_look(&now, CARD_CHECK_REPAIR))
+                    now.refused = CARD_FORMAT_UNSURE;
+                if (now.refused) {
+                    check_told = CHECKED_OUTCOMES;
+                    check_told_refused = now.refused;
+                    break;
+                }
+            }
+            modal = NONE;
+            int refused = oasis_card_check ? oasis_card_check(repair ? CARD_CHECK_REPAIR : CARD_CHECK_LOOK) : CARD_FORMAT_UNSURE;
+            if (refused == CARD_FORMAT_OK) {
+                tell_with(repair ? T("Repairing the card") : T("Checking the card"), T("Keep it in until Oasis is back"), IC_CARD);
+                render();
+                lv_refr_now(NULL);
+            } else
+                tell(oasis_card_check_words(refused));
+            break;
+        }
         if (v == FORMAT_GO) { /* D292: only from the second step */
             if (modal != FORMAT_SURE)
                 break;
@@ -15445,10 +15647,18 @@ static bool forward_commits(int released_dx) {
 void oasis_pointer(lv_event_t *e) {
     lv_indev_t *in = lv_event_get_target(e);
     if (slide_settling || shade_settling || forward_settling || rise_settling) {
-        lv_indev_stop_processing(in);
-        if (lv_event_get_code(e) == LV_EVENT_PRESSED)
+        /* While a slide, the shade, forward or rise settles, no touch reaches the page (D404). LVGL's send_event
+         * checks and clears a stop only for the events below, after this callback; any other event (the HOVER_OVER
+         * of the release of a press it waits on, say) reaches here outside it, and a stop asked for then was left
+         * standing and took the next press's PRESSED, so Sleeves' first drag after a tap here did nothing. */
+        lv_event_code_t code = lv_event_get_code(e);
+        if (code == LV_EVENT_PRESSED || code == LV_EVENT_SHORT_CLICKED || code == LV_EVENT_CLICKED ||
+            code == LV_EVENT_RELEASED || code == LV_EVENT_LONG_PRESSED || code == LV_EVENT_LONG_PRESSED_REPEAT ||
+            code == LV_EVENT_ROTARY)
+            lv_indev_stop_processing(in);
+        if (code == LV_EVENT_PRESSED)
             lv_indev_wait_release(in);
-        if (lv_event_get_code(e) == LV_EVENT_RELEASED) {
+        if (code == LV_EVENT_RELEASED) {
             pointer_input = NULL;
             edge_candidate = false;
             shade_candidate = false;
@@ -17182,6 +17392,23 @@ static const OasisCardFormatLook TEST_FORMAT_CARD = {.label = "OASIS", .maker = 
                                                      .used = 84213000000LL, .fs_default = CARD_FS_EXFAT, .exfat = true, .fat32 = true,
                                                      .backups = 3, .firmware = "rs2ii.upt, r1.upt, r3proii.upt", .recovery = "rs2ii.upt",
                                                      .other_oasis = true, .set_up = true};
+/* Check card's session, for the tests. */
+static OasisCardCheckLook test_check_card;
+static int test_check_asks, test_check_mode = -1, test_check_answer = CARD_FORMAT_OK, test_check_looked_mode = -1;
+static bool test_check_look(OasisCardCheckLook *out, int mode) {
+    test_check_looked_mode = mode;
+    *out = test_check_card;
+    if (mode == CARD_CHECK_REPAIR && out->locked && !out->refused)
+        out->refused = CARD_FORMAT_LOCKED;
+    return true;
+}
+static int test_check(int mode) {
+    test_check_asks++;
+    test_check_mode = mode;
+    return test_check_answer;
+}
+static const OasisCardCheckLook TEST_CHECK_CARD = {.label = "OASIS", .maker = "SanDisk", .product = "SN128", .bytes = 127865454592LL,
+                                                   .fs = CARD_FS_EXFAT};
 static int demo_backups_list(OasisBackup *out, int max) {
     static const OasisBackup ALL[] = {
         {"2026-11-06 1630 manual", "2026-11-06 16:30", BACKUP_MANUAL, true, 18454528, "RS2 II", "dca46dd7"},
@@ -17300,6 +17527,7 @@ static void finish_test_slide(void) {
     }
     assert(!slide_layer && !slide_settling);
 }
+static int settle_taps; /* taps made while a slide settled (D404) */
 static void swipe_test_input(lv_indev_t *input, int x, int y, int dx, int dy) {
     test_touch = (lv_indev_data_t){.point = {x, y}, .state = LV_INDEV_STATE_PRESSED};
     lv_tick_inc(10);
@@ -17322,6 +17550,7 @@ static void swipe_test_input(lv_indev_t *input, int x, int y, int dx, int dy) {
         test_touch.state = LV_INDEV_STATE_RELEASED;
         lv_indev_read(input);
         assert(depth == before_depth);
+        settle_taps++;
     }
     finish_test_slide();
     finish_test_shade();
@@ -17513,9 +17742,11 @@ static void flow_gesture_test(lv_indev_t *input, void (*capture)(const char *)) 
     assert(modal == CONTEXT && flow.turning == TURN_NONE);
     action(A_CLOSE, 0);
     oasis_update(38);
-    /* Back from the edge, as on any page: the row does not move. */
+    /* Back from the edge, as on any page: the row does not move. A tap is made while its slide settles
+     * (swipe_test_input), and the next press on the input is the drag on Immersive Sleeves below (D404). */
+    int taps = settle_taps;
     swipe_test_input(input, 12, mid.y, 130, 4);
-    assert(route.page == MUSIC && flow.owner == -2 && !flow.image);
+    assert(route.page == MUSIC && flow.owner == -2 && !flow.image && settle_taps == taps + 1);
     /* An artist's albums: a list, or Cover Flow when Music settings say (D192), with no pill there; a list again. */
     action(A_ITEM, packed((Item){ITEM_ARTIST, 1}));
     oasis_update(38);
@@ -17549,13 +17780,28 @@ static void flow_gesture_test(lv_indev_t *input, void (*capture)(const char *)) 
     oasis_update(38);
     assert(route.page == COVER_FLOW_PAGE && flow.image && !flow.name && !flow.by && !flow.hint && flow.shape.cover == FLOW_MIDDLE);
     capture("flow-immersive.ppm");
+    /* With no names the row still keeps its place (D403): moved, Now Playing over it, and Back finds it there. The
+     * drag is the first press since the tap during Back's settling slide above, and gets its PRESSED: the row moves
+     * (D404). Before, LVGL was still asked to stop processing, and took it. */
+    assert(flow_centre() == 0 && settle_taps == taps + 1);
+    flow_finger(input, (lv_point_t){360, flow_point(0).y}, -2 * FLOW_DRAG_PX, 20, 120); /* two albums' drag, as above */
+    flow_settle();
+    assert(flow_centre() == 2); /* the first press after a tap during settling got its PRESSED (D404) */
+    assert(route.flow == 2); /* kept with no names to set (D403) */
+    action(A_NAV, 100);
+    oasis_update(38);
+    assert(route.page == PLAYER);
+    action(A_BACK, 0);
+    oasis_update(38);
+    finish_test_slide();
+    assert(route.page == COVER_FLOW_PAGE && flow.image && !flow.name && flow_centre() == 2 && flow.pos == 2.0f);
     action(A_BACK, 0);
     oasis_update(38);
     tap_text("Immersive " FLOW_LABEL);
     assert(!oasis.flow_immersive);
     action(A_HOME, 0);
     oasis_update(38);
-    puts("OASIS_FLOW_OK drag_still throw_end rubber vertical side_tap turn back_closes beside_closes track_plays back_keeps hold edge_back artist");
+    puts("OASIS_FLOW_OK drag_still throw_end rubber vertical side_tap turn back_closes beside_closes track_plays back_keeps hold edge_back artist immersive_keeps settle_press");
 }
 static void gesture_test(void (*capture)(const char *)) {
     /* The tiles this test reaches for, whatever the menu holds by default. */
@@ -19422,10 +19668,13 @@ static void screen_pass(const char *env, const char *prefix, const char *tag, vo
                   {"delete-playlist", DELETE_PLAYLIST}, {"scan-ask", SCAN_ASK}, {"clear-ask", CLEAR_ASK},
                   {"card-ask", CARD_ASK},     {"power-ask", POWER_ASK},     {"update-ask", UPDATE_ASK},
                   {"reset-ask", RESET_ASK},   {"rg-all-ask", RG_ALL_ASK},   {"backup-ask", BACKUP_ASK},
-                  {"format-ask", FORMAT_ASK}, {"format-sure", FORMAT_SURE}};
+                  {"format-ask", FORMAT_ASK}, {"format-sure", FORMAT_SURE},
+                  {"check-ask", CHECK_ASK},   {"check-result", CHECK_RESULT}, {"check-read-only", CHECK_READ_ONLY}};
     format_view = TEST_FORMAT_CARD; /* D292: every line it can say */
     format_view.own_oasis = true;   /* D333: the longer of its two about Oasis on the card */
     format_pick = CARD_FS_EXFAT;
+    check_view = TEST_CHECK_CARD; /* Check card: its longest result, damage found */
+    check_told = CHECKED_PROBLEMS;
     const OasisWifiOps *kept_wifi = oasis_wifi;
     const OasisBtOps *kept_bt = oasis_bt;
     const OasisServicesOps *kept_services = oasis_services;
@@ -21583,6 +21832,164 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             render();
             oasis_update(38);
             assert(!find_text(root, "Format card")); /* not offered where the session has none */
+            notice[0] = 0;
+        }
+        { /* Check card: the row, the look, each refusal, each outcome, the repair after a yes, the read-only offer. */
+            test_check_card = TEST_CHECK_CARD;
+            oasis_card_check_look = test_check_look;
+            oasis_card_check = test_check;
+            oasis_card_format_look = test_format_look; /* for the order of the two rows */
+            route = (Route){SETTINGS, -1, 0, 0, 0};
+            render();
+            oasis_update(38);
+            assert(find_text(root, "Check card") && find_text(root, "Format card"));
+            {
+                lv_obj_t *check_row = find_text(root, "Check card"), *format_row = find_text(root, "Format card");
+                lv_area_t a, b;
+                lv_obj_get_coords(check_row, &a);
+                lv_obj_get_coords(format_row, &b);
+                assert(a.y1 < b.y1); /* above Format card */
+            }
+            oasis_card_format_look = NULL;
+            action(A_ASK_RESET, CHECK_OPEN);
+            oasis_update(38);
+            assert(modal == CHECK_ASK && test_check_looked_mode == CARD_CHECK_LOOK && find_text(sheet, "Check this card?"));
+            assert(find_part(sheet, "OASIS · 127.9 GB · SanDisk SN128") && find_part(sheet, "without changing anything") &&
+                   find_text(sheet, "Check") && find_text(sheet, "Cancel"));
+            capture("check-ask.ppm");
+            action(A_CLOSE, 0); /* Cancel: nothing asked */
+            oasis_update(38);
+            assert(modal == NONE && test_check_asks == 0);
+            action(A_RESET, CHECK_GO); /* never without the sheet */
+            assert(test_check_asks == 0);
+            action(A_ASK_RESET, CHECK_OPEN);
+            action(A_RESET, CHECK_GO);
+            oasis_update(38);
+            assert(test_check_asks == 1 && test_check_mode == CARD_CHECK_LOOK && modal == NONE && !strcmp(notice, "Checking the card"));
+            notice[0] = 0;
+            /* The session's last look refused it: said, nothing more. */
+            test_check_answer = CARD_FORMAT_CHANGED;
+            action(A_ASK_RESET, CHECK_OPEN);
+            action(A_RESET, CHECK_GO);
+            oasis_update(38);
+            assert(!strcmp(notice, "This isn't the card you checked, so nothing was changed."));
+            notice[0] = 0;
+            test_check_answer = CARD_FORMAT_OK;
+            /* Each refusal as the sheet opens: its words and Close, and no Check. */
+            static const struct {
+                int refused;
+                const char *words;
+            } CHECK_REFUSED[] = {{CARD_FORMAT_NO_CARD, "There's no card in the player."},
+                                 {CARD_FORMAT_LENT, "The card is shared with your computer. Eject it there first."},
+                                 {CARD_FORMAT_IN_USE, "Part of the card is in use elsewhere, so it can't be checked now."},
+                                 {CARD_CHECK_OTHER_FS, "Oasis checks exFAT and FAT32 cards. Check this one on a computer."},
+                                 {CARD_CHECK_MEMORY, "This player doesn't have the memory to check a card this large. Check it on a computer."},
+                                 {CARD_FORMAT_UNSURE, "Oasis can't tell for sure which card this is, so it won't check it."}};
+            for (size_t i = 0; i < sizeof(CHECK_REFUSED) / sizeof(CHECK_REFUSED[0]); i++) {
+                test_check_card.refused = CHECK_REFUSED[i].refused;
+                action(A_ASK_RESET, CHECK_OPEN);
+                oasis_update(38);
+                assert(modal == CHECK_ASK && find_text(sheet, "Check card") && find_part(sheet, CHECK_REFUSED[i].words) &&
+                       find_text(sheet, "Close") && !find_text(sheet, "Check"));
+                action(A_RESET, CHECK_GO); /* a refusal can't be stepped past */
+                assert(test_check_asks == 2);
+                action(A_CLOSE, 0);
+            }
+            test_check_card = TEST_CHECK_CARD;
+            /* What the start found, once the session is up. */
+            static const struct {
+                int outcome;
+                const char *title, *words;
+            } TOLD[] = {{CHECKED_FINE, "The card is fine", "Oasis found nothing wrong with it."},
+                        {CHECKED_FINE_UNEJECTED, "The card is fine", "taken out without being ejected"},
+                        {CHECKED_UNREADABLE, "The card couldn't be checked", "Parts of it couldn't be read"},
+                        {CHECKED_NO_MEMORY, "The card couldn't be checked", "ran out of memory"},
+                        {CHECKED_REPAIRED, "The card is repaired", "A second check found nothing wrong."},
+                        {CHECKED_LEFT, "Some problems are left", "Repair it on a computer"},
+                        {CHECKED_UNFINISHED, "The repair didn't finish", "Oasis won't try again by itself."},
+                        {CHECKED_BUSY, "The card couldn't be checked", "The card is busy"}};
+            for (size_t i = 0; i < sizeof(TOLD) / sizeof(TOLD[0]); i++) {
+                oasis_card_check_told(TOLD[i].outcome, CARD_FORMAT_OK, false, CARD_FS_EXFAT);
+                oasis_update(38);
+                assert(modal == CHECK_RESULT && find_text(sheet, TOLD[i].title) && find_part(sheet, TOLD[i].words) &&
+                       !find_text(sheet, "Repair") && !find_part(sheet, "LOST+FOUND"));
+                action(A_CLOSE, 0);
+            }
+            oasis_card_check_told(CHECKED_OUTCOMES, CARD_FORMAT_CHANGED, false, -1); /* refused at the top of the start */
+            oasis_update(38);
+            assert(modal == CHECK_RESULT && find_text(sheet, "The card couldn't be checked") &&
+                   find_part(sheet, "This isn't the card you checked"));
+            action(A_CLOSE, 0);
+            oasis_card_check_told(CHECKED_REPAIRED, CARD_FORMAT_OK, true, CARD_FS_EXFAT);
+            oasis_update(38);
+            assert(find_part(sheet, "LOST+FOUND folder"));
+            action(A_CLOSE, 0);
+            oasis_card_check_told(CHECKED_REPAIRED, CARD_FORMAT_OK, true, CARD_FS_FAT32);
+            oasis_update(38);
+            assert(find_part(sheet, "FSCK files at the top of the card"));
+            capture("check-repaired.ppm");
+            action(A_CLOSE, 0);
+            /* Damage: the warning, Repair in the colour of what can't be undone, and Not now. */
+            oasis_card_check_told(CHECKED_PROBLEMS, CARD_FORMAT_OK, false, CARD_FS_EXFAT);
+            oasis_update(38);
+            assert(modal == CHECK_RESULT && find_text(sheet, "This card has problems") && find_part(sheet, "Some of its folders") &&
+                   find_part(sheet, "A repair can shorten or remove damaged files.") &&
+                   find_part(sheet, "copy your music to a computer first") && find_part(sheet, "Keep the player charged.") &&
+                   find_text(sheet, "Repair") && find_text(sheet, "Not now"));
+            capture("check-problems.ppm");
+            action(A_CLOSE, 0); /* Not now: nothing asked */
+            assert(modal == NONE && test_check_asks == 2);
+            action(A_RESET, REPAIR_GO); /* never without the sheet that offers it */
+            assert(test_check_asks == 2);
+            oasis_card_check_told(CHECKED_PROBLEMS, CARD_FORMAT_OK, false, CARD_FS_EXFAT);
+            action(A_RESET, REPAIR_GO);
+            oasis_update(38);
+            assert(test_check_looked_mode == CARD_CHECK_REPAIR && test_check_asks == 3 && test_check_mode == CARD_CHECK_REPAIR &&
+                   modal == NONE && !strcmp(notice, "Repairing the card"));
+            notice[0] = 0;
+            /* A card that won't take writes, or a low battery: the repair refused in the sheet, with why. */
+            test_check_card.locked = true;
+            oasis_card_check_told(CHECKED_PROBLEMS, CARD_FORMAT_OK, false, CARD_FS_EXFAT);
+            action(A_RESET, REPAIR_GO);
+            oasis_update(38);
+            assert(test_check_asks == 3 && modal == CHECK_RESULT && find_part(sheet, "It may be locked or worn out") &&
+                   !find_text(sheet, "Repair"));
+            action(A_CLOSE, 0);
+            test_check_card = TEST_CHECK_CARD;
+            test_check_card.refused = CARD_CHECK_BATTERY;
+            oasis_card_check_told(CHECKED_PROBLEMS, CARD_FORMAT_OK, false, CARD_FS_EXFAT);
+            action(A_RESET, REPAIR_GO);
+            oasis_update(38);
+            assert(test_check_asks == 3 && find_part(sheet, "Charge the player to 50%, or to 20% with the cable in, first."));
+            action(A_CLOSE, 0);
+            test_check_card = TEST_CHECK_CARD;
+            /* Turned read-only while playing: nothing over a dark screen or a sheet, then the offer, once asked. */
+            oasis_screen_dark = true;
+            assert(!oasis_card_turned_read_only(false) && modal == NONE);
+            oasis_screen_dark = false;
+            modal = RESET_ASK;
+            assert(!oasis_card_turned_read_only(false));
+            modal = NONE;
+            assert(oasis_card_turned_read_only(false));
+            oasis_update(38);
+            assert(modal == CHECK_READ_ONLY && find_text(sheet, "This card has turned read-only") &&
+                   find_part(sheet, "It plays, but nothing can be saved on it.") && find_text(sheet, "Check card") &&
+                   find_text(sheet, "Not now"));
+            capture("check-read-only.ppm");
+            action(A_ASK_RESET, CHECK_OPEN); /* Check card from there opens the look */
+            oasis_update(38);
+            assert(modal == CHECK_ASK && find_text(sheet, "Check this card?"));
+            action(A_CLOSE, 0);
+            assert(oasis_card_turned_read_only(true)); /* the card itself refuses writes: a notice, no offer */
+            oasis_update(38);
+            assert(modal == NONE && !strcmp(notice, "The card has stopped taking changes"));
+            notice[0] = 0;
+            oasis_card_check_look = NULL;
+            oasis_card_check = NULL;
+            route = (Route){SETTINGS, -1, 0, 0, 0};
+            render();
+            oasis_update(38);
+            assert(!find_text(root, "Check card")); /* not offered where the session has none */
             notice[0] = 0;
         }
         oasis_alone = kept_alone;
@@ -23882,12 +24289,15 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             const char *title;
         } PROBLEMS[] = {{CARD_FULL, "This card is full"}, {CARD_READ_ONLY, "This card is read-only"}, {CARD_NO_USE, "This card can't be used"}};
         bool wall_was = oasis.home_wall;
+        oasis_card_check_look = test_check_look; /* Check card: offered on the read-only one's card, and only there */
         for (size_t k = 0; k < 3; k++) {
             oasis_card_problem = PROBLEMS[k].problem;
             oasis.home_wall = k == 0;
             render();
             oasis_update(38);
             assert(find_text(root, PROBLEMS[k].title) && !find_text(root, "No card in the player") && !find_text(root, "Scan the card"));
+            /* offered for a card that can be read from: read-only, or one that will not mount; not a full one */
+            assert(!find_text(root, "Check card") == (PROBLEMS[k].problem == CARD_FULL));
             action(A_SCAN, SCAN_CARD);
             assert(find_text(root, PROBLEMS[k].title) && !strcmp(notice, PROBLEMS[k].title));
             notice[0] = 0;
@@ -23897,6 +24307,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             capture(shot);
         }
         oasis_card_problem = CARD_FINE;
+        oasis_card_check_look = NULL;
         oasis.home_wall = wall_was;
         render();
         oasis_update(38);

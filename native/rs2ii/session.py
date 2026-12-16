@@ -435,7 +435,7 @@ def _check_body(dev, evidence, stamp, stock, remote, report, started):
         for mode, marker in markers.items():
             began = time.monotonic()
             out = dev.shell(f'cd {remote} || exit 78\nchmod 700 oasis-ui\nLD_BIND_NOW=1 ./oasis-ui --{mode}\n'
-                            'rc=$?\nprintf "\\nOASIS_EXIT %d\\n" "$rc"', timeout=1900 if mode == 'library-scan' else 180)
+                            'rc=$?\nprintf "\\nOASIS_EXIT %d\\n" "$rc"', timeout=1900 if mode == 'library-scan' else 240)
             print(f'{mode}: {time.monotonic() - began:.0f} s')
             report['checks'][mode] = out
             print(f'--- {mode}\n' + '\n'.join(l for l in out.splitlines() if l.startswith(('OASIS_', 'DISPLAY_', 'TOUCH_'))), flush=True)

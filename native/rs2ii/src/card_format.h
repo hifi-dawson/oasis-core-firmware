@@ -88,6 +88,9 @@ typedef struct {
 #ifdef CARD_FORMAT_TEST
     bool image;              /* the tests: the node is an image file, not a block device */
 #endif
+    /* Check card: a disk whose ro is 1 noted in the card found (read_only) rather than refused, and opened read-only.
+     * Format card leaves it false. */
+    bool read_only_ok;
 } CardFormatPlaces;
 
 /* The card found, as the confirmation names it and the last check compares it. */
@@ -101,6 +104,7 @@ typedef struct {
     unsigned maker;       /* device/manfid */
     bool mounted;         /* at card_root */
     bool exfat, fat32;    /* this kernel mounts them */
+    bool read_only;       /* its ro is 1: only with read_only_ok, which otherwise refuses it */
 } CardFormatCard;
 
 /* Every guard but the last: the card on the slot is found and looked over. CARD_FORMAT_OK or why not; `detail`

@@ -104,6 +104,7 @@ CXX = $(CROSS)g++
 AR = $(CROSS)ar
 STRIP = $(CROSS)strip
 READELF = $(CROSS)readelf
+OBJCOPY = $(CROSS)objcopy
 FREETYPE = $(TOOLS)/freetype-target$(SUFFIX)
 AUDIO = $(TOOLS)/audio-target$(SUFFIX)
 
@@ -129,7 +130,8 @@ SYSTEM_SRCS := $(shell find $(SONIX)/src/system -name '*.c') $(SONIX)/src/gui/no
 SYSTEM_CXX := $(shell find $(SONIX)/src/system -name '*.cpp')
 LVGL_SRCS := $(shell find -L $(SONIX)/lvgl/src -name '*.c')
 
-OASIS_OBJS = $(OASIS_SRCS:$(HERE)/src/%.c=$(OUT)/oasis/%.o) $(OUT)/monocypher/monocypher.o $(OUT)/monocypher/monocypher-ed25519.o
+OASIS_OBJS = $(OASIS_SRCS:$(HERE)/src/%.c=$(OUT)/oasis/%.o) $(OUT)/monocypher/monocypher.o $(OUT)/monocypher/monocypher-ed25519.o \
+	$(OUT)/vendor/exfat-fsck.o $(OUT)/vendor/fat-fsck.o
 SYSTEM_OBJS = $(SYSTEM_SRCS:$(SONIX)/src/%.c=$(OUT)/sonix/%.o) $(SYSTEM_CXX:$(SONIX)/src/%.cpp=$(OUT)/sonix/%.opp)
 LVGL_OBJS = $(LVGL_SRCS:$(SONIX)/lvgl/src/%.c=$(OUT)/lvgl/%.o)
 
@@ -172,6 +174,24 @@ $(BUILT_H): version-header
 $(OUT)/monocypher/%.o: $(MONOCYPHER)/%.c $(HERE)/Makefile.sonix
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
+# Check card: exfatprogs 1.4.5's fsck and dosfstools 4.2's fsck.fat, as they come (docs/THIRD-PARTY.md), each linked
+# into one object whose only global is its main, renamed, so nothing of theirs meets Oasis's names or each other's.
+EXFATPROGS = $(HERE)/vendor/exfatprogs
+DOSFSTOOLS = $(HERE)/vendor/dosfstools
+EXFAT_FSCK_SRCS = $(wildcard $(EXFATPROGS)/fsck/*.c $(EXFATPROGS)/lib/*.c)
+FAT_FSCK_SRCS = $(wildcard $(DOSFSTOOLS)/src/*.c)
+EXFAT_FSCK_OBJS = $(EXFAT_FSCK_SRCS:$(EXFATPROGS)/%.c=$(OUT)/vendor/exfatprogs/%.o)
+FAT_FSCK_OBJS = $(FAT_FSCK_SRCS:$(DOSFSTOOLS)/%.c=$(OUT)/vendor/dosfstools/%.o)
+$(OUT)/vendor/exfatprogs/%.o: $(EXFATPROGS)/%.c $(EXFATPROGS)/config.h $(HERE)/Makefile.sonix
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -w -include $(EXFATPROGS)/config.h -I$(EXFATPROGS)/include -Dmain=card_check_exfat_main -c $< -o $@
+$(OUT)/vendor/dosfstools/%.o: $(DOSFSTOOLS)/%.c $(DOSFSTOOLS)/config.h $(HERE)/Makefile.sonix
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -w -include $(DOSFSTOOLS)/config.h -I$(DOSFSTOOLS) -Dmain=card_check_fat_main -c $< -o $@
+$(OUT)/vendor/exfat-fsck.o: $(EXFAT_FSCK_OBJS)
+	$(CC) $(ARCH) -nostdlib -Wl,-r -o $@ $^ && $(OBJCOPY) --keep-global-symbol=card_check_exfat_main $@
+$(OUT)/vendor/fat-fsck.o: $(FAT_FSCK_OBJS)
+	$(CC) $(ARCH) -nostdlib -Wl,-r -o $@ $^ && $(OBJCOPY) --keep-global-symbol=card_check_fat_main $@
 # Oasis has no streaming services: the keyless header Sonix generates without a key file.
 STREAMKEYS_H = $(OUT)/gen/build_gen/streamkeys_key.h
 $(STREAMKEYS_H):

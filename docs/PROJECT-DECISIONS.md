@@ -58,6 +58,18 @@ Where a numbered decision already says it, it is linked rather than repeated. De
 
 **Commits and pushes at the user's word.** Branches are pushed and pull requests opened or merged when the user says so; merged branches are kept, not deleted.
 
+## Releases
+
+**A GitHub release's notes are the note alone, on every platform (the user, 2026-12-16).** The user's words, on the
+Windows app's card-names release: "I think the github release notes should match the other ones. For all platforms",
+then "Same as the app's note" over one layout shared by the GitHub releases. A firmware release's GitHub text is the
+note the feed carries, with no Details: no reasons, pull-request numbers, test counts or "same code as" lines. The
+standing parts stay: the public Release's tables of files and source line, and the feeds release's line naming its
+commit. *Why:* the GitHub releases should read as the apps and the site do. Reasons and checks belong in
+[Decisions](DECISIONS.md), [Test history](TEST-HISTORY.md) and the pull requests. The shared guide,
+[Writing release notes](RELEASE-NOTES.md), says so in "The GitHub release", the same text in every Oasis Core
+repository.
+
 ## Choices recorded elsewhere
 
 - Kept before SonixOS went: EQ, PEQ and MSEB, Files and Lyrics (2026-11-02); languages, keyboard layouts, screensaver, boot logo, system details, the second slot, button remapping and library settings (2026-11-04). Let go: the EPUB reader (2026-11-02). Not built by choice: metronome, the Game Boy emulator, theme packs, rounded corners and clock position. See [SonixOS features](SONIXOS-FEATURES.md).

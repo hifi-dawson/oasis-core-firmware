@@ -34,4 +34,7 @@ bool card_unmount(const char *root);
 bool card_mounted(const char *root);
 /* From the computer, and ADB back on the controller; for card_bring_up to mount. */
 void card_take_back(void);
+/* Check card: the slot's disk's own ro (/sys/block/<disk>/ro), 1 when the card itself refuses writes (its lock, or the
+ * controller given up on it), 0 when it takes them, -1 with no card or none to read. */
+int card_disk_ro(void);
 #endif
