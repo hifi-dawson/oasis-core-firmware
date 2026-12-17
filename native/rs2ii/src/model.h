@@ -66,6 +66,7 @@ enum { QUICK_NOW_PLAYING, QUICK_UP_NEXT, QUICK_THEME, QUICK_SETTINGS, QUICK_EQ, 
        QUICK_USB_DAC, QUICK_SHARE, QUICK_SEARCH, QUICK_DARWIN, QUICK_FILES, QUICK_POWER,
        QUICK_WIFI, QUICK_BLUETOOTH, /* D167: a player with radios, Oasis on its own on it */
        QUICK_LINEOUT,               /* D193 */
+       QUICK_SHUFFLE_ALBUMS,        /* D407 */
        QUICK_KINDS };
 #define QUICK_MAX 6
 /* What a slide of the RS2 II's Fn slider does: the stock player's three
@@ -131,6 +132,7 @@ typedef struct {
     bool backup_library, backup_daily; /* backups with the library, and one made each day (D153) */
     bool playlist_files; /* playlists kept in step with .m3u files on the card, both ways (D154) */
     bool files_own;      /* Oasis's own folders listed in Files (D371) */
+    bool files_extras;   /* lyrics and pictures listed in Files (D406) */
     int quick[QUICK_MAX], quick_count; /* the pull-down's tiles, in the user's order (D84) */
     int prefs_version; /* the settings file's version as read, 0 with none (D167) */
     bool artist_counts;  /* artists say how many albums they have */

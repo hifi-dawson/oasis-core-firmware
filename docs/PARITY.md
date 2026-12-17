@@ -111,7 +111,7 @@ Nothing has an accent colour choice or a speed for music. That is parity too.
 | --- | --- | --- | --- | --- |
 | DSD playback | yes (DoP or PCM) | **no** | yes (PCM or DoP, level) | yes |
 | Parametric EQ filters | 10 | 10 | 20 | 20 |
-| Parametric EQ: export | not found | not found | yes | yes |
+| Parametric EQ: export | not found | yes (0.1.157, 2026-11-24) | yes | yes |
 | MSEB | yes | no | no (left out on purpose) | no |
 | An EQ with Bit-perfect on | n/a | Bit-perfect keeps the EQs off | allowed; the device stays at the file's rate | allowed |
 | Line out (D193) | yes | no | n/a | n/a |
@@ -127,6 +127,7 @@ Nothing has an accent colour choice or a speed for music. That is parity too.
 | Sync with a computer: the computer's side | n/a | n/a | yes (beta) | **no** (phase 7) |
 | Sync over Wi-Fi | **no** (planned) | yes | yes | no |
 | Ratings carried by sync | yes (D290) | yes | yes | no |
+| Equalizer presets kept the same at each sync (since 2026-12-10) | yes, received and sent back (0.9.0-beta.9) | yes (0.1.446) | yes, Pro | yes, Pro |
 | Wi-Fi transfer page | yes | no | n/a | n/a |
 
 **Appearance and system**

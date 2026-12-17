@@ -30,6 +30,7 @@ void model_init(Model *m) {
     m->volume_touch = true;
     m->backup_library = m->backup_daily = true;
     m->playlist_files = true;
+    m->files_extras = true; /* a file manager that hides files is not one (D82, D406) */
     m->darwin_card = true;
     m->status_volume = true;
     m->status_time = true;

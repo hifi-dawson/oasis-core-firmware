@@ -24,8 +24,10 @@ run() { # BIN NATIVE ARGS...: BIN on the card at /mnt/sd_0, from a folder with t
 }
 case "${1:-}" in
 build)
-    native=$2 out=$3 arch=
-    [ "${4:-}" = asan ] && arch="-fsanitize=address -fno-sanitize-address-use-after-scope -fno-omit-frame-pointer"
+    # -no-pie: the host's gcc makes position-independent programs by default, and the checkers' one object each (D402)
+    # is made with -r, which ld refuses beside -pie.
+    native=$2 out=$3 arch=-no-pie
+    [ "${4:-}" = asan ] && arch="$arch -fsanitize=address -fno-sanitize-address-use-after-scope -fno-omit-frame-pointer"
     mkdir -p "$out"
     make -C "$native" -f Makefile.sonix -j"$(nproc)" SONIX="$SONIX" TOOLS=/nonexistent OUT="$out" \
         CROSS= ARCH="$arch" GLIBC_COMPAT= ALSA= ALSA_LIB= FREETYPE=/usr AUDIO=/usr \

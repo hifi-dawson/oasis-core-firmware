@@ -1593,3 +1593,10 @@
 1656=Oasis comprueba tarjetas exFAT y FAT32. Comprueba esta en un ordenador.
 1657=Este reproductor no tiene memoria suficiente para comprobar una tarjeta tan grande. Compruébala en un ordenador.
 1658=Carga primero el reproductor al 50 %, o al 20 % con el cable conectado.
+1659=Álbumes aleatorios
+1660=El siguiente álbum o carpeta suena al azar.
+1661=Reproducir un álbum al azar
+1662=Letras e imágenes en Archivos
+1663=Archivos .lrc e imágenes JPEG, PNG y GIF
+1664=Aquí no se muestra nada
+1665=Las letras y las imágenes están ocultas. Ajustes música, Navegación.

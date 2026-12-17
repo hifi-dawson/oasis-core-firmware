@@ -215,9 +215,10 @@ enum { LIB_OUTPUT_PHONES, LIB_OUTPUT_BALANCED, LIB_OUTPUT_USB, LIB_OUTPUTS };
  * PLAY_LINEOUT_BLOCK: what stops it going on now, 0 nothing (the 3.5 mm socket in use), 1 nothing in the jack,
  * 2 the sound on Bluetooth, 3 the 4.4 mm socket in use, which only a player whose stock offers it allows, 4 the sound on
  * USB-C. PLAY_REMOTE: the buttons on the headphones' cable (D390), 1 on, as it is until turned off, 0 off, -1 on a player that
- * cannot read them. */
+ * cannot read them. PLAY_SHUFFLE_ALBUMS (D407): when an album or a Files folder ends, another at random, 1 on, 0 off
+ * (as it is until turned on), -1 where the engine has none; the engine's own key, kept as gapless is. */
 enum { PLAY_GAPLESS, PLAY_CROSSFADE, PLAY_RESUME, PLAY_START_VOLUME, PLAY_DRE, PLAY_DSD_PCM, PLAY_LINEOUT, PLAY_LINEOUT_BLOCK,
-       PLAY_REMOTE, PLAY_SETTINGS };
+       PLAY_REMOTE, PLAY_SHUFFLE_ALBUMS, PLAY_SETTINGS };
 #define LIB_BALANCE_MOST 200 /* tenths of a dB */
 /* What a track's file says about it, a line at a time (D113). */
 #define LIB_DETAILS_MAX 16
@@ -353,6 +354,9 @@ typedef struct {
     const char *(*files_root)(void);
     bool (*file_play)(const char *folder, const char *const *names, int count, int place);
     int (*file_picture)(const char *path, int w, int h, const lv_image_dsc_t **out);
+    /* The album a file on the card is filed under in the music library (D406), as album_of gives it for its track; -1
+     * when the library does not know the file. A look in the library's index, never a read of the file. */
+    int (*file_album)(const char *path);
     /* Files moved or deleted a song or a folder (D229), from and to as full paths on the card, to NULL for a delete:
      * what the library keeps by a song's path follows it. How many entries changed. */
     int (*files_paths_moved)(const char *from, const char *to);
@@ -406,6 +410,10 @@ typedef struct {
     const lv_image_dsc_t *(*cover)(int album, int size);
     void (*cover_release)(int album, int size);
     bool (*cover_none)(int album, int size); /* looked, and there is none: nothing will come of waiting */
+    /* As cover, let go with cover_release, but made from the card's cache of covers alone (D406): never a decode of a
+     * music file's picture. One not in the cache is not a failure: cover_none stays false, nothing is said when it is
+     * missed, and asked again later it is looked for again. */
+    const lv_image_dsc_t *(*cover_cached)(int album, int size);
     /* Playback */
     bool (*playing)(void);
     int (*queue_count)(void);
@@ -422,6 +430,10 @@ typedef struct {
     void (*set_modes)(bool shuffle, int repeat);
     bool (*play)(Item item, int index);     /* an album, playlist or track */
     bool (*play_list)(ListKind kind, int owner, int position); /* a page's list from a row */
+    /* Play a random album (D407): one album of a list of them at random, never the one playing, from its first track in
+     * order, Shuffle off; kind LIST_ALBUMS (owner -1 every album, else the artist's) or LIST_GENRE_ALBUMS. With Shuffle
+     * albums on, the albums after it come from the same list. False when refused or the list has none. */
+    bool (*play_random_album)(ListKind kind, int owner);
     bool (*toggle)(void); /* false when refused (DAC mode, D400) or there is nothing to play or pause */
     void (*step)(int direction);
     void (*seek)(int seconds);
@@ -563,6 +575,7 @@ typedef struct {
 
 extern const LibBackend lib_demo;
 extern bool demo_as_r1;        /* for the test: the demo as the R1, its CS43131 in place of Darwin */
+extern bool demo_saver_pictures; /* for the test: a picture in the Screensaver folder (D409) */
 extern bool demo_as_ap80;      /* for the test: the demo as the AP80 Pro Max, its ES9219C (D180) */
 extern bool demo_as_r3p2;      /* for the test: the demo as the R3 Pro II, its two CS43198 (D236) */
 extern bool demo_as_m1plus;    /* for the test: the demo as the M1 Plus, its ES9069Q (D208) */
@@ -612,6 +625,8 @@ bool lib_sonix_sync_request(const char *card, char *written, size_t size);
 void lib_sonix_scan_quiet_next(void);
 bool lib_sonix_restore_queue(const char *file);
 bool lib_sonix_queue_selftest(const char *file);
+/* Shuffle albums through the engine (D407): the backend check on the PC's made-up card, OASIS_CHECK_SHUFFLE set. */
+bool lib_sonix_shuffle_selftest(void);
 void lib_sonix_perf(char *out, size_t size); /* scroll costs since the last call (the device check) */
 void lib_sonix_perf_us(char *out, size_t size); /* the same in microseconds (the check's timed pages) */
 void lib_sonix_cover_check(int size, int albums); /* Now Playing's cover made twice for a few albums (the check) */
@@ -632,6 +647,8 @@ extern bool lib_demo_large_wait; /* the checks: the demo's wall cover is not rea
 extern bool lib_demo_small_wait; /* and the column's */
 extern int lib_demo_late_album; /* this album's covers are not ready yet, */
 extern bool lib_demo_late_none; /* or are known not to exist */
+extern int lib_demo_file_album_calls; /* file_album asked, for the checks (D406) */
+extern int lib_demo_uncached_album;   /* cover_cached finds this album not in the cache */
 extern volatile bool lib_covers_changed;
 /* Set (on the UI thread) when subtitles say more than before: the artists'
  * album counts arrived. The UI clears it and refills what is shown. */

@@ -262,6 +262,19 @@ void oasis_bt_demo_again(void) {
     rx.serial++;
     bt_now.serial++;
 }
+/* What the phone says now (D409), as Sonix's receiver gives it: a title and artist only while its frames arrive, so a
+ * dropout or a pause blanks them; a phone that has gone is no longer active, and does not come back by itself. */
+void oasis_bt_demo_receiver_track(bool active, bool streaming, const char *title, const char *artist) {
+    rx.active = active;
+    rx.streaming = rx.playing = active && streaming;
+    if (!active)
+        rx_phone = false;
+    snprintf(rx.title, sizeof(rx.title), "%s", title);
+    snprintf(rx.artist, sizeof(rx.artist), "%s", artist);
+    if (!title[0])
+        rx.album[0] = 0;
+    rx.serial++;
+}
 static void rx_receive(bool on) {
     rx = (OasisBtReceiver){.on = on, .ready = on ? rx_says : BT_RX_OFF, .serial = rx.serial + 1};
 }

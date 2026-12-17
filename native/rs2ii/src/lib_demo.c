@@ -713,6 +713,11 @@ static bool cover_none(int album, int size) {
     (void)size;
     return lib_demo_late_none && album == lib_demo_late_album;
 }
+/* From the card's cache alone (D406): the fixture is all cached but the album the checks say is not. */
+int lib_demo_uncached_album = -1;
+static const lv_image_dsc_t *cover_cached(int album, int size) {
+    return album == lib_demo_uncached_album ? NULL : cover(album, size);
+}
 
 /* ---- Audiobooks (D67): five on the pretend card. Three by one author, two
  * of them a series; one in five files; one heard to the end; covers borrowed
@@ -1186,6 +1191,33 @@ static bool play_list(ListKind kind, int owner, int position) {
     }
     }
 }
+/* Shuffle albums (D407), the simple way the fixture plays: the album the queue is, when it is one whole album in order. */
+static int queue_album(void) {
+    int album = oasis.queue_count ? tracks[oasis.queue[0].track].album : -1;
+    for (int i = 0; album >= 0 && i < oasis.queue_count; i++)
+        if (oasis.queue[i].track != library[album].first + i)
+            album = -1;
+    return album >= 0 && oasis.queue_count == library[album].count ? album : -1;
+}
+/* One of a list's albums at random, never `avoid` while there is another. */
+static int random_album_of(ListKind kind, int owner, int avoid) {
+    int n = count(kind, owner);
+    if (n <= 0)
+        return -1;
+    int pick = at(kind, owner, rand() % n);
+    for (int k = 0; n > 1 && pick == avoid && k < n; k++)
+        pick = at(kind, owner, k);
+    return pick;
+}
+static bool play_random_album(ListKind kind, int owner) {
+    if (demo_refuses_play || (kind != LIST_ALBUMS && kind != LIST_GENRE_ALBUMS))
+        return false;
+    int t = now_track(), album = random_album_of(kind, owner, t >= 0 ? tracks[t].album : -1);
+    if (album < 0)
+        return false;
+    shuffled = false;
+    return play((Item){ITEM_ALBUM, album}, 0);
+}
 static bool toggle(void) {
     if (demo_refuses_play)
         return false;
@@ -1210,6 +1242,14 @@ static void step(int direction) {
     if (episode_loaded >= 0)
         return; /* the keys skip in it */
     if (book_loaded < 0) {
+        int album = queue_album();
+        if (direction > 0 && demo_play_settings[PLAY_SHUFFLE_ALBUMS] && album >= 0 && oasis.current == oasis.queue_count - 1) {
+            bool was = oasis.playing; /* Next on an album's last track: another at random (D407) */
+            play((Item){ITEM_ALBUM, random_album_of(LIST_ALBUMS, -1, album)}, 0);
+            if (oasis.skip_stays_paused)
+                oasis.playing = was;
+            return;
+        }
         advance(&oasis, direction);
         if (!oasis.skip_stays_paused) /* as a skip starts the music on the player */
             oasis.playing = true;
@@ -1384,8 +1424,13 @@ static int scan_list(char (*names)[LIB_FOLDER_NAME], int max) {
     memcpy(names, scan_list_names, (size_t)n * LIB_FOLDER_NAME);
     return n;
 }
+bool demo_saver_pictures; /* for the test: a picture in the Screensaver folder (D409) */
 static int card_pictures(const char *folder, char (*names)[LIB_FOLDER_NAME], int max) {
     static const char *const LOGOS[] = {"dunes.jpg", "oasis.png"};
+    if (demo_saver_pictures && !strcmp(folder, "Screensaver") && max > 0) {
+        snprintf(names[0], LIB_FOLDER_NAME, "%s", "dunes.jpg");
+        return 1;
+    }
     int n = strcmp(folder, "Bootlogo") ? 0 : 2;
     for (int i = 0; i < n && i < max; i++)
         snprintf(names[i], LIB_FOLDER_NAME, "%s", LOGOS[i]);
@@ -1571,6 +1616,29 @@ static bool sound_preset_delete(int kind, const char *name) {
 const char *demo_files_root = "/tmp/oasis-files-demo";
 int demo_file_plays, demo_file_place, demo_file_count;
 static const char *files_root(void) { return demo_files_root; }
+/* The checks' card in the library (D406), by the folder a song is in, wherever the checks have moved it: Album's
+ * songs are album 0; Many's and Long's albums by twenties of their numbers; One's album 1; Mixed's albums 2 and 3
+ * (names from a, then the rest). Nothing else, and nothing outside the card, is the library's. */
+int lib_demo_file_album_calls;
+static int file_album(const char *path) {
+    lib_demo_file_album_calls++;
+    size_t n = strlen(demo_files_root);
+    const char *slash = strrchr(path, '/');
+    if (strncmp(path, demo_files_root, n) || path[n] != '/' || !slash || slash == path + n || files_kind(slash + 1) != FILE_AUDIO)
+        return -1;
+    const char *folder = slash - 1, *name = slash + 1;
+    while (folder > path + n && folder[-1] != '/')
+        folder--;
+    size_t len = (size_t)(slash - folder);
+#define DEMO_FOLDER(word) (len == sizeof(word) - 1 && !strncmp(folder, word, len))
+    int album = DEMO_FOLDER("Album")                         ? 0
+                : DEMO_FOLDER("Many") || DEMO_FOLDER("Long") ? (atoi(name) / 20) % ALBUM_COUNT
+                : DEMO_FOLDER("One")                         ? 1
+                : DEMO_FOLDER("Mixed")                       ? (name[0] == 'a' ? 2 : 3)
+                                                             : -1;
+#undef DEMO_FOLDER
+    return album;
+}
 /* What Files said moved or went (D229), the last time. */
 int demo_paths_moved;
 char demo_moved_from[600], demo_moved_to[600];
@@ -1620,8 +1688,12 @@ static bool file_play(const char *folder, const char *const *names, int count, i
 }
 static int file_picture(const char *path, int w, int h, const lv_image_dsc_t **out) {
     (void)path;
-    (void)w;
-    (void)h;
+    /* As Sonix's: a box with no size is refused (cover.c's make_scaled), and the size first asked for a path is the
+     * one its worker keeps, so a page asking before its body is laid out gets nothing (D408). */
+    if (w < 1 || h < 1) {
+        *out = NULL;
+        return FILE_PICTURE_NONE;
+    }
     *out = lib_demo.cover(0, 300);
     return *out ? FILE_PICTURE_SHOWN : FILE_PICTURE_NONE;
 }
@@ -1748,6 +1820,7 @@ const LibBackend lib_demo = {
     .files_podcast = files_podcast,
     .file_play = file_play,
     .file_picture = file_picture,
+    .file_album = file_album,
     .file_picture_release = file_picture_release,
     .lyrics = lyrics,
     .lyrics_at = lyrics_at,
@@ -1781,6 +1854,7 @@ const LibBackend lib_demo = {
     .cover = cover,
     .cover_release = cover_release,
     .cover_none = cover_none,
+    .cover_cached = cover_cached,
     .playing = playing,
     .queue_count = queue_count,
     .queue_track = queue_track,
@@ -1794,6 +1868,7 @@ const LibBackend lib_demo = {
     .set_modes = set_modes,
     .play = play,
     .play_list = play_list,
+    .play_random_album = play_random_album,
     .toggle = toggle,
     .step = step,
     .seek = seek,

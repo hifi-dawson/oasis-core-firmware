@@ -365,7 +365,7 @@ enum {
     A_BACKUP_OPEN,    /* v: the backup's place in the list */
     A_BACKUP_RESTORE, /* v: 1 with the library */
     A_BACKUP_DELETE,
-    A_PLAYLIST_FILES, /* v 0: D154; FILES_OWN: Oasis's own folders in Files, shown or not (D371), as the byte is full */
+    A_PLAYLIST_FILES, /* v 0: D154; FILES_OWN: Oasis's own folders in Files, shown or not (D371); FILES_EXTRAS: lyrics and pictures (D406); as the byte is full */
     A_PLAYLIST_IMPORT, /* v: the file's place in the list, its tick turned; IMPORT_ALL, every tick; IMPORT_TICKED, read in (D356) */
     A_PLAYLISTS_EXPORT,
     A_CLEAR_PLAYLISTS, /* the Clear sheet's tick */
@@ -555,6 +555,7 @@ enum {
     A_EXIT            /* the last that fits the event's top byte: a new action takes a value of an old one */
 };
 #define FILES_OWN 1 /* A_PLAYLIST_FILES's value for Oasis's own folders in Files (D371) */
+#define FILES_EXTRAS 2 /* and for lyrics and pictures in Files (D406) */
 /* What can be done with ticked rows (D155). Past the top byte an event has for its action, so each is
  * sent as A_TICKS and becomes itself as action() begins. */
 enum { A_TICK_ALL = 256, A_TICK_END, A_TICKED_PLAY, A_TICKED_NEXT, A_TICKED_QUEUE, A_TICKED_PLAYLIST,
@@ -666,6 +667,8 @@ static bool quick_works(int id) {
         return oasis_bt != NULL;
     case QUICK_LINEOUT: /* the engine has it for every jack (D193) */
         return lib->play_setting(PLAY_LINEOUT) >= 0;
+    case QUICK_SHUFFLE_ALBUMS: /* D407: where the engine has it */
+        return lib->play_setting(PLAY_SHUFFLE_ALBUMS) >= 0;
     default:
         return true;
     }
@@ -2244,8 +2247,9 @@ static void row_remove(lv_event_t *e) {
         action(A_TRACK_REMOVE, position);
 }
 static uint32_t clock_ms(void);
-static void rows_scrolled(lv_event_t *e) {
-    (void)e;
+/* A list moved (D303): the covers wait till it is still, or slow, and how fast it went says which. Lists' rows and
+ * Files' (D406) both. */
+static void list_moved(void) {
     static int32_t was_y;
     static uint32_t was_ms;
     uint32_t now = clock_ms();
@@ -2255,7 +2259,11 @@ static void rows_scrolled(lv_event_t *e) {
         lib_list_fast_ms = now;
     was_y = y;
     was_ms = now;
-    lib_list_moved_ms = now; /* covers wait till it is still, or slow (D303) */
+    lib_list_moved_ms = now;
+}
+static void rows_scrolled(lv_event_t *e) {
+    (void)e;
+    list_moved();
     rows_place();
     if (rows.drag_slot >= 0)
         drag_layout();
@@ -6445,6 +6453,9 @@ static void music_settings(void) {
     grow(&g, IC_BOOKMARK, T("Resume where you left off"), T("Off: the last track starts again from the beginning"), END_SWITCH,
          lib->play_setting(PLAY_RESUME), NULL, A_PLAY_SWITCH, PLAY_RESUME);
     grow(&g, IC_SHUFFLE, T("Albums play in order"), T("Starting an album turns shuffle off"), END_SWITCH, oasis.album_unshuffles, NULL, A_ALBUM_UNSHUFFLES, 0);
+    if (lib->play_setting(PLAY_SHUFFLE_ALBUMS) >= 0) /* D407: the engine's, where it has it */
+        grow(&g, IC_SHUFFLE, T("Shuffle albums"), T("Next album or folder plays at random."), END_SWITCH,
+             lib->play_setting(PLAY_SHUFFLE_ALBUMS) == 1, NULL, A_PLAY_SWITCH, PLAY_SHUFFLE_ALBUMS);
     grow(&g, IC_PAUSE, T("Stay paused when skipping"), T("Next and previous don't start the music"), END_SWITCH, oasis.skip_stays_paused, NULL, A_SKIP_STAYS_PAUSED, 0);
     grow(&g, IC_PICTURE, T("Immersive Now Playing"), T("The art, the track and the controls. Tap the art for lyrics"), END_SWITCH,
          oasis.immersive, NULL, A_NEXT_BAR, NOW_IMMERSIVE); /* D174 */
@@ -6474,6 +6485,8 @@ static void music_settings(void) {
          PLAYLIST_ORDER_PAGE);
     grow(&g, IC_FOLDER, T("Oasis's folders in Files"), T("Its library, sync record and backups on the card"), END_SWITCH,
          oasis.files_own, NULL, A_PLAYLIST_FILES, FILES_OWN); /* D371 */
+    grow(&g, IC_PICTURE, T("Lyrics and pictures in Files"), T(".lrc files and JPEG, PNG and GIF pictures"), END_SWITCH,
+         oasis.files_extras, NULL, A_PLAYLIST_FILES, FILES_EXTRAS); /* D406 */
     y = group_end(&g);
     section(body, T(FLOW_HEADING), y); /* D190, D192, D259 */
     g = group(body, y + 28);
@@ -7695,6 +7708,28 @@ static FileList files_list;
 static Group files_group;
 static int files_built, files_picture_state = -1;
 static lv_obj_t *files_more; /* "N more in this folder are not listed.", under the card */
+/* Album covers on Files' rows (D406), from the library's covers made ahead, at the icon's place and size. Albums are
+ * looked up and covers bound only while the list is at rest, a few a frame, and held only for rows near the screen, so
+ * a long folder never holds more than FILES_COVERS_MAX of the cache's covers. */
+#define FILES_ALBUM_UNKNOWN (-2)
+#define FILES_ART 40
+#define FILES_REST_MS 150
+#define FILES_LOOKUPS 4
+#define FILES_LOOKUP_BUDGET_MS 8
+#define FILES_COVERS_MAX 24
+#define FILES_COVER_RETRY_MS 5000
+#define FILES_REST_EVERY_MS 16 /* the work at rest about once a frame: the main loop asks twice a pass */
+typedef struct {
+    int count;         /* files_list's rows when the page was drawn */
+    int *album;        /* FILES_ALBUM_UNKNOWN until looked up, -1 for none */
+    int *top, *height; /* where each built row is in the card */
+    lv_obj_t **row, **tile; /* tile: the cover's, a song's or a folder's only, hidden until its picture is in it */
+    bool *held;        /* a reference to its cover held */
+    int held_n;
+    uint32_t retried_ms; /* when covers still missing were last asked for again */
+} FilesArt;
+/* The page's; and the last page's, kept until the screen it was on is deleted, as its covers are (retired). */
+static FilesArt files_art, files_art_retired;
 static char files_open_path[1600]; /* the file a page has open */
 /* Deleting and moving (D229): what a hold is about, and what is being moved while its new folder is found. */
 static char file_held[1600], file_moving[1600];
@@ -7765,6 +7800,22 @@ static bool file_own_name(const char *name, size_t len) {
         if (strlen(FILES_OWN_NAMES[i]) == len && !strncasecmp(name, FILES_OWN_NAMES[i], len))
             return true;
     return false;
+}
+/* Lyrics and pictures left out of Files when Music settings says so (D406): .lrc files, and the pictures files_kind
+ * knows, which stay while a playlist's picture is being chosen. How many went. */
+static int files_hide_extras(FileList *list) {
+    int shown = 0, hidden = 0;
+    for (int i = 0; i < list->count; i++) {
+        const FileEntry *e = &list->entries[i];
+        const char *dot = e->dir ? NULL : strrchr(e->name, '.');
+        if (dot && (!strcasecmp(dot, ".lrc") || (files_kind(e->name) == FILE_IMAGE && cover_pick < 0))) {
+            free(list->entries[i].name);
+            hidden++;
+        } else
+            list->entries[shown++] = list->entries[i];
+    }
+    list->count = shown;
+    return hidden;
 }
 static void files_hide_own(FileList *list) {
     int shown = 0;
@@ -7940,6 +7991,208 @@ static void files_hold(lv_event_t *e) {
     files_tick_set(i, true);
     pending = true; /* drawn again: the boxes on the rows, the bar at the foot */
 }
+/* Files' covers (D406): every one held let go and the arrays freed. The tiles are not touched, as they may have gone
+ * with their screen. */
+static void files_art_free(FilesArt *a) {
+    for (int i = 0; a->held && i < a->count; i++)
+        if (a->held[i] && a->album[i] >= 0)
+            lib->cover_release(a->album[i], FILES_ART);
+    free(a->album);
+    free(a->top);
+    free(a->height);
+    free(a->row);
+    free(a->tile);
+    free(a->held);
+    memset(a, 0, sizeof(*a));
+}
+/* For a folder's rows as read; false (and no covers on the page) when there is not the memory. */
+static bool files_art_alloc(FilesArt *a, int count) {
+    memset(a, 0, sizeof(*a));
+    a->album = malloc((size_t)count * sizeof(int));
+    a->top = calloc((size_t)count, sizeof(int));
+    a->height = calloc((size_t)count, sizeof(int));
+    a->row = calloc((size_t)count, sizeof(lv_obj_t *));
+    a->tile = calloc((size_t)count, sizeof(lv_obj_t *));
+    a->held = calloc((size_t)count, sizeof(bool));
+    if (!a->album || !a->top || !a->height || !a->row || !a->tile || !a->held) {
+        files_art_free(a);
+        return false;
+    }
+    for (int i = 0; i < count; i++)
+        a->album[i] = FILES_ALBUM_UNKNOWN;
+    a->count = count;
+    return true;
+}
+static int files_covers_held(void) { return files_art.held_n; }
+/* A built row from a screen above the one shown to one below it: those hold their covers. */
+static bool files_row_near(int i) {
+    if (!body || i >= files_built || i >= files_art.count || !files_art.row[i])
+        return false;
+    int view = lv_obj_get_height(body), scroll = lv_obj_get_scroll_y(body), top = files_group.top + files_art.top[i];
+    return top + files_art.height[i] > scroll - view && top < scroll + 2 * view;
+}
+static bool files_row_shown(int i) {
+    int view = lv_obj_get_height(body), scroll = lv_obj_get_scroll_y(body), top = files_group.top + files_art.top[i];
+    return top + files_art.height[i] > scroll && top < scroll + view;
+}
+static void files_cover_show(int i, const lv_image_dsc_t *image) {
+    lv_image_set_src(files_art.tile[i], image);
+    lv_obj_set_hidden(files_art.tile[i], false);
+}
+/* Row i's cover held, and shown if the card's cache has it now; true when something was drawn. */
+static bool files_cover_bind(int i) {
+    FilesArt *a = &files_art;
+    if (a->held[i] || !a->tile[i] || a->album[i] < 0 || a->held_n >= FILES_COVERS_MAX)
+        return false;
+    const lv_image_dsc_t *image = lib->cover_cached(a->album[i], FILES_ART);
+    a->held[i] = true;
+    a->held_n++;
+    if (image)
+        files_cover_show(i, image);
+    return image != NULL;
+}
+/* Row i's cover let go, its icon shown again; it keeps its album, so binding again needs no look. */
+static bool files_cover_drop(int i) {
+    FilesArt *a = &files_art;
+    if (!a->held[i])
+        return false;
+    lib->cover_release(a->album[i], FILES_ART);
+    a->held[i] = false;
+    a->held_n--;
+    bool shown = a->tile[i] && !lv_obj_is_hidden(a->tile[i]);
+    if (a->tile[i]) {
+        lv_obj_set_hidden(a->tile[i], true);
+        lv_image_set_src(a->tile[i], NULL);
+    }
+    return shown;
+}
+/* The held cover of a row off the screen farthest from it, to give way to a row on it; -1 when none is. */
+static int files_held_farthest(void) {
+    int view = lv_obj_get_height(body), middle = lv_obj_get_scroll_y(body) + view / 2, far = -1, farthest = -1;
+    for (int i = 0; i < files_built && i < files_art.count; i++) {
+        if (!files_art.held[i] || files_row_shown(i))
+            continue;
+        int at = files_group.top + files_art.top[i] + files_art.height[i] / 2, away = at > middle ? at - middle : middle - at;
+        if (away > farthest) {
+            farthest = away;
+            far = i;
+        }
+    }
+    return far;
+}
+/* A folder that is one album (D406): the album of its first and last songs in Files' order when they are the same, a
+ * folder of one song that song's; -1 for an artist's folder, mixed songs, no songs, or songs the library does not
+ * know. One read of the folder and two looks. */
+static int files_folder_album(const char *folder) {
+    FileList list;
+    if (!files_read(folder, &list)) {
+        files_free(&list);
+        return -1;
+    }
+    int first = -1, last = -1;
+    for (int i = 0; i < list.count; i++)
+        if (!list.entries[i].dir && files_kind(list.entries[i].name) == FILE_AUDIO) {
+            first = first < 0 ? i : first;
+            last = i;
+        }
+    int album = -1;
+    if (first >= 0) {
+        char path[1600 + 256]; /* a folder's path as long as a row's, and a name */
+        snprintf(path, sizeof(path), "%s/%s", folder, list.entries[first].name);
+        album = lib->file_album(path);
+        if (album >= 0 && last != first) {
+            snprintf(path, sizeof(path), "%s/%s", folder, list.entries[last].name);
+            if (lib->file_album(path) != album)
+                album = -1;
+        }
+    }
+    files_free(&list);
+    return album;
+}
+/* Each frame: once the list has been still FILES_REST_MS, covers far from the screen let go, a few albums looked up
+ * (those on the screen first, at most FILES_LOOKUPS and FILES_LOOKUP_BUDGET_MS), covers near it bound, and those the
+ * cache did not have asked for again when covers came in or every FILES_COVER_RETRY_MS. A cover known not to exist
+ * leaves the icon for good. Nothing while the list moves, while ticking, or for a page out of sight. True when
+ * something was drawn. */
+static bool files_covers_rest(bool covers_came) {
+    static bool came; /* covers that came in while a call waited its turn */
+    came |= covers_came;
+    FilesArt *a = &files_art;
+    if (route.page != FILES || !a->count || drawing_preview || !body || files_ticking() || !lib->file_album || !lib->cover_cached)
+        return false;
+    uint32_t now = clock_ms();
+    if (now - lib_list_moved_ms < FILES_REST_MS)
+        return false;
+    static uint32_t last_ms;
+    if (now - last_ms < FILES_REST_EVERY_MS)
+        return false;
+    last_ms = now;
+    bool drawn = false;
+    int built = files_built < a->count ? files_built : a->count;
+    for (int i = 0; i < built; i++)
+        if (a->held[i] && !files_row_near(i))
+            drawn |= files_cover_drop(i);
+    char folder[1280], path[1600];
+    files_folder(route.id, folder, sizeof(folder));
+    int asked = 0;
+    for (int pass = 0; pass < 2; pass++) /* those on the screen, then those near it */
+        for (int i = 0; i < built && asked < FILES_LOOKUPS && clock_ms() - now < FILES_LOOKUP_BUDGET_MS; i++) {
+            if (a->album[i] != FILES_ALBUM_UNKNOWN || !a->tile[i] || files_list.entries[i].dir || !files_row_near(i) ||
+                (!pass && !files_row_shown(i)))
+                continue;
+            snprintf(path, sizeof(path), "%s/%s", folder, files_list.entries[i].name);
+            a->album[i] = lib->file_album(path);
+            asked++;
+        }
+    /* Then one folder a frame, once no song near the screen waits: a folder's read is a card read. None while a move
+     * finds its folder, as the folders are what is being chosen. */
+    bool moving = files_moving_shown(), songs_wait = false;
+    for (int i = 0; i < built && !songs_wait; i++)
+        songs_wait = a->album[i] == FILES_ALBUM_UNKNOWN && a->tile[i] && !files_list.entries[i].dir && files_row_near(i);
+    for (int pass = 0; pass < 2 && !moving && !songs_wait && asked < FILES_LOOKUPS; pass++)
+        for (int i = 0; i < built && asked < FILES_LOOKUPS; i++) {
+            if (a->album[i] != FILES_ALBUM_UNKNOWN || !a->tile[i] || !files_list.entries[i].dir || !files_row_near(i) ||
+                (!pass && !files_row_shown(i)))
+                continue;
+            snprintf(path, sizeof(path), "%s/%s", folder, files_list.entries[i].name);
+            a->album[i] = files_folder_album(path);
+            asked = FILES_LOOKUPS;
+        }
+    /* The rows on the screen first, then those near it; full, a row on the screen takes the cover held farthest away. */
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < built; i++) {
+            if (a->held[i] || a->album[i] < 0 || !files_row_near(i) || (moving && files_list.entries[i].dir) ||
+                (!pass && !files_row_shown(i)))
+                continue;
+            if (a->held_n >= FILES_COVERS_MAX) {
+                int far = pass ? -1 : files_held_farthest();
+                if (far < 0)
+                    break;
+                drawn |= files_cover_drop(far);
+            }
+            drawn |= files_cover_bind(i);
+        }
+    if (came || now - a->retried_ms >= FILES_COVER_RETRY_MS) {
+        came = false;
+        a->retried_ms = now;
+        for (int i = 0; i < built; i++) {
+            if (!a->held[i] || !lv_obj_is_hidden(a->tile[i]))
+                continue;
+            if (lib->cover_none(a->album[i], FILES_ART)) {
+                files_cover_drop(i);
+                a->album[i] = -1;
+                continue;
+            }
+            const lv_image_dsc_t *image = lib->cover_cached(a->album[i], FILES_ART); /* asked again, then the extra let go */
+            lib->cover_release(a->album[i], FILES_ART);
+            if (image) {
+                files_cover_show(i, image);
+                drawn = true;
+            }
+        }
+    }
+    return drawn;
+}
 static void files_row(int i) {
     const FileEntry *e = &files_list.entries[i];
     int kind = e->dir ? FILE_OTHER : files_kind(e->name);
@@ -7963,6 +8216,19 @@ static void files_row(int i) {
     if (ticking && files_ticks.boxes && i < files_ticks.count) { /* D358 */
         bool on = files_ticks.bits[i];
         files_ticks.boxes[i] = small_icon(row, on ? IC_BOX_CHECK : IC_BOX, 20, (files_group.y - top - 24) / 2, on ? accent : muted);
+    }
+    if (i < files_art.count) { /* D406: a song's or a folder's cover goes over its icon, once there is one */
+        files_art.row[i] = row;
+        files_art.top[i] = top;
+        files_art.height[i] = files_group.y - top;
+        if (!ticking && (e->dir || kind == FILE_AUDIO)) {
+            lv_obj_t *tile = lv_image_create(row);
+            lv_obj_set_pos(tile, 12, (files_group.y - top - FILES_ART) / 2);
+            lv_obj_set_size(tile, FILES_ART, FILES_ART);
+            lv_obj_set_clickable(tile, false);
+            lv_obj_set_hidden(tile, true);
+            files_art.tile[i] = tile;
+        }
     }
 }
 /* The rows not built yet, at the height each has on one line: 64 for a folder, 76 for a file with its size under it. */
@@ -7991,6 +8257,7 @@ static void files_fill(void) {
 }
 static void files_scrolled(lv_event_t *e) {
     (void)e;
+    list_moved(); /* covers and albums wait till it is still (D406) */
     files_fill();
 }
 static void files_page(void) {
@@ -8021,6 +8288,10 @@ static void files_page(void) {
     bool read = files_read(folder, &files_list);
     if (!oasis.files_own && !strcmp(folder, lib->files_root())) /* the card's top (D371) */
         files_hide_own(&files_list);
+    int hidden = oasis.files_extras ? 0 : files_hide_extras(&files_list);
+    files_art_free(&files_art); /* the page's covers, for the rows as now read (D406) */
+    if (files_list.count)
+        files_art_alloc(&files_art, files_list.count);
     if (ticks_here) {
         free(files_ticks.bits);
         free(files_ticks.boxes);
@@ -8042,6 +8313,11 @@ static void files_page(void) {
         free(ticked[k]);
     free(ticked);
     if (!files_list.count) {
+        if (read && hidden) { /* all it has is hidden (D406): said, and where to show it */
+            label(body, T("Nothing shown here"), 4, 12, (428 - WD), normal, muted);
+            note(T("Lyrics and pictures are hidden. Music settings, Browsing."), 12 + lv_font_get_line_height(normal) + 8);
+            return;
+        }
         label(body, read ? T("Nothing here") : T("This folder cannot be read"), 4, 12, (428 - WD), normal, muted);
         return;
     }
@@ -8654,6 +8930,7 @@ static void file_words_page(void) {
 }
 static void file_picture_page(void) {
     const lv_image_dsc_t *picture = NULL;
+    lv_obj_update_layout(body); /* its height now: asked with none, the picture is refused and kept so (D408) */
     files_picture_state = lib->file_picture(files_open_path, 432 - WD, lv_obj_get_height(body), &picture);
     if (picture) {
         lv_obj_t *image = lv_image_create(body);
@@ -10723,6 +11000,7 @@ static const struct {
     [QUICK_WIFI] = {"Wi-Fi", "Wi-Fi", IC_WIFI, A_WIFI_SWITCH, 0}, /* a tap switches it, a hold opens its page (D167) */
     [QUICK_BLUETOOTH] = {"Bluetooth", "Bluetooth", IC_BLUETOOTH, A_BT_SWITCH, 0},
     [QUICK_LINEOUT] = {"Line out", "Line out", IC_SPEAKER, A_PLAY_SWITCH, PLAY_LINEOUT}, /* D193: asked about first */
+    [QUICK_SHUFFLE_ALBUMS] = {"Shuffle albums", "Shuffle albums", IC_SHUFFLE, A_PLAY_SWITCH, PLAY_SHUFFLE_ALBUMS}, /* D407 */
 };
 /* Playback is the Now Playing page's, so those two are offered only when no player bar
  * is left to reach it by: then they are the way there. */
@@ -10853,6 +11131,11 @@ static void action_tile(const char *caption_text, int icon, int x, int a) {
 }
 static bool context_book_finished, context_book_started;
 static EpisodeInfo context_episode;
+/* Play a random album (D407): in the menu of an artist, the one list of albums with a menu (Albums and a genre have
+ * none), where the engine has it. */
+static bool random_album_offered(void) {
+    return context.type == ITEM_ARTIST && lib->play_random_album && lib->play_setting(PLAY_SHUFFLE_ALBUMS) >= 0;
+}
 static int context_rows(void) {
     if (context.type == ITEM_SHOW)
         return 3;
@@ -10873,7 +11156,7 @@ static int context_rows(void) {
     return (context.type == ITEM_TRACK      ? 5 /* with Rating, D290 */ + (context_list >= 0) + (context.id == lib->now_track())
             : context.type == ITEM_PLAYLIST ? 6 /* with Playlist cover (D267) */
                                             : 2) +
-           context_pickable(); /* Select (D155) */
+           context_pickable() /* Select (D155) */ + random_album_offered();
 }
 static int context_height(void) {
     if (context.type == ITEM_BOOK || context.type == ITEM_SHOW || context.type == ITEM_EPISODE) /* no tiles: rows under its head */
@@ -11074,6 +11357,8 @@ static void quick_controls(void) {
             lit = b.on ? TILE_ON : TILE_OFF;
         } else if (id == QUICK_LINEOUT) {
             lit = lib->play_setting(PLAY_LINEOUT) == 1 ? TILE_ON : TILE_OFF;
+        } else if (id == QUICK_SHUFFLE_ALBUMS) { /* D407 */
+            lit = lib->play_setting(PLAY_SHUFFLE_ALBUMS) == 1 ? TILE_ON : TILE_OFF;
         }
         lv_obj_t *tile = quick_tile(T(QUICK_ITEMS[id].tile), QUICK_ITEMS[id].icon, x, y, tile_w, QUICK_ITEMS[id].action, value, lit);
         if (id == QUICK_WIFI || id == QUICK_BLUETOOTH)
@@ -11702,6 +11987,8 @@ static void modal_ui(void) {
         action_tile(oasis.large_text ? T("To playlist") : T("Add to playlist"), IC_ADD_PLAYLIST, 316 - 2 * SW / 3, A_PICK_PLAYLIST);
         int y = 212;
         menu_item(track ? T("View album") : T("Open"), track ? IC_ALBUM : IC_CHEVRON, y, A_VIEW, 0);
+        if (random_album_offered()) /* D407: A_PLAY_SHUFFLED's 2, as the action byte is full */
+            menu_item(T("Play a random album"), IC_SHUFFLE, y += 58, A_PLAY_SHUFFLED, 2);
         if (track) {
             y += 58;
             menu_item(lib->favorite(context.id) ? T("Remove favorite") : T("Add to favorites"),
@@ -12568,6 +12855,9 @@ static void build_screen(bool activate) {
         memcpy(retired, shown, (size_t)shown_count * sizeof(Shown));
         retired_count = shown_count;
         shown_count = 0;
+        files_art_free(&files_art_retired); /* Files' too (D406) */
+        files_art_retired = files_art;
+        memset(&files_art, 0, sizeof(files_art));
     }
     backdrop = sheet = toast = shade_clip = NULL;
     root = lv_obj_create(NULL);
@@ -13147,6 +13437,8 @@ static void build_screen(bool activate) {
         lv_obj_delete(previous);
     if (activate)
         release_covers(retired, 0, &retired_count);
+    if (activate)
+        files_art_free(&files_art_retired);
     if (activate && !flow.image && flow.owner != -2)
         flow_close();
     /* Up next opens at the track that is playing. */
@@ -13226,6 +13518,8 @@ static lv_draw_buf_t *snapshot_route(Route r) {
     bool kept_lit = param_graph_lit; /* its curve is the same chain's, whichever page drew it */
     int kept_lyrics[] = {lyrics_lit, lyrics_stamp, lyrics_drawn};
     FileList kept_files = files_list; /* a folder's page behind this one reads its own */
+    FilesArt kept_art = files_art; /* and its covers: the page out of sight draws its rows with none (D406) */
+    memset(&files_art, 0, sizeof(files_art));
     Group kept_group = files_group;
     /* And Folders behind Folders (D111) its level's names, which this page's rows are ticked and opened by: without
      * them back, a row a moment after the page drew ticked the one at its place a level up. */
@@ -13268,6 +13562,8 @@ static lv_draw_buf_t *snapshot_route(Route r) {
     files_free(&files_list);
     files_list = kept_files;
     files_group = kept_group;
+    files_art_free(&files_art);
+    files_art = kept_art;
     if (folders_kept) {
         folder_count = kept_folder_count;
         memcpy(folder_names, kept_folders, (size_t)folder_count * LIB_FOLDER_NAME);
@@ -13675,6 +13971,15 @@ static void action(int a, int v) {
         break;
     }
     case A_PLAY_SHUFFLED: { /* D128: the playlist shown; v 1, Shuffle all, every track (D286) */
+        if (v == 2) { /* Play a random album (D407): one of the menu's artist's albums, from its first track */
+            modal = NONE;
+            if (!lib->play_random_album(LIST_ALBUMS, context.id)) {
+                tell(T("Could not start playback"));
+                break;
+            }
+            navigate(PLAYER, 0);
+            break;
+        }
         ListKind kind = v == 1 ? LIST_TRACKS : LIST_PLAYLIST_TRACKS;
         int owner = v == 1 ? -1 : route.id;
         int count = lib->count(kind, owner);
@@ -14503,8 +14808,8 @@ static void action(int a, int v) {
                     modal = LINEOUT_ASK;
             }
             lineout_seen = lib->play_setting(PLAY_LINEOUT);
-        } else if (v == PLAY_GAPLESS || v == PLAY_RESUME || ((v == PLAY_DRE || v == PLAY_REMOTE) && lib->play_setting(v) >= 0))
-            lib->play_setting_set(v, !lib->play_setting(v));
+        } else if (v == PLAY_GAPLESS || v == PLAY_RESUME || ((v == PLAY_DRE || v == PLAY_REMOTE || v == PLAY_SHUFFLE_ALBUMS) && lib->play_setting(v) >= 0))
+            lib->play_setting_set(v, !lib->play_setting(v)); /* Shuffle albums (D407): what plays and is queued left alone */
         break;
     case A_PLAY_CHOICE: /* the open drop-down says which: the choices are drawn only while it is */
         if (drop_open == DROP_CROSSFADE && v >= 0 && v < 7)
@@ -14544,6 +14849,10 @@ static void action(int a, int v) {
     case A_PLAYLIST_FILES:
         if (v == FILES_OWN) {
             oasis.files_own = !oasis.files_own;
+            break;
+        }
+        if (v == FILES_EXTRAS) {
+            oasis.files_extras = !oasis.files_extras;
             break;
         }
         oasis.playlist_files = !oasis.playlist_files;
@@ -16376,6 +16685,7 @@ bool oasis_update(unsigned left) {
         redraw = true;
     }
     t = clock_ms();
+    bool covers_came = lib_covers_changed;
     if (lib_covers_changed) {
         lib_covers_changed = false;
         flow_fill_waiting(); /* drawn at the row's next tick (D190) */
@@ -16392,6 +16702,8 @@ bool oasis_update(unsigned left) {
             redraw = true;
         }
     }
+    if (files_covers_rest(covers_came)) /* Files' covers, at rest (D406) */
+        redraw = true;
     if (now_wait_over())
         redraw = true;
     if (art_enter_now())
@@ -17023,6 +17335,118 @@ static const lv_image_dsc_t *saver_shown;
 static bool saver_picture;
 static char saver_picture_path[700];
 static int saver_press_y;
+/* What plays from elsewhere, in this player's own song's place (D409): a phone over Bluetooth while the receiver's
+ * page has it, or a device through DAC mode (D397). Neither sends a picture, so a mark stands where the cover would
+ * be, and this player's own cover is let go; its song and cover come back when that ends. */
+enum { SAVER_OWN, SAVER_PHONE, SAVER_DAC };
+/* Sonix's receiver says what the phone plays only while its frames arrive (wireless_sonix.c), so the last title stays
+ * through a blank this long: a dropout does not make the screen flicker. A phone playing and saying nothing past it
+ * is named instead; one gone past it gives the screen back. */
+#define SAVER_RX_HOLD_MS 3000
+static int saver_from = SAVER_OWN;
+static lv_obj_t *saver_mark;
+static struct {
+    bool seen, said; /* a phone playing here since the screensaver came up; and what it plays, as it said */
+    char sender[OASIS_BT_NAME], title[128], artist[128];
+    uint32_t active_at, blank_at; /* when it was last there; when its title went blank while playing, 0 for not */
+} saver_rx;
+/* Where what plays comes from, and its words in place of the song's. */
+static int saver_away(char *title, size_t title_size, char *artist, size_t artist_size) {
+    title[0] = artist[0] = 0;
+    if (dac_on()) {
+        saver_rx.seen = false;
+        snprintf(title, title_size, "%s", T("USB DAC"));
+        dac_state_words(artist, artist_size);
+        return SAVER_DAC;
+    }
+    OasisBtReceiver r = {0};
+    if (oasis_bt && bt_receiving)
+        oasis_bt->receiver(&r);
+    uint32_t now = lv_tick_get();
+    if (r.on && r.active) {
+        if (!saver_rx.seen || strcmp(saver_rx.sender, r.sender)) { /* another phone: nothing of the last one's */
+            memset(&saver_rx, 0, sizeof(saver_rx));
+            saver_rx.seen = true;
+            snprintf(saver_rx.sender, sizeof(saver_rx.sender), "%s", r.sender);
+        }
+        saver_rx.active_at = now;
+        if (r.title[0]) {
+            saver_rx.said = true;
+            saver_rx.blank_at = 0;
+            snprintf(saver_rx.title, sizeof(saver_rx.title), "%s", r.title);
+            snprintf(saver_rx.artist, sizeof(saver_rx.artist), "%s", r.artist);
+        } else if (r.streaming && saver_rx.said) { /* playing and saying nothing: once that has lasted, the name */
+            if (!saver_rx.blank_at)
+                saver_rx.blank_at = now ? now : 1;
+            else if (lv_tick_elaps(saver_rx.blank_at) >= SAVER_RX_HOLD_MS)
+                saver_rx.said = false;
+        } /* not playing, a pause or a dropout: the last title stays */
+    } else if (!saver_rx.seen || !bt_receiving || lv_tick_elaps(saver_rx.active_at) >= SAVER_RX_HOLD_MS) {
+        saver_rx.seen = false; /* none, the page left, or gone for good */
+        return SAVER_OWN;
+    }
+    if (saver_rx.said) {
+        snprintf(title, title_size, "%s", saver_rx.title);
+        snprintf(artist, artist_size, "%s", saver_rx.artist);
+    } else
+        snprintf(title, title_size, "%s", saver_rx.sender[0] ? saver_rx.sender : T("Bluetooth"));
+    return SAVER_PHONE;
+}
+/* The mark in the cover's square, in the accent: Bluetooth's, or DAC mode's wave as on Home (D397). Not over a
+ * picture from the card, which stays. */
+static void saver_mark_set(int from) {
+    if (saver_mark)
+        lv_obj_delete(saver_mark);
+    saver_mark = NULL;
+    if (from == SAVER_OWN || saver_picture)
+        return;
+    int size = SCREEN_W * 2 / 5, glyph = size / 2;
+    saver_mark = box(saver, (SCREEN_W - size) / 2, (SCREEN_W - size) / 2, size, size, accent);
+    lv_obj_set_style_radius(saver_mark, size / 4, 0);
+    lv_obj_set_style_border_width(saver_mark, 0, 0);
+    lv_obj_set_style_shadow_width(saver_mark, 0, 0);
+    lv_obj_clear_flag(saver_mark, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *im = icon_at(saver_mark, from == SAVER_DAC ? IC_WAVE : IC_BLUETOOTH, 0, 0, on_accent);
+    lv_image_set_scale(im, (uint32_t)(LV_SCALE_NONE * glyph / 32)); /* the 32 px icon, half the mark */
+    lv_obj_center(im);
+}
+/* The words, set only when they change: a label cut with an ellipsis keeps its text so cut, so it is not what to
+ * compare with. "" for none set yet. */
+static char saver_said_title[160], saver_said_artist[160];
+static void saver_words(const char *title, const char *artist) {
+    if (saver_title && strcmp(saver_said_title, title)) {
+        snprintf(saver_said_title, sizeof(saver_said_title), "%s", title);
+        lv_label_set_text(saver_title, title);
+    }
+    if (saver_artist && strcmp(saver_said_artist, artist)) {
+        snprintf(saver_said_artist, sizeof(saver_said_artist), "%s", artist);
+        lv_label_set_text(saver_artist, artist);
+    }
+}
+/* From one to another while it is up: to elsewhere, this player's cover off and let go and the mark on; back, the
+ * player's own song asked for again on this pass. */
+static void saver_from_set(int from) {
+    if (from == saver_from)
+        return;
+    saver_from = from;
+    saver_mark_set(from);
+    snprintf(saver_said_title, sizeof(saver_said_title), "\x01"); /* what is on it is the last one's: set on this pass */
+    snprintf(saver_said_artist, sizeof(saver_said_artist), "\x01");
+    if (from == SAVER_OWN) {
+        saver_track = -2; /* no track's: saver_follow brings the words and the cover up to date */
+        return;
+    }
+    if (saver_picture)
+        return;
+    if (saver_album >= 0)
+        lib->cover_release(saver_album, SCREEN_W);
+    if (saver_album_shown >= 0 && saver_album_shown != saver_album)
+        lib->cover_release(saver_album_shown, SCREEN_W);
+    saver_album = saver_album_shown = -1;
+    saver_shown = NULL;
+    lv_image_set_src(saver_image, NULL);
+    lv_obj_set_style_bg_color(lv_obj_get_child(saver, 1), lv_color_hex(0x101820), 0); /* the band, without the album's colour */
+}
 static lv_font_t *saver_clock_font(void) {
     static lv_font_t *font;
     if (!font)
@@ -17062,6 +17486,9 @@ static void saver_dismiss(void) {
         lib->file_picture_release();
     saver_album = saver_album_shown = saver_track = -1;
     saver_shown = NULL;
+    saver_mark = NULL; /* goes with it */
+    saver_from = SAVER_OWN;
+    memset(&saver_rx, 0, sizeof(saver_rx));
     lv_anim_t a;
     lv_anim_init(&a);
     lv_anim_set_var(&a, leaving);
@@ -17106,7 +17533,14 @@ static void saver_follow(void) {
 /* The picture, once there is one, and the time: looked at on each pass while it is up. */
 static void saver_tick(void) {
     saver_clock_words();
-    if (lib->now_track() != saver_track)
+    char title[160], artist[160];
+    int from = saver_away(title, sizeof(title), artist, sizeof(artist));
+    saver_from_set(from);
+    if (from != SAVER_OWN) { /* what plays elsewhere: its words, and the mark, or a picture from the card as ever */
+        saver_words(title, artist);
+        if (!saver_picture)
+            return;
+    } else if (lib->now_track() != saver_track)
         saver_follow();
     if (saver_shown)
         return;
@@ -17135,6 +17569,9 @@ void oasis_saver_raise(void) {
     const char *title;
     char artist[160];
     int album = now_playing(&title, artist, sizeof(artist));
+    char away_title[160], away_artist[160];
+    memset(&saver_rx, 0, sizeof(saver_rx));
+    saver_from = saver_away(away_title, sizeof(away_title), away_artist, sizeof(away_artist)); /* D409 */
     saver_picture = false;
     saver_album = -1;
     if (oasis.saver_pictures) {
@@ -17144,7 +17581,7 @@ void oasis_saver_raise(void) {
             saver_picture = true;
         }
     }
-    if (!saver_picture)
+    if (!saver_picture && saver_from == SAVER_OWN)
         saver_album = album;
     saver_album_shown = -1;
     saver_track = lib->now_track();
@@ -17172,11 +17609,16 @@ void oasis_saver_raise(void) {
         lv_obj_set_style_bg_grad_dir(band, LV_GRAD_DIR_VER, 0);
         lv_obj_set_style_bg_opa(band, LV_OPA_COVER, 0);
     }
+    saver_mark = NULL;
+    saver_mark_set(saver_from);
+    bool away = saver_from != SAVER_OWN;
+    snprintf(saver_said_title, sizeof(saver_said_title), "%s", away ? away_title : "\x01");
+    snprintf(saver_said_artist, sizeof(saver_said_artist), "%s", away ? away_artist : "");
     int y = saver_picture ? SCREEN_H - 260 : SCREEN_W + 20;
     saver_clock = label(saver, "", 32, y, (416 - WD), saver_clock_font(), 0xffffff);
-    lv_obj_t *name = label(saver, lib->now_track() >= 0 ? title : "", 32, y + 96, (416 - WD), bold, 0xffffff);
+    lv_obj_t *name = label(saver, away ? away_title : lib->now_track() >= 0 ? title : "", 32, y + 96, (416 - WD), bold, 0xffffff);
     lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
-    lv_obj_t *who = label(saver, artist, 32, y + 130, (416 - WD), normal, 0xd8dee8);
+    lv_obj_t *who = label(saver, away ? away_artist : artist, 32, y + 130, (416 - WD), normal, 0xd8dee8);
     lv_label_set_long_mode(who, LV_LABEL_LONG_DOT);
     saver_title = name;
     saver_artist = who;
@@ -17526,6 +17968,52 @@ static void finish_test_slide(void) {
         lv_refr_now(NULL);
     }
     assert(!slide_layer && !slide_settling);
+}
+/* Files' checks (D406): the row of that name in the folder shown, and opening it as a tap does. */
+static int test_files_at(const char *name) {
+    for (int f = 0; f < files_list.count; f++)
+        if (!strcmp(files_list.entries[f].name, name))
+            return f;
+    return -1;
+}
+/* A file of one byte at that place under the checks' card, its folders made. */
+static void test_files_put(const char *rel) {
+    extern const char *demo_files_root;
+    char p[700];
+    snprintf(p, sizeof(p), "%s/%s", demo_files_root, rel);
+    for (char *s = strchr(p + strlen(demo_files_root) + 1, '/'); s; s = strchr(s + 1, '/')) {
+        *s = 0;
+        mkdir(p, 0755);
+        *s = '/';
+    }
+    FILE *f = fopen(p, "wb");
+    assert(f);
+    fputc('x', f);
+    fclose(f);
+}
+static void test_files_open(const char *name) {
+    int at = test_files_at(name);
+    assert(at >= 0);
+    action(A_FILE_OPEN, at);
+    oasis_update(38);
+    finish_test_slide();
+    oasis_update(38);
+}
+/* The list at rest a while, and Files' work at rest done (D406). */
+static void test_files_settle(void) {
+    for (int t = 0; t < 12; t++) {
+        usleep((FILES_REST_EVERY_MS + 1) * 1000); /* a frame apart, as the work at rest runs once a frame */
+        lib_list_moved_ms = clock_ms() - 1000;
+        oasis_update(38);
+        lv_timer_handler();
+    }
+}
+static void test_files_top(void) {
+    action(A_NAV, NAV_FILES);
+    oasis_update(38);
+    finish_test_slide();
+    oasis_update(38);
+    assert(route.page == FILES && !route.id);
 }
 static int settle_taps; /* taps made while a slide settled (D404) */
 static void swipe_test_input(lv_indev_t *input, int x, int y, int dx, int dy) {
@@ -19076,6 +19564,161 @@ static int dac_words_cut(const char *prefix, void (*capture)(const char *)) {
     oasis_dac_get = kept_get;
     oasis.bottom_player = kept_bottom, oasis.home_player = kept_home;
     return cut;
+}
+/* The screensaver over what plays from elsewhere (D409): a phone over Bluetooth, its title and artist and no cover of
+ * this player's own, through a dropout, the next track, a phone that says nothing and one that goes; the receiver's page
+ * left; then a device playing through the USB DAC. A picture of each with the prefix, "" for the 480's own names. */
+static void saver_label_is(lv_obj_t *l, const char *text) {
+    lv_obj_update_layout(saver); /* as drawn: an ellipsis is worked out for the label's size */
+    if (strcmp(lv_label_get_text(l), text)) {
+        fprintf(stderr, "saver: \"%s\", not \"%s\"\n", lv_label_get_text(l), text);
+        assert(!"the screensaver's words");
+    }
+}
+static void saver_away_here(void (*capture)(const char *), const char *prefix) {
+    const OasisBtOps *kept_bt = oasis_bt;
+    bool (*kept_set)(bool) = oasis_dac_set;
+    void (*kept_get)(OasisDac *) = oasis_dac_get;
+    OasisDac kept_dac = fake_dac;
+    Route kept_route = route;
+    int kept_depth = depth;
+    bool kept_saver = oasis.saver, kept_pictures = oasis.saver_pictures;
+    char name[96];
+    const char *own_title;
+    char own_artist[160], own[200];
+    int own_album = now_playing(&own_title, own_artist, sizeof(own_artist));
+    snprintf(own, sizeof(own), "%s", lib->now_track() >= 0 ? own_title : "");
+    assert(own[0] && own_album >= 0); /* the player's own song, to be kept off the screen */
+    oasis.saver = true;
+    oasis.saver_pictures = false;
+    oasis_bt_demo_reset();
+    oasis_bt = &oasis_bt_demo;
+    oasis_bt_demo_receiver(BT_RX_READY, true);
+    depth = 0;
+    modal = NONE;
+    route = (Route){HOME, -1, 0, 0, 0};
+    render();
+    oasis_update(38);
+    action(A_BT_RECEIVER, 0);
+    oasis_update(38);
+    oasis_update(38);
+    assert(route.page == BT_RECEIVER && bt_receiving);
+    oasis_saver_raise();
+    for (int i = 0; i < 10; i++)
+        oasis_update(38);
+    assert(saver && saver_album < 0 && saver_album_shown < 0 && !saver_shown); /* no cover of this player's song */
+    assert(saver_from == SAVER_PHONE && saver_mark && lv_obj_get_child(saver, 1) != saver_mark); /* a mark in its place */
+    saver_label_is(saver_title, "Teardrop");
+    saver_label_is(saver_artist, "Massive Attack");
+    lv_refr_now(NULL);
+    snprintf(name, sizeof(name), "%s%ssaver-phone.ppm", prefix, prefix[0] ? "-" : "");
+    capture(name);
+    /* A dropout: the title blank while no frames come, as Sonix's receiver has it. Nothing on the screen changes. */
+    oasis_bt_demo_receiver_track(true, false, "", "");
+    for (int i = 0; i < 10; i++) {
+        lv_tick_inc(400);
+        oasis_update(38);
+        saver_label_is(saver_title, "Teardrop");
+        saver_label_is(saver_artist, "Massive Attack");
+    }
+    /* Back, on the next track: followed. */
+    oasis_bt_demo_receiver_track(true, true, "Inertia Creeps", "Massive Attack");
+    oasis_update(38);
+    saver_label_is(saver_title, "Inertia Creeps");
+    /* Playing and saying nothing: the last title for a moment, then the phone's name. */
+    oasis_bt_demo_receiver_track(true, true, "", "");
+    lv_tick_inc(1000);
+    oasis_update(38);
+    saver_label_is(saver_title, "Inertia Creeps");
+    lv_tick_inc(3000);
+    oasis_update(38);
+    saver_label_is(saver_title, "iPhone");
+    saver_label_is(saver_artist, "");
+    assert(saver_album < 0 && !saver_shown);
+    lv_refr_now(NULL);
+    snprintf(name, sizeof(name), "%s%ssaver-phone-name.ppm", prefix, prefix[0] ? "-" : "");
+    capture(name);
+    /* The phone goes: held a moment, then this player's own song and its cover again. */
+    oasis_bt_demo_receiver_track(false, false, "", "");
+    lv_tick_inc(1000);
+    oasis_update(38);
+    saver_label_is(saver_title, "iPhone");
+    lv_tick_inc(3000);
+    oasis_update(38);
+    saver_label_is(saver_title, own);
+    saver_label_is(saver_artist, own_artist);
+    for (int i = 0; i < 40 && !saver_shown; i++)
+        oasis_update(38);
+    assert(saver_album == own_album && saver_album_shown == own_album && saver_shown && saver_from == SAVER_OWN && !saver_mark);
+    saver_dismiss();
+    for (int i = 0; i < 6; i++)
+        oasis_update(38);
+    /* A phone playing again, under a picture from the card: the picture, with the phone's words and no mark. */
+    oasis_bt_demo_receiver(BT_RX_READY, true);
+    oasis_update(38);
+    oasis_update(38);
+    demo_saver_pictures = oasis.saver_pictures = true;
+    oasis_saver_raise();
+    for (int i = 0; i < 10 && !saver_shown; i++)
+        oasis_update(38);
+    assert(saver_picture && saver_shown && saver_from == SAVER_PHONE && !saver_mark && saver_album < 0);
+    saver_label_is(saver_title, "Teardrop");
+    saver_dismiss();
+    demo_saver_pictures = oasis.saver_pictures = false;
+    for (int i = 0; i < 6; i++)
+        oasis_update(38);
+    /* And the page left: this player's own song from the start. */
+    oasis_saver_raise();
+    oasis_update(38);
+    saver_label_is(saver_title, "Teardrop");
+    saver_dismiss();
+    oasis_update(38);
+    action(A_BACK, 0);
+    for (int i = 0; i < 6; i++)
+        oasis_update(38);
+    assert(route.page != BT_RECEIVER && !bt_receiving);
+    oasis_saver_raise();
+    oasis_update(38);
+    saver_label_is(saver_title, own);
+    saver_dismiss();
+    for (int i = 0; i < 6; i++)
+        oasis_update(38);
+    /* DAC mode (D397): USB DAC and what it is doing, the rate once a device plays; off, this player's own again. */
+    oasis_dac_set = fake_dac_set;
+    oasis_dac_get = fake_dac_get;
+    fake_dac = (OasisDac){.active = true};
+    oasis_saver_raise();
+    oasis_update(38);
+    assert(saver && saver_album < 0 && saver_album_shown < 0 && !saver_shown && saver_from == SAVER_DAC && saver_mark);
+    saver_label_is(saver_title, "USB DAC");
+    saver_label_is(saver_artist, "Waiting");
+    fake_dac.streaming = true;
+    fake_dac.rate = 96000;
+    oasis_update(38);
+    saver_label_is(saver_artist, "96 kHz");
+    lv_refr_now(NULL);
+    snprintf(name, sizeof(name), "%s%ssaver-dac.ppm", prefix, prefix[0] ? "-" : "");
+    capture(name);
+    fake_dac = (OasisDac){0};
+    oasis_update(38);
+    saver_label_is(saver_title, own);
+    for (int i = 0; i < 40 && !saver_shown; i++)
+        oasis_update(38);
+    assert(saver_album == own_album && saver_shown && saver_from == SAVER_OWN && !saver_mark);
+    saver_dismiss();
+    for (int i = 0; i < 6; i++)
+        oasis_update(38);
+    fake_dac = kept_dac;
+    oasis_dac_set = kept_set;
+    oasis_dac_get = kept_get;
+    oasis_bt_demo_reset();
+    oasis_bt = kept_bt;
+    oasis.saver = kept_saver;
+    oasis.saver_pictures = kept_pictures;
+    route = kept_route;
+    depth = kept_depth;
+    render();
+    oasis_update(38);
 }
 static int words_in_full(void) {
     static const int pages[] = {SETTINGS,     CUSTOM_HOME, CUSTOM_MUSIC,        SET_MUSIC,       SET_PLAYBACK,
@@ -21366,6 +22009,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         render();
         oasis_update(38);
     }
+    saver_away_here(capture, ""); /* D409 */
     { /* The screensaver and the boot logo (D118). */
         Route kept_route = route;
         int kept_depth = depth;
@@ -24719,7 +25363,12 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             Model quick_copy;
             model_init(&quick_copy);
             assert(quick_copy.quick_count == 2);
-            prefs_read(&quick_copy, "version=7\nquick=5,17,13,1,2,3,4,6\nhome=0,16,7\n");
+            {
+                char unknown[80]; /* the first number no tile has yet, as a later build's would be (17 until D407) */
+                _Static_assert(QUICK_KINDS < NAV_COUNT, "a list's numbers are read up to NAV_COUNT");
+                snprintf(unknown, sizeof(unknown), "version=7\nquick=5,%d,13,1,2,3,4,6\nhome=0,16,7\n", QUICK_KINDS);
+                prefs_read(&quick_copy, unknown);
+            }
             assert(quick_copy.quick_count == 6 && quick_copy.quick[0] == QUICK_PEQ && quick_copy.quick[1] == QUICK_POWER &&
                    quick_copy.quick[5] == QUICK_EQ && quick_copy.home[1] == NAV_PEQ);
             prefs_read(&quick_copy, "quick=\n");
@@ -25273,6 +25922,232 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                 action(A_PLAYLIST_FILES, FILES_OWN);
                 assert(!oasis.files_own);
                 render();
+                /* D406: a file's album, and a cover from the card's cache alone */
+                {
+                    char p[600];
+                    snprintf(p, sizeof(p), "%s/Album/01 Song.flac", demo_files_root);
+                    assert(lib->file_album(p) == 0);
+                    snprintf(p, sizeof(p), "%s/Album/liner.txt", demo_files_root);
+                    assert(lib->file_album(p) == -1);
+                    snprintf(p, sizeof(p), "%s/Many/045.flac", demo_files_root);
+                    assert(lib->file_album(p) == 2);
+                    snprintf(p, sizeof(p), "%s/Podcast/Show/ep.mp3", demo_files_root);
+                    assert(lib->file_album(p) == -1);
+                    assert(lib->cover_cached(0, 40) != NULL);
+                    lib_demo_uncached_album = 1;
+                    assert(lib->cover_cached(1, 40) == NULL && !lib->cover_none(1, 40));
+                    lib->cover_release(1, 40);
+                    lib_demo_uncached_album = -1;
+                    assert(lib->cover_cached(1, 40) != NULL); /* the cache has it now */
+                    lib->cover_release(1, 40);
+                    lib->cover_release(0, 40);
+                }
+                /* D406: lyrics and pictures in Files, listed unless switched off; listed while a picture is chosen. Its
+                 * own folder, Covers, as earlier checks have moved Album and Many about. */
+                {
+                    const char *const PUT406[] = {"Covers/One/a.flac", "Covers/One/b.flac", "Covers/One/cover.jpg",
+                                                  "Covers/One/a.lrc",  "Covers/One/notes.txt", "Covers/Pics/only.jpg"};
+                    for (size_t k = 0; k < sizeof(PUT406) / sizeof(PUT406[0]); k++)
+                        test_files_put(PUT406[k]);
+                    assert(oasis.files_extras); /* on unless changed */
+                    test_files_top();
+                    test_files_open("Covers");
+                    test_files_open("One");
+                    assert(find_text(root, "cover.jpg") && find_text(root, "a.lrc"));
+                    action(A_PLAYLIST_FILES, FILES_EXTRAS);
+                    oasis_update(38);
+                    render();
+                    assert(!oasis.files_extras && !find_text(root, "cover.jpg") && !find_text(root, "a.lrc") &&
+                           find_text(root, "a.flac") && find_text(root, "notes.txt") && files_list.count == 3);
+                    test_files_top();
+                    test_files_open("Covers");
+                    test_files_open("Pics");
+                    assert(!files_list.count && find_text(root, "Nothing shown here") &&
+                           find_text(root, "Lyrics and pictures are hidden. Music settings, Browsing."));
+                    capture("files-hidden.ppm");
+                    /* choosing a playlist's picture: the picture is listed, and can be taken */
+                    int one = lib->at(LIST_PLAYLISTS, -1, 0);
+                    assert(one >= 0);
+                    context = (Item){ITEM_PLAYLIST, one};
+                    cover_pick_start();
+                    finish_test_slide();
+                    oasis_update(38);
+                    assert(cover_pick == one && route.page == FILES && !route.id);
+                    test_files_open("Covers");
+                    test_files_open("Pics");
+                    assert(cover_pick == one && test_files_at("only.jpg") >= 0 && !find_text(root, "Nothing shown here"));
+                    tap_text("Cancel");
+                    finish_test_slide();
+                    oasis_update(38);
+                    assert(cover_pick == -1 && lib->playlist_cover(one) == PLAYLIST_COVER_DEFAULT);
+                    /* kept with the settings, and a file without it reads as on */
+                    static char kept_extras[16384];
+                    prefs_write(&oasis, kept_extras, sizeof(kept_extras));
+                    Model read_back;
+                    model_init(&read_back);
+                    prefs_read(&read_back, kept_extras);
+                    assert(!read_back.files_extras);
+                    model_init(&read_back);
+                    prefs_read(&read_back, "version=1\n");
+                    assert(read_back.files_extras);
+                    action(A_PLAYLIST_FILES, FILES_EXTRAS);
+                    assert(oasis.files_extras);
+                    action(A_PAGE, SET_MUSIC);
+                    oasis_update(38);
+                    finish_test_slide();
+                    oasis_update(38);
+                    assert(find_text(root, "Lyrics and pictures in Files") && find_text(root, ".lrc files and JPEG, PNG and GIF pictures"));
+                }
+                /* D406: covers on song rows, from the library's covers, looked up and bound only at rest, held only near
+                 * the screen, none while ticking, and a page out of sight for Back's gesture leaving them as they were */
+                {
+                    test_files_top();
+                    test_files_open("Covers");
+                    test_files_open("One");
+                    test_files_settle();
+                    int song = test_files_at("a.flac"), text = test_files_at("notes.txt");
+                    assert(song >= 0 && text >= 0 && files_art.count == files_list.count);
+                    assert(files_art.album[song] == 1 && files_art.held[song] && files_art.tile[song] &&
+                           !lv_obj_is_hidden(files_art.tile[song]) && lv_image_get_src(files_art.tile[song]));
+                    assert(files_art.album[text] == FILES_ALBUM_UNKNOWN && !files_art.held[text] && !files_art.tile[text]); /* never looked up */
+                    lv_obj_update_layout(files_art.row[song]);
+                    assert(lv_obj_get_width(files_art.tile[song]) == 40 && lv_obj_get_height(files_art.row[song]) == 76);
+                    capture("files-covers.ppm");
+                    /* no look in a frame where the list moved */
+                    int calls = lib_demo_file_album_calls;
+                    render(); /* drawn again: its albums looked up anew */
+                    assert(!files_covers_held() && files_art.album[test_files_at("a.flac")] == FILES_ALBUM_UNKNOWN);
+                    lib_list_moved_ms = clock_ms(); /* as a scroll stamps it */
+                    oasis_update(38);
+                    assert(lib_demo_file_album_calls == calls && !files_covers_held());
+                    /* not in the cache: the icon stays, no "none", and the cover comes once the cache has it */
+                    lib_demo_uncached_album = 1;
+                    test_files_settle();
+                    song = test_files_at("a.flac");
+                    assert(files_art.album[song] == 1 && lv_obj_is_hidden(files_art.tile[song]) &&
+                           !lib->cover_none(1, 40));
+                    lib_demo_uncached_album = -1;
+                    files_art.retried_ms = clock_ms() - FILES_COVER_RETRY_MS - 1;
+                    test_files_settle();
+                    assert(!lv_obj_is_hidden(files_art.tile[song]));
+                    /* a long folder: covers held near the screen alone, bound again without new looks */
+                    for (int k = 0; k < 200; k++) {
+                        char name[64];
+                        snprintf(name, sizeof(name), "Covers/Long/%03d.flac", k);
+                        test_files_put(name);
+                    }
+                    action(A_BACK, 0);
+                    finish_test_slide();
+                    oasis_update(38);
+                    test_files_open("Long");
+                    test_files_settle();
+                    assert(files_art.held[0] && files_covers_held() <= FILES_COVERS_MAX);
+                    lib_list_moved_ms = 0;
+                    lv_obj_scroll_to_y(body, LV_COORD_MAX, LV_ANIM_OFF);
+                    assert(lib_list_moved_ms); /* Files' scroll says the list moved */
+                    test_files_settle();
+                    lv_obj_scroll_to_y(body, LV_COORD_MAX, LV_ANIM_OFF);
+                    test_files_settle();
+                    assert(files_covers_held() > 0 && files_covers_held() <= FILES_COVERS_MAX && !files_art.held[0] &&
+                           files_built > 60);
+                    calls = lib_demo_file_album_calls;
+                    lv_obj_scroll_to_y(body, 0, LV_ANIM_OFF);
+                    test_files_settle();
+                    assert(files_art.held[0] && lib_demo_file_album_calls == calls);
+                    /* Review (D406): scrolled up a screen and a half from the middle, every row on the screen has its
+                     * cover, the ones above it waiting rather than the screen's */
+                    bool kept_bottom = oasis.bottom_player;
+                    oasis.bottom_player = false; /* a taller list: more rows near the screen than covers held */
+                    render();
+                    for (int y = 0; y <= 100 * 76; y += lv_obj_get_height(body)) { /* walked down a screen at a time */
+                        lv_obj_scroll_to_y(body, y, LV_ANIM_OFF);
+                        test_files_settle();
+                    }
+                    lv_obj_scroll_to_y(body, 100 * 76, LV_ANIM_OFF);
+                    test_files_settle();
+                    lv_obj_scroll_to_y(body, 100 * 76 - lv_obj_get_height(body) * 3 / 2, LV_ANIM_OFF);
+                    test_files_settle();
+                    test_files_settle();
+                    for (int i = 0; i < files_built && i < files_art.count; i++)
+                        if (files_row_shown(i))
+                            assert(files_art.album[i] >= 0 && files_art.held[i] && !lv_obj_is_hidden(files_art.tile[i]));
+                    assert(lv_obj_get_height(body) * 3 / 76 > FILES_COVERS_MAX); /* the case the check is for */
+                    oasis.bottom_player = kept_bottom;
+                    /* Review (D406): the main loop asks twice a frame; the looks are FILES_LOOKUPS a frame, not a call */
+                    render();
+                    lib_list_moved_ms = clock_ms() - 1000;
+                    calls = lib_demo_file_album_calls;
+                    usleep((FILES_REST_EVERY_MS + 1) * 1000);
+                    files_covers_rest(false);
+                    files_covers_rest(false);
+                    assert(lib_demo_file_album_calls - calls == FILES_LOOKUPS);
+                    lv_obj_scroll_to_y(body, 0, LV_ANIM_OFF);
+                    test_files_settle();
+                    /* ticking: tick boxes in the covers' place and none held; back again after */
+                    lv_obj_send_event(files_art.row[1], LV_EVENT_LONG_PRESSED, NULL);
+                    oasis_update(38);
+                    assert(files_ticking() && !files_covers_held() && !files_art.tile[1]);
+                    action(A_FILE_OPEN, FILE_OP_TICK_ALL);
+                    oasis_update(38);
+                    action(A_FILE_OPEN, FILE_OP_TICK_END);
+                    oasis_update(38);
+                    test_files_settle();
+                    assert(!files_ticking() && files_art.held[0]);
+                    /* Back's picture of the folder above: the page's own covers as they were */
+                    FilesArt before = files_art;
+                    int held = files_covers_held();
+                    if (back_preview) {
+                        lv_draw_buf_destroy(back_preview);
+                        back_preview = NULL;
+                    }
+                    prepare_back_preview();
+                    assert(back_preview && files_art.album == before.album && files_art.tile == before.tile &&
+                           files_covers_held() == held && route.page == FILES);
+                    /* leaving Files lets every cover go */
+                    action(A_HOME, 0);
+                    oasis_update(38);
+                    finish_test_slide();
+                    oasis_update(38);
+                    assert(!files_covers_held() && !files_art.count);
+                }
+                /* D406: a folder whose first and last songs are one album shows its cover; an artist's folder, a folder
+                 * of mixed songs and one with no songs keep the folder's icon; none while a move finds its folder */
+                {
+                    test_files_put("Covers/Mixed/a.flac");
+                    test_files_put("Covers/Mixed/b.flac");
+                    test_files_put("Covers/Artist/Inner/x.txt");
+                    test_files_top();
+                    test_files_open("Covers");
+                    test_files_settle();
+                    int one = test_files_at("One"), mixed = test_files_at("Mixed"), artist = test_files_at("Artist"),
+                        pics = test_files_at("Pics"), long_one = test_files_at("Long");
+                    assert(one >= 0 && mixed >= 0 && artist >= 0 && pics >= 0 && long_one >= 0);
+                    assert(files_art.album[one] == 1 && files_art.held[one] && !lv_obj_is_hidden(files_art.tile[one]));
+                    assert(files_art.album[mixed] == -1 && !files_art.held[mixed]);
+                    assert(files_art.album[artist] == -1 && !files_art.held[artist]);
+                    assert(files_art.album[pics] == -1 && files_art.album[long_one] == -1); /* Long: 000 and 199 differ */
+                    lv_obj_update_layout(files_art.row[one]);
+                    assert(lv_obj_get_height(files_art.row[one]) == 64); /* a folder's row, as it was */
+                    capture("files-folder-covers.ppm");
+                    /* finding a folder for a move: the folders are what is chosen, and keep their icons */
+                    snprintf(file_moving, sizeof(file_moving), "%s/Covers/Pics/only.jpg", demo_files_root);
+                    file_moving_dir = false;
+                    render();
+                    test_files_settle();
+                    assert(files_moving_shown() && !files_art.held[test_files_at("One")] &&
+                           files_art.album[test_files_at("One")] == FILES_ALBUM_UNKNOWN);
+                    file_moving[0] = 0;
+                    render();
+                    test_files_settle();
+                    assert(files_art.held[test_files_at("One")]);
+                }
+                /* D406 ends: Covers goes, so the checks after see the card as they did */
+                {
+                    char covers[600];
+                    snprintf(covers, sizeof(covers), "%s/Covers", demo_files_root);
+                    files_delete(covers);
+                    test_files_top();
+                }
                 /* Into the card's own folders (D321): offered for what is in none of them, the folder made, the
                  * music's scan of where it was, then the books' own; refused where the name is taken; and none
                  * offered on one of the three itself. */
@@ -27468,6 +28343,69 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                 memcpy(oasis.quick, kept_quick, sizeof(kept_quick));
                 oasis.quick_count = kept_quick_count;
             }
+            { /* Shuffle albums (D407): a switch of its own under Playback, a tile for the pull-down; turning it on moves
+               * nothing that plays or is queued. Play a random album in an artist's menu, not an album's. */
+                route = (Route){SET_MUSIC, -1, 0, 0, 0};
+                render();
+                oasis_update(38);
+                assert(find_text(root, "Shuffle albums") && find_text(root, "Next album or folder plays at random."));
+                lib->play((Item){ITEM_ALBUM, 1}, 2);
+                int was_count = lib->queue_count(), was_current = lib->queue_current(), was_track = lib->now_track();
+                action(A_PLAY_SWITCH, PLAY_SHUFFLE_ALBUMS);
+                oasis_update(38);
+                assert(lib->play_setting(PLAY_SHUFFLE_ALBUMS) == 1 && lib->queue_count() == was_count &&
+                       lib->queue_current() == was_current && lib->now_track() == was_track);
+                capture("music-settings-shuffle-albums.ppm");
+                int kept_quick[QUICK_MAX], kept_quick_count = oasis.quick_count;
+                memcpy(kept_quick, oasis.quick, sizeof(kept_quick));
+                oasis.quick_count = 0;
+                oasis.quick[oasis.quick_count++] = QUICK_SETTINGS;
+                oasis.quick[oasis.quick_count++] = QUICK_SHUFFLE_ALBUMS;
+                modal = SHADE;
+                render();
+                oasis_update(38);
+                finish_test_shade();
+                lv_obj_t *word = find_text(sheet, "Shuffle albums");
+                assert(word && lv_obj_get_style_border_width(lv_obj_get_parent(word), 0) == 2); /* on: ringed (D173) */
+                capture("shade-shuffle-albums.ppm");
+                action(A_PLAY_SWITCH, PLAY_SHUFFLE_ALBUMS);
+                oasis_update(38);
+                word = find_text(sheet, "Shuffle albums");
+                assert(modal == SHADE && lib->play_setting(PLAY_SHUFFLE_ALBUMS) == 0 && word &&
+                       lv_obj_get_style_border_width(lv_obj_get_parent(word), 0) == 0);
+                action(A_CLOSE, 0);
+                oasis_update(38);
+                finish_test_shade();
+                memcpy(oasis.quick, kept_quick, sizeof(kept_quick));
+                oasis.quick_count = kept_quick_count;
+                bool kept_shuffle;
+                int kept_repeat;
+                lib->modes(&kept_shuffle, &kept_repeat);
+                lib->set_modes(true, kept_repeat);
+                route = (Route){ALBUMS, 1, 0, 0, 0};
+                render();
+                oasis_update(38);
+                action(A_CONTEXT, packed((Item){ITEM_ARTIST, 1}));
+                oasis_update(38);
+                assert(modal == CONTEXT && find_text(sheet, "Play a random album"));
+                capture("artist-menu-random-album.ppm");
+                tap_text("Play a random album");
+                oasis_update(38);
+                bool shuffle_now;
+                int repeat_now;
+                lib->modes(&shuffle_now, &repeat_now);
+                assert(route.page == PLAYER && modal == NONE && !shuffle_now && lib->queue_current() == 0 &&
+                       library[tracks[lib->now_track()].album].artist == 1);
+                action(A_CONTEXT, packed((Item){ITEM_ALBUM, 1}));
+                oasis_update(38);
+                assert(modal == CONTEXT && !find_text(sheet, "Play a random album"));
+                action(A_CLOSE, 0);
+                oasis_update(38);
+                lib->set_modes(kept_shuffle, kept_repeat);
+                route = (Route){SET_MUSIC, -1, 0, 0, 0};
+                render();
+                oasis_update(38);
+            }
             oasis_alone = false; /* a guest starts at SonixOS's level: no such row */
             render();
             oasis_update(38);
@@ -28636,6 +29574,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         }
         list_changes_here(capture, "ap80"); /* D266, D267 */
         episodes_and_covers_here(capture, "ap80"); /* D280, D281 */
+        saver_away_here(capture, "ap80"); /* D409 */
         screen_pass("OASIS_AP80_PASS", "ap80pass", "AP80_PASS", capture);
         oasis.large_controls = kept_large;
         oasis.home_wall = kept_wall;

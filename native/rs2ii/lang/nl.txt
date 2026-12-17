@@ -1578,3 +1578,10 @@
 1656=Oasis controleert exFAT- en FAT32-kaarten. Controleer deze op een computer.
 1657=Deze speler heeft niet genoeg geheugen om zo'n grote kaart te controleren. Controleer hem op een computer.
 1658=Laad de speler eerst op tot 50%, of tot 20% met de kabel erin.
+1659=Albums shuffelen
+1660=Het volgende album of de volgende map speelt willekeurig.
+1661=Willekeurig album afspelen
+1662=Songteksten en afbeeldingen in Bestanden
+1663=.lrc-bestanden en JPEG-, PNG- en GIF-afbeeldingen
+1664=Hier wordt niets getoond
+1665=Songteksten en afbeeldingen zijn verborgen. Muziekopties, Bladeren.

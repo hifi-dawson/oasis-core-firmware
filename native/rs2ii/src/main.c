@@ -420,6 +420,12 @@ int main(int argc, char **argv) {
         if (!ahead)
             return 1;
         oasis_backend_test(capture, gui_post_service);
+        if (getenv("OASIS_CHECK_SHUFFLE")) { /* D407: the PC's made-up card alone, as it moves the queue (tools/pc-timing) */
+            bool shuffle = lib_sonix_shuffle_selftest();
+            printf("OASIS_SHUFFLE_OK %d\n", shuffle);
+            if (!shuffle)
+                return 1;
+        }
         bool books = lib_sonix_books_selftest(data);
         printf("OASIS_BOOKS_OK %d\n", books);
         bool podcasts = lib_sonix_podcasts_selftest(data);

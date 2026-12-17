@@ -143,6 +143,8 @@ Source: oasis-core, read 2026-11-14 from the C source, not only the docs.
 | Resume where you left off | setting | on/off; on | yes | yes | yes | yes | yes | D168 |
 | Albums play in order | setting | on/off; on | yes | yes | yes | yes | yes | D128 |
 | Stay paused when skipping | setting | on/off; on | yes | yes | yes | yes | yes | D128 |
+| Shuffle albums | setting | on/off; off | untested | untested | untested | untested | untested | Music settings › Playback, "Next album or folder plays at random."; the engine's `player.shuffle_albums`. An album's or a Files folder's end, or Next on its last track, starts another at random, each once a round; Previous in the first 3 s of its first track goes back. A pull-down tile too. D407, not yet on a player |
+| Play a random album | feature | — | untested | untested | untested | untested | untested | In an artist's menu (the Albums list and a genre have none). D407 |
 | Volume at start | setting | Last used, 10, 20, 30, 40, 50 %; Last used | yes | yes | yes | yes | yes | Music settings › Volume; Oasis alone only. D168 |
 | Replay gain mode | setting | Off / Track / Album / Track when shuffled; engine's default | yes | yes | yes | yes | yes | Replay gain page, with a Pre-amp of -12 to +12 dB. D114, D149, D287 |
 | Measure while charging | setting | on/off; off | yes | yes | yes (a WAV too, D239) | untested | untested | D148; tried on RS2 II and R1. Off at first since D378 (2026-12-13), a saved setting kept; the new default not tried on a player |
@@ -256,7 +258,7 @@ Source: oasis-core, read 2026-11-14 from the C source, not only the docs.
 | Volume in the status bar | setting | on/off; on | yes | yes | yes | yes | yes | D146 |
 | Time in the status bar | setting | on/off; on | yes | yes | yes | yes | yes | D146 |
 | Battery display | setting | Icon and percent / Icon / Percent / Hidden; Icon and percent | yes | yes | yes | yes | yes | Battery and power. D66 |
-| Quick controls (pull-down tiles) | setting | up to 6 of: Now Playing, Up next, Theme, Settings, Equalizer, PEQ, MSEB, Key lock, USB DAC, Share the card, Search, Darwin, Files, Power menu, Wi-Fi, Bluetooth, Line out; default Theme, Settings (+ Wi-Fi, Bluetooth where `radios`) | yes | yes | yes | yes | yes (no USB DAC tile works) | `QUICK_ITEMS`, `quick_works()`. D84, D167, D173 |
+| Quick controls (pull-down tiles) | setting | up to 6 of: Now Playing, Up next, Theme, Settings, Equalizer, PEQ, MSEB, Key lock, USB DAC, Share the card, Search, Darwin, Files, Power menu, Wi-Fi, Bluetooth, Line out, Shuffle albums (D407); default Theme, Settings (+ Wi-Fi, Bluetooth where `radios`) | yes | yes | yes | yes | yes (no USB DAC tile works) | `QUICK_ITEMS`, `quick_works()`. D84, D167, D173 |
 | Brightness and gain in the pull-down | feature | — | yes | yes | yes (D236) | yes | yes | D11 to D14 |
 | Cover wall settings | setting | see Home | yes | yes | yes | yes | yes | Covers change: Automatic (5 s), 2 to 30 s, on Customize Home. D284 |
 | Language | setting | English + 中文, Čeština, Deutsch, Español, Français, Italiano, 日本語, Nederlands, Polski, Português (Brasil), Русский; English | yes | yes | yes | yes | yes | D119. Machine-written, unread by native speakers |

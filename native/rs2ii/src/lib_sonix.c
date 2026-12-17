@@ -149,6 +149,19 @@ static int intern(Table *t, const char *key, bool *fresh) {
     return id;
 }
 static Row *row(Table *t, int id) { return id >= 0 && id < t->count ? &t->rows[id] : NULL; }
+/* The id of `key` if the table has it, never making one (D406). */
+static int table_find(const Table *t, const char *key) {
+    if (!t->slot_cap || !key)
+        return -1;
+    uint32_t i = hash(key) & (uint32_t)(t->slot_cap - 1);
+    while (t->slots[i]) {
+        int id = t->slots[i] - 1;
+        if (!strcmp(t->rows[id].key, key))
+            return id;
+        i = (i + 1) & (uint32_t)(t->slot_cap - 1);
+    }
+    return -1;
+}
 /* The library's generation: one more each time a scan has changed it (D60).
  * An album or track row from an older one is read again the next time a list
  * hands it over, so a retagged track or a moved album shows what it is now;
@@ -1218,6 +1231,12 @@ static int play_setting(int which) {
                                                          : 0;
     case PLAY_REMOTE: /* D390: HiBy's module for them, off until told to be on */
         return headset_supported() ? headset_controls_enabled() : -1;
+    case PLAY_SHUFFLE_ALBUMS: /* D407: the engine's own key, player.shuffle_albums */
+#ifdef DEVICE_STATE_HAS_SHUFFLE_ALBUMS
+        return device_state_shuffle_albums();
+#else
+        return -1;
+#endif
     default:
         return 0;
     }
@@ -1257,6 +1276,11 @@ static void play_setting_set(int which, int value) {
         return;
     case PLAY_REMOTE: /* D390: kept, and the module told at once; headset_init() tells it at each start */
         headset_set_controls_enabled(value != 0);
+        return;
+    case PLAY_SHUFFLE_ALBUMS: /* D407: kept at once; what plays and what is queued are left as they are */
+#ifdef DEVICE_STATE_HAS_SHUFFLE_ALBUMS
+        device_state_set_shuffle_albums(value != 0);
+#endif
         return;
     default:
         return;
@@ -2542,6 +2566,7 @@ bool lib_sonix_playlist_selftest(void) {
 typedef struct {
     bool used, ready, failed, queued;
     bool decode; /* not in the card's cache: waits for the list to stop (D49, D303) */
+    bool cache_only, missed; /* Files' (D406): from the card's cache alone; looked for there and not found */
     int album, size, refs;
     unsigned last;
     char *path;
@@ -2707,12 +2732,23 @@ static void *cover_thread(void *arg) {
         snprintf(path, sizeof(path), "%s", next->path);
         int size = next->size;
         bool own_picture = LIB_ART_IS_PLAYLIST(next->album); /* a playlist's (D267): its file, no thumbnail cache */
+        bool cached_only = next->cache_only;
         pthread_mutex_unlock(&cover_lock);
         cover_image_t image;
         memset(&image, 0, sizeof(image));
         uint64_t t0 = perf_now();
         bool ok;
-        if (moving) { /* no decode, so not one at a time with them: the cache keeps its own lock */
+        if (cached_only) { /* Files' (D406): the card's cache or nothing, moving or not; never a decode */
+            ok = !own_picture && cover_from_cache(path, size, &image);
+            if (!ok) {
+                pthread_mutex_lock(&cover_lock);
+                if (next->cache_only) { /* missed, not failed: nothing to say, and asked again it is looked for again */
+                    next->queued = false;
+                    next->missed = true;
+                } /* else asked for in the meantime as a cover to be made: left queued for that */
+                continue;
+            }
+        } else if (moving) { /* no decode, so not one at a time with them: the cache keeps its own lock */
             ok = !own_picture && cover_from_cache(path, size, &image);
             if (!ok) { /* queued still, so its slot is kept: taken again once the list stops */
                 pthread_mutex_lock(&cover_lock);
@@ -2743,7 +2779,9 @@ static void *cover_thread(void *arg) {
     }
     return NULL;
 }
-static const lv_image_dsc_t *cover(int album, int size) {
+/* cached: Files' (D406), from the card's cache alone. A slot nobody else holds takes what this request is; one held
+ * as a cover to be made stays that, and a cover to be made asked for a slot held cache-only makes it one. */
+static const lv_image_dsc_t *cover_ask(int album, int size, bool cached) {
     char picture[640];
     const char *path = NULL;
     if (LIB_ART_IS_PLAYLIST(album)) { /* a playlist's chosen picture (D267) */
@@ -2762,8 +2800,13 @@ static const lv_image_dsc_t *cover(int album, int size) {
     for (int i = 0; i < COVERS && !c; i++)
         if (covers[i].used && covers[i].album == album && covers[i].size == size)
             c = &covers[i];
+    if (c && (!c->refs || !cached)) {
+        c->cache_only = cached;
+        if (!cached)
+            c->missed = false;
+    }
     if (!c && (c = cover_slot())) {
-        *c = (Cover){.used = true, .album = album, .size = size};
+        *c = (Cover){.used = true, .album = album, .size = size, .cache_only = cached};
         if (path) {
             c->path = copy(path);
             c->queued = true;
@@ -2785,6 +2828,8 @@ static const lv_image_dsc_t *cover(int album, int size) {
     pthread_mutex_unlock(&cover_lock);
     return image;
 }
+static const lv_image_dsc_t *cover(int album, int size) { return cover_ask(album, size, false); }
+static const lv_image_dsc_t *cover_cached(int album, int size) { return cover_ask(album, size, true); }
 static void cover_release(int album, int size) {
     pthread_mutex_lock(&cover_lock);
     for (int i = 0; i < COVERS; i++)
@@ -5510,6 +5555,13 @@ static bool play_list(ListKind kind, int owner, int position) {
         return false;
     library_index_t *clone = library_index_clone(l->ix);
     bool ok = clone && device_state_play_index(clone, position);
+#ifdef DEVICE_STATE_HAS_SHUFFLE_ALBUMS
+    /* D407: an album's queue says which album it is, as Sonix's own pages say it, so Shuffle albums can go on from it.
+     * Every other queue starts with none (playlist_clear). */
+    Row *album = kind == LIST_ALBUM_TRACKS ? row(&albums_table, owner) : NULL;
+    if (ok && album)
+        playlist_set_album(album->key);
+#endif
     refresh_soon();
     return ok;
 }
@@ -5527,6 +5579,15 @@ static bool play(Item item, int index) {
                                                      LIBRARY_ORDER_ALBUM, false)
                                 : NULL;
         bool ok = ix && device_state_play_index(ix, index);
+#ifdef DEVICE_STATE_HAS_SHUFFLE_ALBUMS
+        /* D407: an artist's albums one after another end on the last of them, which Shuffle albums goes on from. */
+        char last[512];
+        int t, a;
+        Row *album;
+        if (ok && playlist_path_at(playlist_count() - 1, last, sizeof(last)) && (t = track_id(last, NULL, NULL)) >= 0 &&
+            (a = track_album(t)) >= 0 && (album = row(&albums_table, a)))
+            playlist_set_album(album->key);
+#endif
         refresh_soon();
         return ok;
     }
@@ -5547,6 +5608,57 @@ static bool play(Item item, int index) {
         return false;
     }
     return false;
+}
+/* Play a random album (D407): the engine's own, which keeps the list for the albums after it while Shuffle albums is on
+ * (device_state_play_random_album). The list as its page has it: an artist's albums as album artist, else those their
+ * tracks are on; a genre's. */
+static bool play_random_album(ListKind kind, int owner) {
+#ifdef DEVICE_STATE_HAS_SHUFFLE_ALBUMS
+    if (dac_owns_output())
+        return false;
+    library_filter_t filter = LIBRARY_FILTER_NONE;
+    const char *value = NULL;
+    Row *r = NULL;
+    if (kind == LIST_GENRE_ALBUMS && (r = row(&genres_table, owner)))
+        filter = LIBRARY_FILTER_GENRE;
+    else if (kind == LIST_ALBUMS && owner >= 0 && (r = row(&artists_table, owner)))
+        filter = LIBRARY_FILTER_ALBUM_ARTIST;
+    else if (kind != LIST_ALBUMS || owner >= 0)
+        return false;
+    value = r ? r->key : NULL;
+    library_index_t *ix = library_index_open(LIBRARY_LIST_ALBUMS, filter, value, LIBRARY_ORDER_DEFAULT, false);
+    int count = library_index_count(ix);
+    library_index_close(ix);
+    if (count <= 0 && filter == LIBRARY_FILTER_ALBUM_ARTIST) { /* a guest on others' records, as open_index has it */
+        filter = LIBRARY_FILTER_ARTIST;
+        ix = library_index_open(LIBRARY_LIST_ALBUMS, filter, value, LIBRARY_ORDER_DEFAULT, false);
+        count = library_index_count(ix);
+        library_index_close(ix);
+    }
+    if (count <= 0)
+        return false;
+    /* Never the album playing: the engine keeps out the one the queue says it is, so a queue that says none (a
+     * playlist, a track) is told the album of its track for the pick, and keeps its own word if nothing starts. */
+    char kept[256];
+    snprintf(kept, sizeof(kept), "%s", playlist_album());
+    Row *playing = now >= 0 ? row(&albums_table, track_album(now)) : NULL;
+    if (!kept[0] && playing)
+        playlist_set_album(playing->key);
+    bool shuffle;
+    int repeat;
+    modes(&shuffle, &repeat);
+    if (shuffle) /* from its first track, in order: Shuffle off, repeat as it was */
+        set_modes(false, repeat);
+    bool ok = device_state_play_random_album(filter, value);
+    if (!ok)
+        playlist_set_album(kept);
+    refresh_soon();
+    return ok;
+#else
+    (void)kind;
+    (void)owner;
+    return false;
+#endif
 }
 static bool toggle(void) {
     if (dac_owns_output())
@@ -5569,10 +5681,22 @@ static bool toggle(void) {
     return any;
 }
 bool device_state_step_paused(int direction); /* src/device_state_oasis.inc (D128) */
+#ifdef DEVICE_STATE_HAS_SHUFFLE_ALBUMS
+bool device_state_shuffle_back_ready(void); /* the same (D407) */
+#endif
 extern Model oasis;
 static void step(int direction) {
     if (dac_owns_output())
         return;
+#ifdef DEVICE_STATE_HAS_SHUFFLE_ALBUMS
+    /* D407: back to the album or folder before only in the first 3 seconds of this one's first track; later Previous
+     * starts the track again, as on the other Oasis Core players, rather than leaving the album. */
+    if (direction < 0 && state_file[0] && state.progress_current_secs > 3.0 && device_state_shuffle_back_ready()) {
+        device_state_seek(0);
+        refresh_soon();
+        return;
+    }
+#endif
     bool stay = oasis.skip_stays_paused && state_status == AUDIO_STATUS_PAUSED;
     if (stay && device_state_step_paused(direction)) {
         refresh_soon();
@@ -6216,6 +6340,15 @@ bool lib_sonix_open(const char *card_root, const char *data_dir) {
         data_dir = lib_sonix_fallback_dir;
         snprintf(art_note, sizeof(art_note), "%s/art.txt", data_dir);
     }
+#ifdef DEVICE_STATE_HAS_SHUFFLE_ALBUMS
+    /* D407: Sonix's "albums back to back" and "folders back to back", which Oasis has no switch for, never left on from
+     * SonixOS's settings: with albums' queues saying which album they are, one would carry an album on to the next by
+     * name with Shuffle albums off. */
+    if (device_state_album_chaining())
+        device_state_set_album_chaining(false);
+    if (device_state_folder_chaining())
+        device_state_set_folder_chaining(false);
+#endif
     rg_start(data_dir); /* D148: measured while charging, beside the library */
     podcasts_look(); /* what the computer has put there since */
     playlist_set_mode((playback_mode_t)config_get_int("player", "playback_mode", 0));
@@ -6556,6 +6689,22 @@ static int files_paths_moved(const char *from, const char *to) {
            to ? to : "(deleted)", playlists, favourites, plays, history, ratings, (unsigned)((perf_now() - t0) / 1000));
     return playlists + favourites + plays + history + ratings;
 }
+/* A file's album for Files' rows (D406): a track already read this generation from its row, anything else from the
+ * library's index as track_album() asks it. The file is not made a track: a folder of loose files does not grow the
+ * table. A cue sheet's tracks are filed under the sheet, so an image file beside one is not the library's. */
+static int file_album(const char *path) {
+    if (!path || !path[0] || strstr(path, "?track="))
+        return -1;
+    int t = table_find(&tracks_table, path);
+    if (t >= 0 && tracks_table.rows[t].gen == lib_gen)
+        return track_album(t);
+    char value[512];
+    uint64_t t0 = perf_now();
+    bool found = library_track_album_value(path, value, sizeof(value)) && value[0];
+    perf.albums++;
+    perf.album_us += perf_now() - t0;
+    return found ? album_id(value, path, NULL) : -1;
+}
 static bool file_play(const char *folder, const char *const *names, int count, int place) {
     if (dac_owns_output() || count <= 0 || place < 0 || place >= count)
         return false;
@@ -6572,6 +6721,12 @@ static bool file_play(const char *folder, const char *const *names, int count, i
     }
     if (whole)
         device_state_play_list((const char *const *)paths, count, place);
+#ifdef DEVICE_STATE_HAS_SHUFFLE_ALBUMS
+    /* D407: a folder's queue, not a hand-made one, so Shuffle albums can go on to another folder at its end. Its tracks
+     * are those right in it, in Files' order; Play next or Add to queue makes it hand-made again (playlist.c). */
+    if (whole)
+        playlist_set_custom(false);
+#endif
     for (int i = 0; i < count; i++)
         free(paths[i]);
     free(paths);
@@ -6873,6 +7028,213 @@ static int duplicate_group(int group, char *title, size_t title_size, char *arti
     return n;
 }
 
+#ifdef DEVICE_STATE_HAS_SHUFFLE_ALBUMS
+/* Shuffle albums' check (D407), on the PC's made-up card alone: the backend check with OASIS_CHECK_SHUFFLE set
+ * (tools/pc-timing). Oasis's own calls and the engine's, with no output opened, so the engine only moves its queue and
+ * nothing is heard; a track's end is device_state_advance_auto, as track_end() calls it. The engine's own lines
+ * ("album: on to", "folder: on to") go to the log beside these. */
+static int shuffle_album_now(void) { /* the album the queue says it is, -1 for none */
+    const char *a = playlist_album();
+    return a && a[0] ? album_id(a, NULL, NULL) : -1;
+}
+static bool shuffle_on_first(int album) { /* the album's first track, at the queue's top */
+    char path[512];
+    int first = album >= 0 ? at(LIST_ALBUM_TRACKS, album, 0) : -1;
+    return first >= 0 && playlist_current_index() == 0 && playlist_current_path(path, sizeof(path)) &&
+           !strcmp(path, tracks_table.rows[first].path);
+}
+static bool shuffle_on_last(int album) { /* its last track, at the queue's end */
+    char path[512];
+    int n = album >= 0 ? count(LIST_ALBUM_TRACKS, album) : 0, last = n > 0 ? at(LIST_ALBUM_TRACKS, album, n - 1) : -1;
+    return last >= 0 && playlist_current_index() == playlist_count() - 1 && playlist_current_path(path, sizeof(path)) &&
+           !strcmp(path, tracks_table.rows[last].path);
+}
+static void shuffle_to_end(void) { device_state_play_queue_index(playlist_count() - 1); }
+static void shuffle_folder_of(char *out, size_t size) {
+    char path[512] = "";
+    playlist_current_path(path, sizeof(path));
+    snprintf(out, size, "%s", path);
+    char *slash = strrchr(out, '/');
+    if (slash)
+        *slash = '\0';
+}
+static bool shuffle_play_folder(const char *folder) { /* as Files plays a folder from its first track */
+    DIR *d = opendir(folder);
+    if (!d)
+        return false;
+    char *names[256];
+    int n = 0;
+    struct dirent *e;
+    while (n < 256 && (e = readdir(d)))
+        if (e->d_name[0] != '.' && playlist_is_playable_file(e->d_name))
+            names[n++] = copy(e->d_name);
+    closedir(d);
+    for (int i = 1; i < n; i++) /* Files' order: by name */
+        for (int j = i; j > 0 && strcmp(names[j - 1], names[j]) > 0; j--) {
+            char *t = names[j];
+            names[j] = names[j - 1];
+            names[j - 1] = t;
+        }
+    bool ok = n > 0 && file_play(folder, (const char *const *)names, n, 0);
+    for (int i = 0; i < n; i++)
+        free(names[i]);
+    return ok;
+}
+static bool shuffle_selftest(void) {
+    int albums = count(LIST_ALBUMS, -1);
+    if (albums < 20) {
+        printf("OASIS_SHUFFLE skipped: %d albums\n", albums);
+        return true;
+    }
+    int failed = 0, kept_switch = play_setting(PLAY_SHUFFLE_ALBUMS), kept_repeat;
+    bool kept_shuffle;
+    modes(&kept_shuffle, &kept_repeat);
+#define SHUFFLE_CHECK(c, what)                                                                                                \
+    do {                                                                                                                       \
+        bool c_ = (c);                                                                                                         \
+        printf("OASIS_SHUFFLE %s %s\n", c_ ? "ok  " : "FAIL", what);                                                           \
+        failed += !c_;                                                                                                         \
+    } while (0)
+    int a0 = at(LIST_ALBUMS, -1, 0);
+    set_modes(false, REPEAT_OFF);
+    /* C1: off, an album runs out and stops, its queue the album, as before. */
+    play_setting_set(PLAY_SHUFFLE_ALBUMS, 0);
+    SHUFFLE_CHECK(play((Item){ITEM_ALBUM, a0}, 0) && shuffle_album_now() == a0, "an album's queue says which album it is");
+    shuffle_to_end();
+    SHUFFLE_CHECK(!device_state_advance_auto(NULL, 0) && shuffle_album_now() == a0, "off: the album ends and stops (C1)");
+    /* C2: on mid-album, nothing moves. */
+    play((Item){ITEM_ALBUM, a0}, 1);
+    play_setting_set(PLAY_SHUFFLE_ALBUMS, 1);
+    SHUFFLE_CHECK(play_setting(PLAY_SHUFFLE_ALBUMS) == 1 && playlist_current_index() == 1 && shuffle_album_now() == a0,
+                  "on: what plays and the queue are left as they are (C2)");
+    /* C3, C4: each end another album from its first track, none twice in a run of eight. */
+    int seen[8] = {a0}, n_seen = 1;
+    bool all_first = true, all_new = true;
+    for (int i = 1; i < 8; i++) {
+        shuffle_to_end();
+        bool went = device_state_advance_auto(NULL, 0);
+        int now_album = shuffle_album_now();
+        all_first = all_first && went && shuffle_on_first(now_album);
+        for (int k = 0; k < n_seen; k++)
+            all_new = all_new && now_album != seen[k];
+        seen[n_seen++] = now_album;
+    }
+    SHUFFLE_CHECK(all_first, "at an album's end another, from its first track, in order (C3)");
+    SHUFFLE_CHECK(all_new, "eight albums in a row, eight different ones (C4)");
+    /* C8: Previous on the first track, the album before on its last; back again; past 3 s the track again. */
+    step(-1);
+    SHUFFLE_CHECK(shuffle_album_now() == seen[6] && shuffle_on_last(seen[6]), "Previous: the album before, on its last track (C8)");
+    step(1); /* its last track: Next, another album (C7) */
+    int fresh = shuffle_album_now();
+    SHUFFLE_CHECK(fresh != seen[6] && fresh != seen[7] && shuffle_on_first(fresh), "Next on the last track: another album (C7)");
+    device_state_get(&state);
+    snprintf(state_file, sizeof(state_file), "%s", state.current_file);
+    state.progress_current_secs = 10;
+    step(-1);
+    SHUFFLE_CHECK(shuffle_album_now() == fresh && shuffle_on_first(fresh), "Previous after 3 s: the track again (C8)");
+    state.progress_current_secs = 0;
+    step(-1);
+    SHUFFLE_CHECK(shuffle_album_now() == seen[6], "Previous in the first 3 s: the album before (C8)");
+    /* C10: an album started by hand, on, Previous on its first track: as ever, the queue's own last track. */
+    play((Item){ITEM_ALBUM, a0}, 0);
+    step(-1);
+    SHUFFLE_CHECK(shuffle_album_now() == a0 && shuffle_on_last(a0), "no run: Previous as it always is (C10)");
+    /* C5, C6: repeat one stays at a track's end, Next goes on; repeat all goes on rather than round. */
+    set_modes(false, REPEAT_ONE);
+    play((Item){ITEM_ALBUM, a0}, 0);
+    shuffle_to_end();
+    bool again = device_state_advance_auto(NULL, 0) && shuffle_album_now() == a0 && shuffle_on_last(a0);
+    step(1);
+    SHUFFLE_CHECK(again && shuffle_album_now() != a0, "repeat one: the track again at its end, Next another album (C5)");
+    set_modes(false, REPEAT_ALL);
+    play((Item){ITEM_ALBUM, a0}, 0);
+    shuffle_to_end();
+    SHUFFLE_CHECK(device_state_advance_auto(NULL, 0) && shuffle_album_now() != a0, "repeat all: another album, not round (C6)");
+    /* C13: with Shuffle on as well, the album after is shuffled. */
+    set_modes(true, REPEAT_OFF);
+    play((Item){ITEM_ALBUM, a0}, 0);
+    shuffle_to_end();
+    bool on_shuffled = device_state_advance_auto(NULL, 0) && shuffle_album_now() != a0;
+    bool shuffled;
+    int repeat;
+    modes(&shuffled, &repeat);
+    SHUFFLE_CHECK(on_shuffled && shuffled, "Shuffle on too: the next album shuffled (C13)");
+    set_modes(false, REPEAT_OFF);
+    /* Play next keeps an album's queue an album's (R6). */
+    play((Item){ITEM_ALBUM, a0}, 0);
+    playlist_insert_next(tracks_table.rows[at(LIST_ALBUM_TRACKS, seen[3], 0)].path);
+    shuffle_to_end();
+    SHUFFLE_CHECK(device_state_advance_auto(NULL, 0) && shuffle_album_now() != a0, "an album's queue with Play next still goes on (R6)");
+    /* C14: a folder from Files goes on to another; back to it; made hand-made by Play next, it stops. */
+    play((Item){ITEM_ALBUM, seen[2]}, 0);
+    char first_folder[512], second[512], third[512];
+    shuffle_folder_of(first_folder, sizeof(first_folder));
+    bool folder_queue = shuffle_play_folder(first_folder) && !playlist_is_custom() && !playlist_album()[0];
+    shuffle_to_end();
+    bool went = device_state_advance_auto(NULL, 0);
+    shuffle_folder_of(second, sizeof(second));
+    SHUFFLE_CHECK(folder_queue && went && strcmp(second, first_folder) && playlist_current_index() == 0,
+                  "a Files folder's end: another folder, from its first track (C14)");
+    step(-1);
+    shuffle_folder_of(third, sizeof(third));
+    SHUFFLE_CHECK(!strcmp(third, first_folder) && playlist_current_index() == playlist_count() - 1,
+                  "Previous: the folder before, on its last track (R19)");
+    shuffle_play_folder(first_folder);
+    playlist_insert_next(tracks_table.rows[at(LIST_ALBUM_TRACKS, seen[3], 0)].path);
+    shuffle_to_end();
+    SHUFFLE_CHECK(playlist_is_custom() && !device_state_advance_auto(NULL, 0), "a folder with Play next is hand-made: it stops (C14)");
+    /* C11: Play a random album of one artist's: Shuffle off, and every album after it the artist's. */
+    int artist = -1, artist_albums = 0;
+    for (int i = 0, n = count(LIST_ARTISTS, -1); i < n && artist < 0; i++) {
+        int a = at(LIST_ARTISTS, -1, i);
+        if (a >= 0 && (artist_albums = count(LIST_ALBUMS, a)) >= 3)
+            artist = a;
+    }
+    if (artist >= 0) {
+        set_modes(true, REPEAT_OFF);
+        bool started = play_random_album(LIST_ALBUMS, artist), theirs = true;
+        modes(&shuffled, &repeat);
+        for (int step_n = 0; step_n < 6 && started; step_n++) {
+            int now_album = shuffle_album_now();
+            bool in = false;
+            for (int k = 0; k < artist_albums; k++)
+                in = in || at(LIST_ALBUMS, artist, k) == now_album;
+            theirs = theirs && in && shuffle_on_first(now_album);
+            shuffle_to_end();
+            started = device_state_advance_auto(NULL, 0);
+        }
+        SHUFFLE_CHECK(started && theirs && !shuffled, "Play a random album: Shuffle off, every album after it the artist's (C11)");
+        play_setting_set(PLAY_SHUFFLE_ALBUMS, 0);
+        play_random_album(LIST_ALBUMS, artist);
+        shuffle_to_end();
+        SHUFFLE_CHECK(!device_state_advance_auto(NULL, 0), "Play a random album, Shuffle albums off: it ends and stops (C11)");
+        play_setting_set(PLAY_SHUFFLE_ALBUMS, 1);
+    } else
+        puts("OASIS_SHUFFLE no artist with three albums: C11 not tried");
+    /* C16: the album an album's queue is, written down with it, which the engine puts back with the queue at a start
+     * (restore_queue_album); any other queue writes none. A start itself is the player's to try. */
+    char written[256] = "";
+    play((Item){ITEM_ALBUM, seen[5]}, 0);
+    bool kept_album = library_queue_load_album(written, (int)sizeof(written)) && !strcmp(written, albums_table.rows[seen[5]].key);
+    play((Item){ITEM_TRACK, at(LIST_ALBUM_TRACKS, a0, 0)}, 0);
+    library_queue_load_album(written, (int)sizeof(written));
+    SHUFFLE_CHECK(kept_album && !written[0], "an album's queue is written down as that album, another queue as none (C16)");
+#undef SHUFFLE_CHECK
+    play_setting_set(PLAY_SHUFFLE_ALBUMS, kept_switch > 0);
+    set_modes(kept_shuffle, kept_repeat);
+    printf("OASIS_SHUFFLE_CHECK failed=%d\n", failed);
+    return !failed;
+}
+#endif
+bool lib_sonix_shuffle_selftest(void) {
+#ifdef DEVICE_STATE_HAS_SHUFFLE_ALBUMS
+    return shuffle_selftest();
+#else
+    puts("OASIS_SHUFFLE skipped: this Sonix has no Shuffle albums");
+    return true;
+#endif
+}
+
 const LibBackend lib_sonix = {
     .name = "sonix",
     .count = count,
@@ -6940,6 +7302,7 @@ const LibBackend lib_sonix = {
     .files_podcast = files_podcast,
     .file_play = file_play,
     .file_picture = file_picture,
+    .file_album = file_album,
     .file_picture_release = file_picture_release,
     .lyrics = lyrics_view,
     .lyrics_at = lyrics_at,
@@ -6973,6 +7336,7 @@ const LibBackend lib_sonix = {
     .cover = cover,
     .cover_release = cover_release,
     .cover_none = cover_none,
+    .cover_cached = cover_cached,
     .playing = playing,
     .queue_count = queue_count,
     .queue_track = queue_track,
@@ -6986,6 +7350,7 @@ const LibBackend lib_sonix = {
     .set_modes = set_modes,
     .play = play,
     .play_list = play_list,
+    .play_random_album = play_random_album,
     .toggle = toggle,
     .step = step,
     .seek = seek,

@@ -152,6 +152,7 @@ void oasis_bt_demo_reset(void);
 extern bool oasis_bt_demo_visible; /* whether other devices would find it (D369) */
 void oasis_bt_demo_receiver(int ready, bool phone); /* what its receiver says from now on, and whether a phone comes by itself (D375) */
 void oasis_bt_demo_again(void);                     /* its readings made again, with nothing new in them */
+void oasis_bt_demo_receiver_track(bool active, bool streaming, const char *title, const char *artist); /* what the phone says now (D409) */
 
 /* What runs over Wi-Fi, through Sonix's own code: AirPlay (system/remote/airplay.c, a phone playing
  * to this player), Wi-Fi transfer (system/net/wifitransfer.c, the card from a browser), DLNA

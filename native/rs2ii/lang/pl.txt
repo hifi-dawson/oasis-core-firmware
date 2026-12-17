@@ -1586,3 +1586,10 @@
 1656=Oasis sprawdza karty exFAT i FAT32. Tę sprawdź na komputerze.
 1657=Ten odtwarzacz nie ma dość pamięci, by sprawdzić tak dużą kartę. Sprawdź ją na komputerze.
 1658=Najpierw naładuj odtwarzacz do 50% albo do 20% z podłączonym kablem.
+1659=Losowe albumy
+1660=Następny album lub folder jest losowany.
+1661=Odtwórz losowy album
+1662=Teksty i obrazy w Plikach
+1663=Pliki .lrc oraz obrazy JPEG, PNG i GIF
+1664=Nic tu nie jest wyświetlane
+1665=Teksty i obrazy są ukryte. Opcje muzyki, Przeglądanie.

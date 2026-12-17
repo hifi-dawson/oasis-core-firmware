@@ -1588,3 +1588,10 @@
 1656=Oasis controlla schede exFAT e FAT32. Controlla questa su un computer.
 1657=Questo lettore non ha memoria sufficiente per controllare una scheda così grande. Controllala su un computer.
 1658=Prima carica il lettore al 50%, o al 20% con il cavo collegato.
+1659=Album casuali
+1660=Il prossimo album o cartella è scelto a caso.
+1661=Riproduci un album a caso
+1662=Testi e immagini in File
+1663=File .lrc e immagini JPEG, PNG e GIF
+1664=Qui non è mostrato nulla
+1665=Testi e immagini sono nascosti. Opzioni audio, Navigazione.

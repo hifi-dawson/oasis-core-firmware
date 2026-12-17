@@ -1656,3 +1656,10 @@ This isn't the card you checked, so nothing was changed.
 Oasis checks exFAT and FAT32 cards. Check this one on a computer.
 This player doesn't have the memory to check a card this large. Check it on a computer.
 Charge the player to 50%, or to 20% with the cable in, first.
+Shuffle albums
+Next album or folder plays at random.
+Play a random album
+Lyrics and pictures in Files
+.lrc files and JPEG, PNG and GIF pictures
+Nothing shown here
+Lyrics and pictures are hidden. Music settings, Browsing.
