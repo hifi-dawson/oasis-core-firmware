@@ -254,6 +254,8 @@ int main(int argc, char **argv) {
         char data[48];
         snprintf(data, sizeof(data), "%s/.oasis", oasis_card_root());
         unsigned seconds = argc == 3 ? (unsigned)strtoul(argv[2], NULL, 10) : 1800;
+        if (getenv("OASIS_CHECK_SECOND")) /* D411: the PC's made-up second card, by any name (tools/pc-timing) */
+            lib_sonix_second(getenv("OASIS_CHECK_SECOND"), false);
         if (!seconds || !lib_sonix_probe(oasis_card_root(), data)) {
             puts("OASIS_BACKEND_FAILED library");
             return 78;
@@ -403,6 +405,8 @@ int main(int argc, char **argv) {
         /* The card's library beside the running player: no output, no screen. */
         char data[48];
         snprintf(data, sizeof(data), "%s/.oasis", oasis_card_root());
+        if (getenv("OASIS_CHECK_SECOND"))
+            lib_sonix_second(getenv("OASIS_CHECK_SECOND"), false);
         if (!lib_sonix_probe(oasis_card_root(), data)) {
             puts("OASIS_BACKEND_FAILED library");
             return 78;
@@ -419,6 +423,10 @@ int main(int argc, char **argv) {
         printf("OASIS_AHEAD_OK %d\n", ahead);
         if (!ahead)
             return 1;
+        if (getenv("OASIS_CHECK_SLIDE")) { /* D418: the slider's times on this card, and nothing else */
+            oasis_slide_check(gui_post_service);
+            return 0;
+        }
         oasis_backend_test(capture, gui_post_service);
         if (getenv("OASIS_CHECK_SHUFFLE")) { /* D407: the PC's made-up card alone, as it moves the queue (tools/pc-timing) */
             bool shuffle = lib_sonix_shuffle_selftest();

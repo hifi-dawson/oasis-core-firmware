@@ -451,6 +451,7 @@ static void m1plus(void) {
     build_of(at("b.ref"), build_b);
     env("OASIS_RUNNING_SHA", sha);
     update_file(at("card/oasis-update.bin"), b, "0.9.0-beta.2", "m1plus", 0, PLAIN);
+    put(at("m1/oasis/oasis-core/boot-tries"), "2\n", 2, 0644); /* left by two updates in this run, under a release from before D419 */
     /* A run-oasis.sh from before D315 names no place for it: shown, but not installed. */
     CHECK(look(&u) == UPDATE_READY && !strcmp(u.running, build_a), "the M1 Plus's old run: %d", u.state);
     CHECK(!strcmp(install(), "Copy the new run-oasis.sh to the card first"), "the old run refuses");
@@ -463,6 +464,7 @@ static void m1plus(void) {
               there(at("m1/oasis/oasis-core/update-trial")) && there(at("tmp/oasis-updated")) && !there(at("tmp/oasis-core/oasis-ui.new")) &&
               !there(at("m1/oasis/oasis-core/oasis-ui.new")) && same_file(at("tmp/oasis-core/oasis-ui"), at("a.ref")),
           "the card has the new one and the one before; /tmp's runs on until its run starts the new one");
+    CHECK(!there(at("m1/oasis/oasis-core/boot-tries")), "a new one's starts are counted from none, whatever an earlier one left");
     struct stat x, y;
     stat(at("m1/oasis/oasis-core/oasis-ui"), &x);
     stat(at("m1/oasis/oasis-core/oasis-ui.previous"), &y);
@@ -478,15 +480,26 @@ static void m1plus(void) {
     CHECK(!strncmp(news, "Oasis updated to ", 17), "the news: %s", news);
     update_news(&u, at("card"), news, sizeof(news));
     CHECK(!news[0], "how an update went isn't told again as one on the card: '%s'", news);
+    put(at("m1/oasis/oasis-core/boot-tries"), "1\n", 2, 0644); /* its run counted this start */
+    sha_of(at("a.ref"), sha);
+    env("OASIS_RUNNING_SHA", sha);
+    update_proven();
+    CHECK(there(at("m1/oasis/oasis-core/boot-tries")) && there(at("m1/oasis/oasis-core/update-trial")),
+          "the one before's own minute ends neither the trial nor its count");
+    sha_of(at("b.ref"), sha);
+    env("OASIS_RUNNING_SHA", sha);
     update_proven();
     update_outcome(&u, news, sizeof(news));
     CHECK(!news[0], "nor once it stays: '%s'", news);
     CHECK(!there(at("m1/oasis/oasis-core/update-trial")), "up a minute: it stays");
+    CHECK(!there(at("m1/oasis/oasis-core/boot-tries")), "and its count goes with its trial, or a third update in one run would be taken back at once");
+    put(at("m1/oasis/oasis-core/boot-tries"), "2\n", 2, 0644);
     char why[80];
     CHECK(update_back(why, sizeof(why)) && same_file(at("m1/oasis/oasis-core/oasis-ui"), at("a.ref")) &&
               same_file(at("m1/oasis/oasis-core/oasis-ui.previous"), at("b.ref")) && there(at("tmp/oasis-updated")) &&
               !there(at("m1/oasis/oasis-core/oasis-ui.swap")),
           "Go back on the card");
+    CHECK(!there(at("m1/oasis/oasis-core/boot-tries")), "Go back leaves no count either");
     /* The HiBys' program on the M1 Plus: another program's. */
     Program h = program("0.9.0-beta.2", "hiby", "hiby", 23, 0);
     update_file(at("card/oasis-update.bin"), h, "0.9.0-beta.2", "hiby", 0, PLAIN);

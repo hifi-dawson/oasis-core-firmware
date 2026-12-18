@@ -45,6 +45,8 @@ typedef struct {
     uint16_t *side[ALBUMS], *middle[ALBUMS];
     float pos;
     int count, asked;
+    uint8_t *packed[ALBUMS];
+    bool pack;  /* the side covers from their packed copies (D418) */
     bool solid; /* one colour per album, for shape tests */
     uint16_t solid_px[64];
 } Covers;
@@ -57,14 +59,16 @@ static bool get(int index, FlowCover *out, void *user) {
         static uint16_t squares[64][16 * 16];
         for (int i = 0; i < 16 * 16; i++)
             squares[index % 64][i] = c->solid_px[index % 64];
-        *out = (FlowCover){squares[index % 64], 16, 16, 16};
+        *out = (FlowCover){squares[index % 64], 16, 16, 16, NULL};
         return true;
     }
     bool middle = fabsf((float)index - c->pos) < 0.5f;
     if (middle)
-        *out = (FlowCover){c->middle[index % ALBUMS], MIDDLE, MIDDLE, MIDDLE};
+        *out = (FlowCover){c->middle[index % ALBUMS], MIDDLE, MIDDLE, MIDDLE, NULL};
+    else if (c->pack)
+        *out = (FlowCover){.w = SIDE, .h = SIDE, .packed = c->packed[index % ALBUMS]};
     else
-        *out = (FlowCover){c->side[index % ALBUMS], SIDE, SIDE, SIDE};
+        *out = (FlowCover){c->side[index % ALBUMS], SIDE, SIDE, SIDE, NULL};
     return true;
 }
 static void ppm(const char *dir, const char *name, const uint16_t *px, int w, int h) {
@@ -98,6 +102,38 @@ int main(int argc, char **argv) {
         c.middle[a] = shrink(big, 300, MIDDLE);
         free(big);
     }
+    /* Packed covers (D418): near enough to their pictures not to be told apart, one colour exact, and the whole row
+     * drawn from them as it is from the pictures, the middle one (a picture) untouched. */
+    _Static_assert(SIDE == FLOW_PACK_SIDE, "the side covers are the ones packed");
+    for (int a = 0; a < ALBUMS; a++) {
+        uint16_t column[SIDE];
+        double off = 0;
+        c.packed[a] = malloc(FLOW_PACK_BYTES);
+        flow_pack(c.side[a], SIDE, c.packed[a]);
+        for (int x = 0; x < SIDE; x++) {
+            flow_unpack_column(c.packed[a], x, column);
+            for (int y = 0; y < SIDE; y++) {
+                int p = c.side[a][y * SIDE + x], q = column[y];
+                double r = ((p >> 11) - (q >> 11)) / 31.0, g = ((p >> 5 & 63) - (q >> 5 & 63)) / 63.0, b = ((p & 31) - (q & 31)) / 31.0;
+                off += r * r + g * g + b * b;
+            }
+        }
+        off = -10 * log10(off / (SIDE * SIDE * 3) + 1e-12);
+        printf("FLOW_PACK album=%d psnr=%.1f\n", a, off);
+        assert(off > 38);
+    }
+    {
+        static uint16_t flat[SIDE * SIDE], column[SIDE];
+        static uint8_t packed[FLOW_PACK_BYTES];
+        for (int k = 0; k < 65536; k += 257) {
+            for (int i = 0; i < SIDE * SIDE; i++)
+                flat[i] = (uint16_t)k;
+            flow_pack(flat, SIDE, packed);
+            flow_unpack_column(packed, k % SIDE, column);
+            for (int y = 0; y < SIDE; y++)
+                assert(column[y] == k);
+        }
+    }
     const int W = 480, H = 400;
     FlowShape s;
     flow_shape(&s, W, H, MIDDLE, 140);
@@ -117,6 +153,16 @@ int main(int argc, char **argv) {
     for (int y = 0; y < MIDDLE; y++)
         assert(!memcmp(px + (y0 + y) * W + x0, c.middle[3] + y * MIDDLE, MIDDLE * 2));
     ppm(out, "rest", px, W, H);
+    c.pack = true;
+    long whole = flow_draw(&s, again, 3, c.count, 0, get, &c);
+    c.pack = false;
+    assert(whole == flow_draw(&s, px, 3, c.count, 0, get, &c));
+    long apart = 0;
+    for (int i = 0; i < W * H; i++)
+        apart += abs((px[i] >> 5 & 63) - (again[i] >> 5 & 63));
+    assert(apart > 0 && apart < (long)W * H / 2); /* half a step of green a pixel */
+    ppm(out, "rest-packed", again, W, H);
+    flow_fill(&s, again);
     /* Nothing drawn above the covers' row, and black around. */
     for (int x = 0; x < W; x++)
         assert(!px[x]);

@@ -264,7 +264,7 @@ static int placed_path_cmp(const void *a, const void *b) {
 	if (cue_order_tracks(pa->path, pb->path, &by_track)) {
 		return by_track;
 	}
-	return strcasecmp(pa->path, pb->path);
+	return library_name_order(pa->path, pb->path);
 }
 
 // Sorts the folder just loaded into `paths`. Files are not opened for their
@@ -1420,7 +1420,7 @@ const char *playlist_card_root(void) { return card_root; }
 #define FOLDER_WALK_MAX 4096
 
 // By name, the way the browser lists them.
-static int name_cmp(const void *a, const void *b) { return strcasecmp((const char *)a, (const char *)b); }
+static int name_cmp(const void *a, const void *b) { return library_name_order((const char *)a, (const char *)b); }
 
 // The subdirectories of `dir`, by name, junk left out. Returns how many were
 // written; `out` holds bare names, not paths.

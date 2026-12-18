@@ -2,7 +2,9 @@
 #define _GNU_SOURCE /* d_type and lstat, and the host test's strict C11 */
 #endif
 #include "files.h"
+#include "name_order.h"
 #include <dirent.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,7 +44,7 @@ static int entry_order(const void *a, const void *b) {
     const FileEntry *x = a, *y = b;
     if (x->dir != y->dir)
         return x->dir ? -1 : 1;
-    return strcasecmp(x->name, y->name);
+    return name_order(x->name, y->name); /* "Disc 2" before "Disc 10" (D412) */
 }
 bool files_read(const char *folder, FileList *out) {
     memset(out, 0, sizeof(*out));
@@ -319,7 +321,7 @@ int files_move(const char *path, const char *folder, char *moved_to, size_t size
     if (path_kind(to) >= 0)
         return FILES_NAME_TAKEN;
     if (rename(path, to))
-        return FILES_NOT_MOVED;
+        return errno == EXDEV ? FILES_OTHER_CARD : FILES_NOT_MOVED;
     snprintf(moved_to, size, "%s", to);
     return FILES_MOVED;
 }

@@ -20,7 +20,7 @@ if [ ! -f "$OUT/liblvgl.a" ]; then
   done | xargs -P "$(nproc)" -I{} sh -c '{}'
   ar rcs "$OUT/liblvgl.a" "$OUT"/obj/*.o
 fi
-gcc $CFLAGS -o "$OUT/oasis-asan" "$HERE"/src/main.c "$HERE"/src/ui.c "$HERE"/src/model.c "$HERE"/src/menu_art.c "$HERE"/src/lib_demo.c "$HERE"/src/flow.c "$HERE"/src/prefs.c "$HERE"/src/files.c "$HERE"/src/card_layout.c \
+gcc $CFLAGS -o "$OUT/oasis-asan" "$HERE"/src/main.c "$HERE"/src/ui.c "$HERE"/src/model.c "$HERE"/src/menu_art.c "$HERE"/src/lib_demo.c "$HERE"/src/flow.c "$HERE"/src/prefs.c "$HERE"/src/files.c "$HERE"/src/card_layout.c "$HERE"/src/clock_zone.c \
   "$HERE"/src/display_lease.c "$HERE"/src/device.c "$HERE"/src/touch_pressure.c "$HERE"/src/wireless_demo.c "$HERE"/src/loudness.c "$HERE"/src/lib_tools.c "$HERE"/src/picks.c "$HERE"/src/ws_json.c "$OUT/liblvgl.a" $(pkg-config --libs freetype2) -lpthread -lm || exit 1
 cp -r "$HERE/package/fonts" "$HERE/package/art" "$OUT/run/"
 cd "$OUT/run" && OASIS_TEST_ALL_WORDS=1 ASAN_OPTIONS=detect_leaks=0 timeout 300 "$OUT/oasis-asan" --offscreen-test > "$OUT/run.log" 2>&1
@@ -29,6 +29,16 @@ grep -A30 "ERROR: AddressSanitizer" "$OUT/run.log" | head -40
 grep -E "OASIS_UI_TEST_OK|OASIS_GESTURES_OK" "$OUT/run.log"
 # clock_ask.c on its own (D393).
 gcc -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/clock-ask-test.c" "$HERE/src/clock_ask.c" -o "$OUT/clock-ask-test" && "$OUT/clock-ask-test" || rc=1
+# clock_zone.c on its own (D410): every time zone against this computer's C library and tz database, and clock_place.c
+# over Sonix's own clock.c with a clock of the test's; and is the table what tools/zones-gen.py makes.
+gcc -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/clock-zone-test.c" "$HERE/src/clock_zone.c" \
+  -o "$OUT/clock-zone-test" && "$OUT/clock-zone-test" || rc=1
+gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/clock-place-test.c" "$HERE/src/clock_place.c" \
+  "$HERE/src/clock_zone.c" "$SONIX/src/system/device/clock.c" "$SONIX/src/system/device/tzrules.c" "$SONIX/src/system/core/config.c" \
+  "$SONIX/src/system/core/json.c" -lpthread -Wl,--wrap=time,--wrap=settimeofday,--wrap=open,--wrap=system,--wrap=access -o "$OUT/clock-place-test" &&
+  rm -rf "$OUT/clock-place" && mkdir -p "$OUT/clock-place" && "$OUT/clock-place-test" "$OUT/clock-place" > "$OUT/clock-place-test.log" 2>&1 || rc=1
+tail -1 "$OUT/clock-place-test.log"
+python3 "$HERE/tools/zones-gen.py" check || rc=1
 # settings_copy.c on its own (D108).
 gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -DOASIS_SONIX '-DSETTINGS_ROOT="/tmp/oasis-settings-test/usr"' -I "$HERE/src" "$HERE/tools/settings-copy-test.c" -o "$OUT/settings-copy-test" && "$OUT/settings-copy-test" || rc=1
 # firmware_file.c on its own (D109).
@@ -219,6 +229,19 @@ if [ -f "$SONIX/src/system/audio/filterhold.c" ]; then
 else
   echo "filter-hold-test: skipped, $SONIX has no filterhold.c of D387"
 fi
+# Numbers in names ordered as numbers (D412): Sonix's own library.c on the SQLite its checkout carries, the stored key held
+# against the order, and a library from before having its keys written again. Where the checkout has it (the fork's
+# natural-order).
+if grep -q LIBRARY_HAS_NUMBER_ORDER "$SONIX/src/system/library/library.h"; then
+  [ -f "$OUT/sqlite3.o" ] || gcc -g -O1 -fsanitize=address,undefined -I "$SONIX" -c "$SONIX/src/system/db/sqlite3_impl.c" -o "$OUT/sqlite3.o"
+  gcc -std=gnu11 -g -O1 -Wall -Wextra -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/number-order-test.c" \
+    "$SONIX/src/system/library/library.c" "$SONIX/src/system/core/utils.c" "$OUT/sqlite3.o" -lpthread -ldl -lm -o "$OUT/number-order-test" &&
+    rm -rf "$OUT/number-order" && mkdir -p "$OUT/number-order" &&
+    "$OUT/number-order-test" "$OUT/number-order" > "$OUT/number-order-test.log" 2>&1 || { cat "$OUT/number-order-test.log"; rc=1; }
+  grep OASIS_NUMBER_ORDER_TEST "$OUT/number-order-test.log"
+else
+  echo "number-order-test: skipped, $SONIX does not order numbers as numbers (D412)"
+fi
 # A phone's stream read as bluealsa hands it over, aptX HD's 24 bits each in a 32-bit word (Sonix's btformat.h, D398).
 if [ -f "$SONIX/src/system/bluetooth/btformat.h" ]; then
   gcc -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$SONIX" "$HERE/tools/bt-format-test.c" \
@@ -358,6 +381,19 @@ gcc -std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-format-truncation -
   mkdir -p "$OUT/shared" && "$OUT/shared-library-test" "$OUT/shared" > "$OUT/shared-library-test.log" 2>&1 ||
   { cat "$OUT/shared-library-test.log"; rc=1; }
 tail -1 "$OUT/shared-library-test.log"
+# Music from a second card (D411): Sonix's scan of two cards, and the entries of one that is out set aside.
+if grep -q LIBRARY_HAS_SECOND_ROOT "$SONIX/src/system/library/library.h"; then
+  gcc -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" -c "$HERE/src/second_card.c" \
+    -o "$OUT/second_card.o" &&
+  gcc -std=gnu11 -D_FILE_OFFSET_BITS=64 -g -O1 -Wall -Wextra -Wno-format-truncation -fsanitize=address,undefined -I "$HERE/src" \
+    -I "$SONIX" "$HERE/tools/second-card-test.c" "$OUT/second_card.o" "$SONIX/src/system/library/library.c" \
+    "$SONIX/src/system/library/cue.c" "$SONIX/src/system/library/playlists.c" "$SONIX/src/system/core/config.c" "$OUT/sqlite3.o" \
+    -lpthread -ldl -lm -o "$OUT/second-card-test" && rm -rf "$OUT/second-card" && mkdir -p "$OUT/second-card" &&
+    "$OUT/second-card-test" "$OUT/second-card" > "$OUT/second-card-test.log" 2>&1 || { cat "$OUT/second-card-test.log"; rc=1; }
+  tail -1 "$OUT/second-card-test.log"
+else
+  echo "second-card-test: skipped, $SONIX scans one card (D411)"
+fi
 # Music picked on the player, the files on the card (D327): what is chosen and what is on the card read, the picks file
 # written and taken in by a computer written as sync-spec's README has it, with the picks-* cases' inputs.
 gcc -std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-format-truncation -fsanitize=address,undefined -I "$HERE/src" \

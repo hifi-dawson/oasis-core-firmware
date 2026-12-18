@@ -137,6 +137,9 @@ typedef struct {
      * AXP2101 charges to 4.35 V but its gauge says full from about 4.2 V, so it read 100 % through a night off the
      * cable (D365). Set by name. */
     bool battery_from_voltage;
+    /* A second card slot whose card is read as music beside the first's (D411): the MMC host it hangs from, NULL with
+     * one slot. Format card and Check card never look at it. Set by name. */
+    const char *second_host;
 } OasisDevice;
 /* STATUS_LIGHT_PLAIN: one plain LED, on or off by its brightness file, which Oasis writes itself: the F28's pwr_led,
  * as HiBy's own setting drives it (D273). STATUS_LIGHT_RGB: one colour, written by Oasis itself as the stock player

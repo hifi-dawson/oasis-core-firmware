@@ -34,6 +34,16 @@ bool card_unmount(const char *root);
 bool card_mounted(const char *root);
 /* From the computer, and ADB back on the controller; for card_bring_up to mount. */
 void card_take_back(void);
+/* The second slot (D411), on a player that has one: its card is mounted at SECOND_CARD_ROOT (second_card.h), and these
+ * are the functions above for it. */
+bool card_second_in_slot(void);
+bool card_second_bring_up(void);
+bool card_second_readable(void);
+void card_second_release(void);
+bool card_second_lend(void);
+bool card_second_held_elsewhere(char *who, size_t size);
+/* Which card it is: the card's own number (its CID) and its file system's, so one formatted again is another. */
+bool card_second_id(char *out, size_t size);
 /* Check card: the slot's disk's own ro (/sys/block/<disk>/ro), 1 when the card itself refuses writes (its lock, or the
  * controller given up on it), 0 when it takes them, -1 with no card or none to read. */
 int card_disk_ro(void);

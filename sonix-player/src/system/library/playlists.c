@@ -498,13 +498,23 @@ static void resolve_entry(const char *line, const char *base, char *out, size_t 
 	collapse_dots(out);
 }
 
+// Where a second card is mounted, "" for none (playlists_set_away_root).
+static char away_root[256];
+
+void playlists_set_away_root(const char *root) { snprintf(away_root, sizeof(away_root), "%s", root ? root : ""); }
+
+static bool on_away_card(const char *path) {
+	size_t n = strlen(away_root);
+	return n > 0 && strncmp(path, away_root, n) == 0 && path[n] == '/';
+}
+
 // Whether the file an entry points at is actually there. Asked once, when the
 // entry goes in (import, and the move off the card's .m3u files); from then on
 // the library says (see library.h).
 //
 // A CUE track is named by its sheet plus a track number, so it is the sheet
 // that has to exist.
-static bool entry_is_present(const char *path) {
+static bool file_is_there(const char *path) {
 	char sheet[512];
 	if (cue_split_path(path, sheet, sizeof(sheet)) > 0) {
 		return access(sheet, F_OK) == 0;
@@ -514,6 +524,10 @@ static bool entry_is_present(const char *path) {
 	// a different reason but looks exactly the same from the outside.
 	return playlist_is_playable_file(path) && access(path, F_OK) == 0;
 }
+
+// Or on a second card, which may be out or another one just now: kept, as taken
+// to be missing it would be lost from the playlist for good.
+static bool entry_is_present(const char *path) { return file_is_there(path) || on_away_card(path); }
 
 // How long a single playlist may spend reading tags off the card for entries the
 // library does not know about. See name_entry().
@@ -627,7 +641,7 @@ static int rows_from_file(const char *name, const char *file_path) {
 		memset(&row, 0, sizeof(row));
 		resolve_entry(text, NULL, row.path, sizeof(row.path));
 		row.seconds = pending_seconds;
-		row.present = entry_is_present(row.path);
+		row.present = file_is_there(row.path);
 		name_entry(row.path, pending_title, row.title, sizeof(row.title), row.artist, sizeof(row.artist),
 				   &tags_started_ms, &tags_budget_spent);
 		pending_title[0] = '\0';
@@ -1135,7 +1149,9 @@ bool playlists_import(const char *source_path, bool overwrite, playlists_import_
 		memset(&row, 0, sizeof(row));
 		copy_capped(row.path, sizeof(row.path), entries[i].path);
 		row.seconds = entries[i].seconds;
-		row.present = true; // only the entries found on the card are written
+		// Only the entries found on the card are written, and those of a second
+		// card that is not in: shown once the library has them again.
+		row.present = !on_away_card(entries[i].path) || file_is_there(entries[i].path);
 		name_entry(entries[i].path, entries[i].title, row.title, sizeof(row.title), row.artist, sizeof(row.artist),
 				   &tags_started_ms, &tags_budget_spent);
 		ok = library_playlist_write_row(writer, &row);

@@ -11,7 +11,8 @@
 static const OasisDevice DEVICES[] = {
     /* Its panel reports exactly the screen (TEST-HISTORY). */
     {"HiBy RS2 II", "RS2 II", "sitronix_ts_i2c", 479, 799, 0, 0, true, true, false, true, true, false, true, 800, "settings",
-     480, 480, 0, NULL, .balanced_lineout = true, .pd_driver = "typec_fusb302/0-0022", .hiby_os = true},
+     480, 480, 0, NULL, .balanced_lineout = true, .pd_driver = "typec_fusb302/0-0022", .hiby_os = true,
+     .second_host = "mmc0:"},
     /* Read on the user's unit, November 5, 2026: Hynitron's CST8xx driver, event1. It says 720x1280,
      * but its positions are screen pixels: scaled from 720x1280, every touch landed short of the
      * finger, toward the top left, and SonixOS calibrates it to the screen (its main.c). */

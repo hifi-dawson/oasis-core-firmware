@@ -2,6 +2,7 @@
 #define OASIS_UI_H
 #include "lvgl/lvgl.h"
 #include "model.h"
+#include "clock_zone.h"
 #include "firmware_file.h"
 #include "backup.h"
 extern bool oasis_done, oasis_dirty;
@@ -164,6 +165,7 @@ void oasis_pins_path(const char *path); /* the pins apart from the settings; "" 
 extern bool oasis_card_lent, oasis_computer;
 extern bool oasis_card_held; /* another program has a file open on the card, so it cannot be shared (D209) */
 extern void (*oasis_card_lend)(void);
+extern void (*oasis_card_lend_second)(void); /* the second slot's card, with one in (D411) */
 extern void (*oasis_card_take_back)(void);
 bool oasis_offer_card(void);
 /* Sync with Oasis (D224): offered first when Oasis Core on a computer has set the card up (its .oasis-sync/card.json);
@@ -177,10 +179,12 @@ typedef struct {
     int year, month, day, hour, minute;
     int offset_minutes; /* the zone, without daylight saving */
     bool dst, use_24h;
+    char zone[CLOCK_ZONE_NAME], place[CLOCK_PLACE_NAME]; /* a place chosen by hand, "America/New_York" and "Boston"; empty for a fixed offset */
 } OasisClock;
 extern void (*oasis_clock_get)(OasisClock *out);
 extern bool (*oasis_clock_set)(const OasisClock *in);
 extern void (*oasis_clock_hours)(bool use_24h); /* the 24-hour clock alone, at once (D393) */
+extern void (*oasis_clock_place)(const char *zone, const char *name); /* a place, or "" for a fixed offset: at once, the moment kept (D410) */
 /* Set automatically (D393): the time and the zone from the network, on a player with Wi-Fi (NULL on one without). */
 typedef struct {
     bool on;
@@ -209,6 +213,7 @@ bool oasis_fonts(void);
 bool oasis_update(unsigned seconds_left);
 void oasis_pointer(lv_event_t *e);
 void oasis_offscreen_test(void (*capture)(const char *));
+void oasis_slide_check(void (*service)(void)); /* Sleeves' slider timed on the card's library, alone (D418) */
 /* Sonix build: the card's library, offscreen, with `service` running backend callbacks. */
 void oasis_backend_test(void (*capture)(const char *), void (*service)(void));
 #endif

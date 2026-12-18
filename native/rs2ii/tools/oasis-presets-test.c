@@ -356,6 +356,21 @@ static void equalizer(const char *scratch) {
     check("eq: the .txt files listed, dot files not, in order without case",
           n == 5 && !strcmp(names[0], "b") && !strcmp(names[1], "Commute") && !strcmp(names[2], "Half") &&
               !strcmp(names[3], "Harman GraphicEQ") && !strcmp(names[4], "Z"));
+    {
+        static const char *const TEN[] = {"Bass 10", "Bass 9", "bass 1"};
+        for (int i = 0; i < 3; i++) {
+            snprintf(path, sizeof(path), "%s/%s.txt", dir, TEN[i]);
+            put(path, "GraphicEQ: 1000 1");
+        }
+        int many = oasis_presets_eq_list(data, names, 8);
+        check("eq: numbers in names as numbers (D412)",
+              many == 8 && !strcmp(names[1], "bass 1") && !strcmp(names[2], "Bass 9") && !strcmp(names[3], "Bass 10"));
+        for (int i = 0; i < 3; i++) {
+            snprintf(path, sizeof(path), "%s/%s.txt", dir, TEN[i]);
+            unlink(path);
+        }
+        oasis_presets_eq_list(data, names, 8);
+    }
     check("eq: the list's first max", oasis_presets_eq_list(data, names, 2) == 2 && !strcmp(names[1], "Commute"));
     check("eq: a curve read at whole dB", oasis_presets_eq_load(data, "Harman GraphicEQ", got, &what) && got[0] == 1 && got[1] == 2 &&
                                               got[6] == 12 && got[8] == 0 && got[9] == 1);

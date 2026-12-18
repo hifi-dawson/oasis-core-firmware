@@ -157,6 +157,146 @@ static inline uint16_t dim32(uint32_t c, uint32_t f) {
     return (uint16_t)(x | x >> 16);
 }
 
+/* ---- packed covers (D418) ---- */
+
+typedef struct {
+    float r, g, b;
+} Rgb; /* each 0 to 63, as green is */
+static Rgb rgb_of(uint16_t c) {
+    return (Rgb){(float)(c >> 11) * (63.0f / 31.0f), (float)(c >> 5 & 63), (float)(c & 31) * (63.0f / 31.0f)};
+}
+static int level(float v, int most) {
+    int n = (int)(v * (float)most / 63.0f + 0.5f);
+    return v <= 0 ? 0 : n > most ? most : n;
+}
+static uint16_t of_rgb(Rgb c) {
+    return (uint16_t)(level(c.r, 31) << 11 | level(c.g, 63) << 5 | level(c.b, 31));
+}
+/* The four colours of a block: its two, and those a third and two thirds between. */
+static inline void pack_palette(uint32_t a, uint32_t b, uint16_t out[4]) {
+    out[0] = (uint16_t)a;
+    out[1] = (uint16_t)b;
+    out[2] = mix32(a, b, 21);
+    out[3] = mix32(a, b, 11);
+}
+/* The nearest of a block's four colours for every pixel, and how far off they are in all. */
+static float pack_pick(const Rgb px[16], uint16_t a, uint16_t b, uint32_t *picks) {
+    uint16_t colours[4];
+    Rgb at[4];
+    float off = 0;
+    pack_palette(a, b, colours);
+    for (int i = 0; i < 4; i++)
+        at[i] = rgb_of(colours[i]);
+    *picks = 0;
+    for (int i = 0; i < 16; i++) {
+        float least = 1e9f;
+        uint32_t pick = 0;
+        for (uint32_t k = 0; k < 4; k++) {
+            float r = px[i].r - at[k].r, g = px[i].g - at[k].g, bl = px[i].b - at[k].b, d = r * r + g * g + bl * bl;
+            if (d < least) {
+                least = d;
+                pick = k;
+            }
+        }
+        off += least;
+        *picks |= pick << (2 * i);
+    }
+    return off;
+}
+/* Two colours for a block: the ends of the line its pixels lie along, and then, with each pixel's place on it known,
+ * the two that fit those places best, where they come nearer. */
+static void pack_block(const Rgb px[16], uint8_t out[8]) {
+    Rgb mean = {0, 0, 0}, axis = {0, 0, 0};
+    for (int i = 0; i < 16; i++) {
+        mean.r += px[i].r / 16;
+        mean.g += px[i].g / 16;
+        mean.b += px[i].b / 16;
+    }
+    float far = -1;
+    for (int i = 0; i < 16; i++) { /* begun at the pixel furthest from the middle */
+        Rgb d = {px[i].r - mean.r, px[i].g - mean.g, px[i].b - mean.b};
+        float l = d.r * d.r + d.g * d.g + d.b * d.b;
+        if (l > far) {
+            far = l;
+            axis = d;
+        }
+    }
+    uint16_t a = of_rgb(mean), b = a;
+    uint32_t picks = 0;
+    if (far > 0.01f) {
+        for (int turn = 0; turn < 3; turn++) { /* and turned to the way they spread */
+            Rgb sum = {0, 0, 0};
+            for (int i = 0; i < 16; i++) {
+                Rgb d = {px[i].r - mean.r, px[i].g - mean.g, px[i].b - mean.b};
+                float t = d.r * axis.r + d.g * axis.g + d.b * axis.b;
+                sum.r += d.r * t;
+                sum.g += d.g * t;
+                sum.b += d.b * t;
+            }
+            float l = sqrtf(sum.r * sum.r + sum.g * sum.g + sum.b * sum.b);
+            if (l < 1e-6f)
+                break;
+            axis = (Rgb){sum.r / l, sum.g / l, sum.b / l};
+        }
+        float from = 1e9f, to = -1e9f;
+        for (int i = 0; i < 16; i++) {
+            float t = (px[i].r - mean.r) * axis.r + (px[i].g - mean.g) * axis.g + (px[i].b - mean.b) * axis.b;
+            from = t < from ? t : from;
+            to = t > to ? t : to;
+        }
+        a = of_rgb((Rgb){mean.r + axis.r * from, mean.g + axis.g * from, mean.b + axis.b * from});
+        b = of_rgb((Rgb){mean.r + axis.r * to, mean.g + axis.g * to, mean.b + axis.b * to});
+        float off = pack_pick(px, a, b, &picks);
+        static const float SHARE[4] = {1, 0, 21.0f / 32, 11.0f / 32}; /* of the first colour */
+        float aa = 0, ab = 0, bb = 0;
+        Rgb ax = {0, 0, 0}, bx = {0, 0, 0};
+        for (int i = 0; i < 16; i++) {
+            float s = SHARE[picks >> (2 * i) & 3], t = 1 - s;
+            aa += s * s;
+            ab += s * t;
+            bb += t * t;
+            ax = (Rgb){ax.r + s * px[i].r, ax.g + s * px[i].g, ax.b + s * px[i].b};
+            bx = (Rgb){bx.r + t * px[i].r, bx.g + t * px[i].g, bx.b + t * px[i].b};
+        }
+        float det = aa * bb - ab * ab;
+        if (det > 1e-4f) {
+            uint16_t a2 = of_rgb((Rgb){(ax.r * bb - bx.r * ab) / det, (ax.g * bb - bx.g * ab) / det, (ax.b * bb - bx.b * ab) / det});
+            uint16_t b2 = of_rgb((Rgb){(bx.r * aa - ax.r * ab) / det, (bx.g * aa - ax.g * ab) / det, (bx.b * aa - ax.b * ab) / det});
+            uint32_t picks2;
+            if (pack_pick(px, a2, b2, &picks2) < off) {
+                a = a2;
+                b = b2;
+                picks = picks2;
+            }
+        }
+    }
+    uint16_t ends[2] = {a, b};
+    memcpy(out, ends, 4);
+    memcpy(out + 4, &picks, 4);
+}
+void flow_pack(const uint16_t *pixels, int stride, uint8_t out[FLOW_PACK_BYTES]) {
+    for (int bx = 0; bx < FLOW_PACK_BLOCKS; bx++)
+        for (int by = 0; by < FLOW_PACK_BLOCKS; by++, out += 8) {
+            Rgb px[16];
+            for (int i = 0; i < 16; i++)
+                px[i] = rgb_of(pixels[(by * 4 + (i & 3)) * stride + bx * 4 + (i >> 2)]);
+            pack_block(px, out);
+        }
+}
+void flow_unpack_column(const uint8_t *packed, int x, uint16_t out[FLOW_PACK_SIDE]) {
+    const uint8_t *block = packed + (x >> 2) * FLOW_PACK_BLOCKS * 8;
+    for (int by = 0; by < FLOW_PACK_BLOCKS; by++, block += 8, out += 4) {
+        uint16_t ends[2], colours[4];
+        memcpy(ends, block, 4);
+        uint32_t picks = block[4 + (x & 3)]; /* this column's four pixels are one byte */
+        pack_palette(ends[0], ends[1], colours);
+        out[0] = colours[picks & 3];
+        out[1] = colours[picks >> 2 & 3];
+        out[2] = colours[picks >> 4 & 3];
+        out[3] = colours[picks >> 6];
+    }
+}
+
 /* The covers are drawn a column at a time, into a picture kept by columns, and only then turned into rows.
  * On the players' processor (the X1600E) a column of stores, each to another cache line, costs five to six
  * times a row's, and a row's worth of a turned cover's work, with a multiply and two loads that wait on each
@@ -229,8 +369,10 @@ static void rows_to_scratch(const FlowShape *s, const uint16_t *src, int y0, int
 /* Columns `from` to `to` of one placed cover, with its reflection, into the scratch: rows y0 .. y0 + n - 1. */
 static long draw_cover(const FlowShape *s, const Placed *p, const FlowCover *c, int from, int to, int y0, int n) {
     const float F = s->camera, CW = p->cw, CH = p->ch, half = 0.5f * CW;
-    const bool blank = !c->pixels;
-    const int cw = blank ? 1 : c->w, chh = blank ? 1 : c->h, stride = blank ? 0 : c->stride;
+    const bool packed = !c->pixels && c->packed, blank = !c->pixels && !packed;
+    const int cw = blank ? 1 : c->w, chh = blank ? 1 : c->h, stride = blank ? 0 : packed ? 1 : c->stride;
+    uint16_t unpacked[FLOW_PACK_SIDE]; /* the packed picture's column sx_now */
+    int sx_now = -1;
     const uint16_t blank_px = s->blank;
     float turn = fabsf(p->sa) / s->sin_angle;
     if (turn > 1 || !p->reflect)
@@ -252,7 +394,11 @@ static long draw_cover(const FlowShape *s, const Placed *p, const FlowCover *c, 
         light = light > 32 ? 32 : light;
         int sx = blank ? 0 : (int)((u + half) * (float)cw / CW);
         sx = sx < 0 ? 0 : sx >= cw ? cw - 1 : sx;
-        const uint16_t *col = blank ? &blank_px : c->pixels + sx;
+        if (packed && sx != sx_now) {
+            flow_unpack_column(c->packed, sx, unpacked);
+            sx_now = sx;
+        }
+        const uint16_t *col = blank ? &blank_px : packed ? unpacked : c->pixels + sx;
         float per_row = (float)chh * 65536.0f * depth / (CH * F); /* the picture's rows a screen row */
         int first = up(top), last = down(bot) - 1;
         uint32_t dv = blank ? 0 : (uint32_t)per_row;
@@ -322,8 +468,10 @@ static void todo_add(const FlowShape *s, Todo *list, int *count, const Placed *p
     t->a = a;
     t->b = b;
     memset(&t->c, 0, sizeof(t->c));
-    if (!get(p->index, &t->c, user) || t->c.w <= 0 || t->c.h <= 0)
+    if (!get(p->index, &t->c, user) || t->c.w <= 0 || t->c.h <= 0) {
         t->c.pixels = NULL;
+        t->c.packed = NULL;
+    }
     (void)s;
 }
 static void scratch_floor(const FlowShape *s, int pixels) {

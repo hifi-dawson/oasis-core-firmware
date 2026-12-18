@@ -1,6 +1,8 @@
 /* The demonstration library behind lib.h: the fixture in library.inc and the
  * simulated queue in model.c. No audio, no card. */
 #include "lib.h"
+#include "flow.h"
+#include "name_order.h"
 #include "files.h"
 #include "card_layout.h"
 #include <math.h>
@@ -68,7 +70,7 @@ static int sort_playlist_ids(int *ids, int count);
 static long name_rank(int p) {
     long rank = 0;
     for (int i = 0; i < PLAYLIST_COUNT; i++)
-        rank += strcasecmp(playlist_name(i), playlist_name(p)) < 0;
+        rank += name_order(playlist_name(i), playlist_name(p)) < 0;
     return rank;
 }
 static long playlist_key(int p) {
@@ -677,7 +679,7 @@ static const lv_image_dsc_t *cover(int album, int size) {
         return cover_large(album, size);
     if (size == 206 && lib_demo_small_wait)
         return NULL;
-    if (album == lib_demo_late_album)
+    if (album == lib_demo_late_album || (lib_demo_flow_late && (size == 164 || size == 256)))
         return NULL;
     if (size == 480) /* the screensaver: the largest the demo has */
         size = 300;
@@ -712,6 +714,36 @@ static void cover_release(int album, int size) {
 static bool cover_none(int album, int size) {
     (void)size;
     return lib_demo_late_none && album == lib_demo_late_album;
+}
+/* Sleeves' packed covers (D418): the fixture's, packed once. lib_demo_flow_late has its own covers on their way, and
+ * lib_demo_flow_small says whether the packed ones are there. */
+bool lib_demo_flow_late, lib_demo_flow_small = true;
+static bool flow_ready(int here) {
+    (void)here;
+    return true;
+}
+static int flow_album(int position, int count) {
+    return count == ALBUM_COUNT ? at(LIST_ALBUMS, -1, position) : -1;
+}
+static const uint8_t *cover_packed(int album) {
+    static uint8_t packed[ALBUM_COUNT][FLOW_PACK_BYTES];
+    static bool made[ALBUM_COUNT];
+    if (!lib_demo_flow_small || album < 0 || album >= ALBUM_COUNT)
+        return NULL;
+    if (!made[album]) {
+        bool late = lib_demo_flow_late;
+        lib_demo_flow_late = false;
+        const lv_image_dsc_t *from = cover(album, FLOW_PACK_SIDE);
+        lib_demo_flow_late = late;
+        assert(from && from->header.w == FLOW_PACK_SIDE && from->header.h == FLOW_PACK_SIDE);
+        flow_pack((const uint16_t *)from->data, (int)from->header.stride / 2, packed[album]);
+        made[album] = true;
+    }
+    return packed[album];
+}
+static void packed_coming(const int *albums, int n) {
+    for (int i = 0; i < n; i++)
+        assert(albums[i] >= 0 && albums[i] < ALBUM_COUNT);
 }
 /* From the card's cache alone (D406): the fixture is all cached but the album the checks say is not. */
 int lib_demo_uncached_album = -1;
@@ -1616,6 +1648,10 @@ static bool sound_preset_delete(int kind, const char *name) {
 const char *demo_files_root = "/tmp/oasis-files-demo";
 int demo_file_plays, demo_file_place, demo_file_count;
 static const char *files_root(void) { return demo_files_root; }
+const char *demo_second_root = ""; /* the second card (D411), as the checks put one in */
+bool demo_second_waiting;
+static const char *second_root(void) { return demo_second_root; }
+static bool second_waiting(void) { return demo_second_waiting; }
 /* The checks' card in the library (D406), by the folder a song is in, wherever the checks have moved it: Album's
  * songs are album 0; Many's and Long's albums by twenties of their numbers; One's album 1; Mixed's albums 2 and 3
  * (names from a, then the rest). Nothing else, and nothing outside the card, is the library's. */
@@ -1816,6 +1852,8 @@ const LibBackend lib_demo = {
     .sound_preset_filters = sound_preset_filters,
     .sound_preset_graphic = sound_preset_graphic,
     .files_root = files_root,
+    .second_root = second_root,
+    .second_waiting = second_waiting,
     .files_paths_moved = files_paths_moved,
     .files_podcast = files_podcast,
     .file_play = file_play,
@@ -1855,6 +1893,10 @@ const LibBackend lib_demo = {
     .cover_release = cover_release,
     .cover_none = cover_none,
     .cover_cached = cover_cached,
+    .flow_ready = flow_ready,
+    .flow_album = flow_album,
+    .cover_packed = cover_packed,
+    .packed_coming = packed_coming,
     .playing = playing,
     .queue_count = queue_count,
     .queue_track = queue_track,

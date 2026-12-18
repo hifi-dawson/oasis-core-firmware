@@ -35,6 +35,11 @@
 void playlists_init(const char *sd_root);
 const char *playlists_dir(void);
 
+// Where a second card is mounted, in or not (library_set_away_root): an entry
+// under it whose file is not there is kept when a playlist file is read in, and
+// not shown until the library has its track. NULL or "" for none.
+void playlists_set_away_root(const char *root);
+
 // Every playlist, by name, alphabetically. Return false from the callback to
 // stop early. Returns how many were delivered. The first call on a card is also
 // what moves the old .m3u files into the index.

@@ -65,6 +65,29 @@ int main(int argc, char **argv) {
     snprintf(b, sizeof(b), "%s/Nothing", card);
     check("nothing there: -1", files_count(b, 100) == -1);
 
+    /* By name, folders first, the numbers in names as numbers (D412). */
+    {
+        static const char *const IN[] = {"Set/Disc 10", "Set/Disc 2", "Set/disc 1"};
+        static const char *const WANT[] = {"disc 1", "Disc 2", "Disc 10", "2 Two.flac", "03 Three.flac", "10 Ten.flac", "Outro.flac"};
+        folder(card, "Set");
+        for (int i = 0; i < 3; i++)
+            folder(card, IN[i]);
+        for (int i = 0; i < 4; i++) {
+            char at[700];
+            snprintf(at, sizeof(at), "Set/%s", WANT[6 - i]);
+            put(card, at);
+        }
+        FileList list;
+        snprintf(a, sizeof(a), "%s/Set", card);
+        int ok = files_read(a, &list) && list.count == 7;
+        for (int i = 0; ok && i < 7; i++)
+            ok = !strcmp(list.entries[i].name, WANT[i]);
+        check("a folder listed with its numbers as numbers", ok);
+        files_free(&list);
+        files_delete(a);
+        snprintf(a, sizeof(a), "%s/Music/Artist/Album", card);
+    }
+
     /* Moving. */
     snprintf(b, sizeof(b), "%s/Music/Artist", card);
     check("into the folder it is in: already there", files_move(a, b, to, sizeof(to)) == FILES_ALREADY_THERE && !to[0]);

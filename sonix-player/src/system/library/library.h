@@ -55,6 +55,19 @@ void library_scan_folders_set(const char *const *names, int count);
 // run in progress is stopped first: the scan does everything it would.
 bool library_scan_start(const char *root);
 
+// A second card, for a player with two slots: every scan and every Detect
+// changes run goes through it after `root`, as one library. It is read whole:
+// the chosen folders are the first card's. NULL or "" for none, the default.
+// Set before a run is started.
+#define LIBRARY_HAS_SECOND_ROOT 1
+void library_set_second_root(const char *root);
+
+// Where a second card is mounted, in or not: a favourite under it that the index
+// has no track for is on a card that is out. It is kept, and left out of the
+// list a handle reads; library_for_each() still gives them all. NULL or "" for
+// none.
+void library_set_away_root(const char *root);
+
 // Empties the index -- the tracks and everything filed from them, as a scan
 // does before it reads the card -- and leaves it open and empty for a scan to
 // fill again. Favourites, play counts, the play history and the playlists are
@@ -498,8 +511,10 @@ int library_forget_deleted(const char *const *paths, int count);
 int library_forget_under(const char *prefix);
 
 // The ordering used everywhere (group by script, case/accent folded, leading
-// English/Italian articles skipped: "The Beatles" files under B). Exported so
-// the audiobook database can register the identical collation.
+// English/Italian articles skipped: "The Beatles" files under B, and a number
+// taken as a number: "Now 9" before "Now 10"). Exported so the audiobook
+// database can register the identical collation.
+#define LIBRARY_HAS_NUMBER_ORDER 1 // a number in a name is a number: here, for who builds against this
 int library_collate_listorder(void *unused, int len_a, const void *a, int len_b, const void *b);
 
 // Whether that leading article is skipped at all. On by default. Switched off,
@@ -511,6 +526,11 @@ int library_collate_listorder(void *unused, int len_a, const void *a, int len_b,
 // would leave the A-Z strip counting one order while the rows are in another.
 void library_set_skip_articles(bool on);
 bool library_skip_articles(void);
+
+// The order of file names in a folder: case folded for ASCII alone, numbers as
+// numbers, nothing skipped. What the browser and the queue of a folder go by
+// where the tracks' own numbers do not say.
+int library_name_order(const char *a, const char *b);
 
 // The letter a name is filed under in an A-Z index: 'A' to 'Z' for a Latin
 // name, '#' for the empty names, the punctuation and the digits that the

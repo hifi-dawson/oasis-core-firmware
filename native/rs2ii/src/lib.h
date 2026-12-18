@@ -352,6 +352,10 @@ typedef struct {
     /* The card as files (D82): where it is, a folder's audio to play from a place
      * in it, and a picture fitted to a box. Reading a folder is files.c's. */
     const char *(*files_root)(void);
+    /* The second card (D411), read with the first's: where it is, "" with none in. And whether songs of one that is not
+     * in are waiting for it, as their pins do. */
+    const char *(*second_root)(void);
+    bool (*second_waiting)(void);
     bool (*file_play)(const char *folder, const char *const *names, int count, int place);
     int (*file_picture)(const char *path, int w, int h, const lv_image_dsc_t **out);
     /* The album a file on the card is filed under in the music library (D406), as album_of gives it for its track; -1
@@ -414,6 +418,15 @@ typedef struct {
      * music file's picture. One not in the cache is not a failure: cover_none stays false, nothing is said when it is
      * missed, and asked again later it is looked for again. */
     const lv_image_dsc_t *(*cover_cached)(int album, int size);
+    /* Sleeves (D418): every album of the whole library in the order its list has now, read behind the screen, and the
+     * cover of each kept packed on the card, to draw until its own is here. flow_ready asks for both, the covers from
+     * `here` outwards; false while they cannot be begun (a scan), so ask again. flow_album is the album at a place of a
+     * list of `count`, -1 while that is not known. cover_packed is its cover as flow_pack packs it, good for the frame
+     * being drawn, NULL while there is none; packed_coming has those of the next frame read meanwhile, not waited for. */
+    bool (*flow_ready)(int here);
+    int (*flow_album)(int position, int count);
+    const uint8_t *(*cover_packed)(int album);
+    void (*packed_coming)(const int *albums, int n);
     /* Playback */
     bool (*playing)(void);
     int (*queue_count)(void);
@@ -602,6 +615,11 @@ extern const char *lib_sonix_kept_config;
 extern const char *lib_sonix_fallback_dir;
 extern bool lib_sonix_fell_back;
 bool lib_sonix_probe(const char *card_root, const char *data_dir); /* library only, no output */
+/* Before either: the card in the second slot (card.h), "" for none, and whether one there can't be read (D411). Not
+ * called, as by a check beside a running Oasis, the library is opened as it stands, whoever's songs it has. */
+void lib_sonix_second(const char *card, bool unreadable);
+void lib_sonix_second_unreadable(bool unreadable); /* as it turns out later */
+bool lib_sonix_second_came(void); /* once the library is open: it was not in at the last start, so it is looked through */
 /* After lib_sonix_probe: the whole card scanned with nothing on screen if the library has no tracks, within the
  * seconds given (D275). True once the library has tracks. */
 bool lib_sonix_scan_card_now(unsigned seconds);
@@ -648,6 +666,7 @@ extern bool lib_demo_small_wait; /* and the column's */
 extern int lib_demo_late_album; /* this album's covers are not ready yet, */
 extern bool lib_demo_late_none; /* or are known not to exist */
 extern int lib_demo_file_album_calls; /* file_album asked, for the checks (D406) */
+extern bool lib_demo_flow_late, lib_demo_flow_small; /* Sleeves' covers still on their way; its small ones there (D418) */
 extern int lib_demo_uncached_album;   /* cover_cached finds this album not in the cache */
 extern volatile bool lib_covers_changed;
 /* Set (on the UI thread) when subtitles say more than before: the artists'

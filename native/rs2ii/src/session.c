@@ -33,6 +33,7 @@
 #include "volume_output.h"
 #include "look_owed.h"
 #include "clock_ask.h"
+#include "clock_place.h"
 #include "usb_release.h"
 #include "battery_voltage.h"
 #include "power_hold.h"
@@ -112,6 +113,7 @@ static const char *under(const char *root, const char *tail) {
 /* USB transfer (D73), across a start again: to lend the card at the top, it has
  * just come back, and the computer on this cable has been asked about. */
 #define LEND_ENV "OASIS_LEND_CARD"
+#define LEND_SECOND "2" /* its value for the second slot's card (D411) */
 #define RETURNED_ENV "OASIS_CARD_RETURNED"
 #define ASKED_ENV "OASIS_CARD_ASKED"
 /* Sync with Oasis (D224): the request's "written", from the start that lends the card to the one it comes back to. */
@@ -276,6 +278,8 @@ typedef struct {
     bool low_warned;
     uint32_t card_at;
     int card_checks, card_tries; /* to read it; to mount the one just put in */
+    uint32_t second_at;
+    int second_checks, second_tries; /* the same for the second slot's (D411) */
     bool card_back; /* Take the card back was pressed (D73) */
     uint32_t cable_gone_at; /* the card lent: when the computer was first seen gone, 0 while it is there (D223) */
     PowerHold power_hold; /* the power menu and the hold that brings it up (D76, D385) */
@@ -732,6 +736,7 @@ static void standby(Session *s) {
     headset_suspend_finish();
     audio_start_output_reinit_after_resume(); /* before any play: the first after a sleep needs it */
     clock_resync();
+    clock_place_keep();
     s->remote_quiet_until = now_ms() + REMOTE_SETTLE_MS;
     s->active_at = s->standby_tried_at = now_ms(); /* a full wait before the next */
     s->idle_active_seen = s->active_at; /* waking is not being used */
@@ -1344,17 +1349,25 @@ static void clock_read(OasisClock *out) {
     struct tm t;
     localtime_r(&now, &t);
     *out = (OasisClock){clock_is_set(), t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min,
-                        clock_utc_offset_minutes(), clock_dst_enabled(), clock_use_24h()};
+                        clock_utc_offset_minutes(), clock_dst_enabled(), clock_use_24h(), "", ""};
+    snprintf(out->zone, sizeof(out->zone), "%s", clock_place_chosen_zone()); /* D410 */
+    snprintf(out->place, sizeof(out->place), "%s", clock_place_chosen_name());
 }
 static bool clock_write(const OasisClock *in) {
     clock_set_auto(false); /* already so with Wi-Fi, where Set is offered only by hand (D393); without, the zone is the one set here */
-    clock_set_utc_offset_minutes(in->offset_minutes);
-    clock_set_dst(in->dst);
+    if (!in->zone[0]) { /* a place has its own (D410) */
+        clock_set_utc_offset_minutes(in->offset_minutes);
+        clock_set_dst(in->dst);
+    }
     clock_set_use_24h(in->use_24h);
-    bool ok = clock_set(in->year, in->month, in->day, in->hour, in->minute);
-    printf("OASIS_CLOCK set %04d-%02d-%02d %02d:%02d utc%+d dst=%d ok=%d\n", in->year, in->month, in->day, in->hour,
-           in->minute, in->offset_minutes, in->dst, ok);
+    bool ok = clock_place_set(in->year, in->month, in->day, in->hour, in->minute);
+    printf("OASIS_CLOCK set %04d-%02d-%02d %02d:%02d utc%+d dst=%d place=%s ok=%d\n", in->year, in->month, in->day, in->hour,
+           in->minute, in->offset_minutes, in->dst, in->zone[0] ? in->zone : "none", ok);
     return ok;
+}
+static void clock_place_write(const char *zone, const char *name) {
+    clock_place_choose(zone, name);
+    printf("OASIS_CLOCK place %s (%s)\n", zone[0] ? zone : "none", name);
 }
 static void clock_hours(bool use_24h) {
     clock_set_use_24h(use_24h);
@@ -1376,7 +1389,7 @@ static void clock_auto_read(OasisClockAuto *out) {
     snprintf(out->zone, sizeof(out->zone), "%s", clock_zone_name());
 }
 static void clock_auto_write(bool on) {
-    clock_set_auto(on);
+    clock_place_auto(on);
     bool asked = on && clock_online() && clock_network_sync_now();
     printf("OASIS_CLOCK automatic=%d asked=%d\n", on, asked);
 }
@@ -1386,6 +1399,7 @@ static void clock_auto_poll(void) {
     if (clock_news) {
         clock_news = false;
         bool moved = clock_poll();
+        clock_place_keep(); /* by Oasis's own table, which may be newer (D410) */
         printf("OASIS_CLOCK from the network: zone=%s moved=%d\n", clock_zone_name(), moved);
         oasis_clock_changed();
     }
@@ -1408,6 +1422,7 @@ static void clock_tick(Session *s) {
         return;
     s->clock_at = now;
     clock_resync();
+    clock_place_keep(); /* a rule is written out a year at a time, or a spell of its own has ended (D410) */
     if (oasis_alone)
         clock_remember();
 }
@@ -1516,6 +1531,7 @@ void oasis_power_off_begin(void) {
 /* The session's threads and databases are gone with its process: the card can go. */
 void oasis_power_off(void) {
     unlink(BOOT_TRIES); /* ended on purpose */
+    card_second_release();
     card_release(CARD);
     sync();
     /* With the cable in, off is the charging screen, as on the stock player. */
@@ -1545,7 +1561,7 @@ void oasis_reset_settings(void) {
     } KEEPS[] = {{"player", "volume"}, {"player", "volume_balanced"}, {"player", "volume_usb"},
                   {"audio", "volume_scale"}, /* the scale those are on (D357), or the next start reads them on another */
                   {"clock", "automatic"}, {"clock", "utc_offset_minutes"}, {"clock", "dst"}, {"clock", "last_seen"},
-                  {"clock", "zone"}, {"clock", "zone_rule"}, {"clock", "configured"}}; /* or the time goes unsaid until it is set again (D393) */
+                  {"clock", "zone"}, {"clock", "zone_rule"}, {"clock", "place"}, {"clock", "place_name"}, {"clock", "configured"}}; /* or the time goes unsaid until it is set again (D393) */
     enum { KEEP_COUNT = sizeof(KEEPS) / sizeof(KEEPS[0]) };
     char card_files[3][160];
     snprintf(card_files[0], sizeof(card_files[0]), "%s/settings/prefs.txt", DATA);
@@ -1553,7 +1569,7 @@ void oasis_reset_settings(void) {
     snprintf(card_files[2], sizeof(card_files[2]), "%s/settings/artist_exceptions.txt", DATA);
     const char *const FILES[] = {ALONE_HOME "/prefs.txt", ALONE_HOME "/config.ini", ALONE_HOME "/artist_exceptions.txt",
                                  card_files[0], card_files[1], card_files[2]};
-    char kept[KEEP_COUNT][32];
+    char kept[KEEP_COUNT][64]; /* a zone's rule is over 32 */
     config_init(ALONE_HOME "/config.ini");
     for (int i = 0; i < KEEP_COUNT; i++)
         snprintf(kept[i], sizeof(kept[i]), "%s", config_get(KEEPS[i].section, KEEPS[i].key, ""));
@@ -1574,6 +1590,7 @@ void oasis_reset_settings(void) {
     unlink(BOOT_TRIES); /* ended on purpose */
     puts("OASIS_RESET settings gone: starting again");
     fflush(NULL);
+    card_second_release();
     card_release(CARD);
     if (system("tail -c 200000 /tmp/oasis.log > " ALONE_HOME "/last-session.log; sync"))
         puts("OASIS_RESET the log was not kept");
@@ -1587,6 +1604,7 @@ void oasis_reset_settings(void) {
  * a power off is. The recovery kernel takes it from here and restarts by itself. */
 void oasis_firmware_restart(void) {
     unlink(BOOT_TRIES); /* ended on purpose */
+    card_second_release();
     card_release(CARD);
     sync();
     int rc = system("/usr/bin/bootmode.sh Recovery");
@@ -1673,6 +1691,11 @@ static void firmware_begin(void) {
 static bool firmware_install_asked(char *why, size_t size) {
     int percent = battery_level();
     bool cable = usb_vbus_present();
+    /* The recovery finds the image on a card by itself, and which slot it reads with one in each is not known (D411). */
+    if (card_second_in_slot()) {
+        snprintf(why, size, "%s", oasis_words("Take the second card out first"));
+        return false;
+    }
     if (percent >= 0 && percent < 50 && !(cable && percent >= 20)) {
         snprintf(why, size, cable ? "Charge the player to 20%% first" : "Charge the player to 50%% first");
         return false;
@@ -1724,6 +1747,23 @@ static void card_lend_asked(void) {
     look_owed_keep();
     setenv(LEND_ENV, "1", 1);
     card_changed(live, "to the computer");
+}
+/* The second card shared (D411), alone and as a plain drive: the first stays here, and a sync is never of this one. */
+static bool second_ready;  /* mounted by this start, its songs in the library */
+static bool second_failed; /* in, and it would not mount: said once */
+static bool second_lent;
+static void card_lend_second_asked(void) {
+    char who[64];
+    if (card_second_held_elsewhere(who, sizeof(who))) {
+        printf("OASIS_CARD the second not lent: held by %s\n", who);
+        oasis_notice("The card is in use");
+        return;
+    }
+    unsetenv(SYNC_ENV);
+    look_owed_note();
+    look_owed_keep();
+    setenv(LEND_ENV, LEND_SECOND, 1);
+    card_changed(live, "the second to the computer");
 }
 /* Sync with Oasis (D224): lent as for a share, after the snapshot and a request for Oasis Core on the computer to
  * sync the card as it is set up there. A request that couldn't be written leaves a plain share. */
@@ -1913,6 +1953,7 @@ static void format_restart(void) {
     unlink(BOOT_TRIES); /* ended on purpose */
     puts("OASIS_FORMAT Oasis was on that card: the player restarts, for the one in its image");
     fflush(NULL);
+    card_second_release();
     card_release(CARD);
     if (system("tail -c 200000 /tmp/oasis.log > " ALONE_HOME "/last-session.log; sync"))
         puts("OASIS_FORMAT the log was not kept");
@@ -2298,7 +2339,7 @@ static void card_poll(Session *s) {
         return;
     s->card_at = now;
     fds_kept_from_children(); /* a track opened since: never held by a daemon started later (D160) */
-    bool in = card_in_slot();
+    bool in = oasis_card_lent && second_lent ? card_second_in_slot() : card_in_slot();
     /* The controller is in other hands in those two modes: their state says nothing of a computer. */
     oasis_computer = !usbdac_is_active() && !usbaudio_active() && card_computer_attached();
     bool power = usb_vbus_present(); /* read once a look (D254) */
@@ -2386,6 +2427,34 @@ static void card_poll(Session *s) {
             oasis_notice("This card can't be read");
             /* Said as a card of no use, which Check card is offered for: a damaged one may not mount at all. */
             oasis_card_problem = CARD_NO_USE;
+        }
+    }
+}
+/* The second slot (D411), once a second: its card going or coming starts Oasis again, as the first's does, with its
+ * songs set aside or brought back at the top. */
+static void second_poll(Session *s) {
+    uint32_t now = now_ms();
+    if (!oasis_alone || !oasis_device()->second_host || oasis_card_lent || oasis_no_card || s->leaving ||
+        now - s->second_at < CARD_CHECK_MS)
+        return;
+    s->second_at = now;
+    bool in = card_second_in_slot();
+    if (second_ready) {
+        if (!in)
+            card_changed(s, "the second gone");
+        else if (++s->second_checks % CARD_READ_EVERY == 0 && !card_second_readable())
+            card_changed(s, "the second not answering");
+    } else if (!in) {
+        s->second_tries = 0;
+        if (second_failed)
+            lib_sonix_second_unreadable(second_failed = false);
+    } else if (s->second_tries < CARD_TRIES) {
+        if (card_second_bring_up())
+            card_changed(s, "the second come");
+        else if (++s->second_tries == CARD_TRIES) {
+            puts("OASIS_CARD the second will not mount");
+            lib_sonix_second_unreadable(second_failed = true);
+            oasis_notice("The second card can't be read");
         }
     }
 }
@@ -2964,6 +3033,7 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
             check_now(asked);
         }
         if (getenv(LEND_ENV)) {
+            second_lent = !strcmp(getenv(LEND_ENV), LEND_SECOND);
             unsetenv(LEND_ENV);
             /* A computer that reset the port, its last tries not over: the reader waits for them (D272). */
             uint32_t settle = pd_settle_left(now_ms());
@@ -2972,7 +3042,7 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
             for (uint32_t waited = 0; waited < settle; waited += 100)
                 usleep(100 * 1000);
             port_hold_sink(); /* before the reader is on the controller: the computer finds it once, as a device (D223) */
-            oasis_card_lent = card_lend(CARD);
+            oasis_card_lent = second_lent ? card_second_lend() : card_lend(CARD);
             lend_failed = !oasis_card_lent;
             oasis_card_syncing = oasis_card_lent && getenv(SYNC_ENV); /* the request stays for the start it comes back to */
             if (oasis_card_lent && card_adb_controller()[0]) {
@@ -2987,6 +3057,21 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
         unsetenv(RETURNED_ENV);
         oasis_no_card = oasis_card_lent || !card_bring_up(CARD);
         printf("OASIS_CARD %s\n", oasis_no_card ? "none" : "ready");
+        /* The second slot's (D411): its songs are kept in the first card's library, so it waits for that one. */
+        lib_sonix_second("", false); /* none, and on a player with one slot: another's songs on this card wait */
+        if (oasis_device()->second_host && !oasis_no_card) {
+            char which[200] = "";
+            second_ready = card_second_bring_up();
+            /* One the kernel is still finding, as at power-on: waited for a moment, not to start twice over it. */
+            for (int i = 0; i < 5 && !second_ready && card_second_in_slot(); i++) {
+                usleep(200 * 1000);
+                second_ready = card_second_bring_up();
+            }
+            if (second_ready && !card_second_id(which, sizeof(which)))
+                snprintf(which, sizeof(which), "unknown");
+            printf("OASIS_CARD the second %s\n", second_ready ? "ready" : card_second_in_slot() ? "not yet" : "none");
+            lib_sonix_second(second_ready ? which : "", false);
+        }
         /* Set up by Oasis Core on a computer: Sync with Oasis is offered for it (D224). */
         oasis_card_set_up = !oasis_no_card && !access(under(CARD, "/.oasis-sync/card.json"), F_OK);
         if (!oasis_no_card) {
@@ -3039,6 +3124,7 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
         snprintf(queue_file, sizeof(queue_file), "%s", NO_CARD_DATA "/queue.txt");
     }
     clock_init(); /* the time zone, for all that follows, and the time if the system's is behind */
+    clock_place_start(); /* the place chosen (D410) */
     power_reason_note();
     oasis_clock_unset = !clock_is_set();
     oasis_clock_12h = !clock_use_24h();
@@ -3054,6 +3140,8 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
     }
     if (oasis_alone) {
         oasis_card_lend = card_lend_asked;
+        if (second_ready)
+            oasis_card_lend_second = card_lend_second_asked; /* D411 */
         oasis_card_sync = card_sync_asked; /* D224 */
         oasis_card_take_back = card_back_asked;
         oasis_card_format_look = format_look; /* D292 */
@@ -3090,6 +3178,7 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
         oasis_clock_get = clock_read;
         oasis_clock_set = clock_write;
         oasis_clock_hours = clock_hours;
+        oasis_clock_place = clock_place_write;
         clock_set_change_hook(clock_heard); /* before the radios, whose join asks for the time (D393) */
     }
     /* The port allowed to take a DAC (D55); Sonix asks the same at its start. Not while a computer has the card, nor
@@ -3293,6 +3382,11 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
             books_due = !access(BOOKS_FOLDER, F_OK);
         }
     }
+    /* A second card that was not in at the last start: new, or from a computer that may have changed it (D411). */
+    if (lib_sonix_second_came() && !oasis_no_card && !oasis_card_problem) {
+        sync_plan = -1;
+        scan_due = now_ms() + 5000;
+    }
     unsigned frames = 0, iterations = 0;
     uint32_t timers_due = now_ms(); /* when LVGL's next timer runs, as its handler said at the last pass */
     uint32_t drawn_at = now_ms();   /* the last frame posted */
@@ -3487,6 +3581,7 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
         battery_poll(s);
         volume_poll(s);
         card_poll(s);
+        second_poll(s);
         clock_tick(s);
         clock_auto_poll();
         standby_if_idle(s);

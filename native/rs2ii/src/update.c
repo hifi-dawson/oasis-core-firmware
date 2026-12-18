@@ -75,6 +75,7 @@ typedef struct {
     char program[200], incoming[200], previous[200], swapping[200];
     char installed_note[200], previous_note[200], trial[200], failed[200], offered[200], checked[UPDATE_PLACES][200], refused[200];
     char staged[200];  /* where a new one is tried: beside the program, or in /tmp on the M1 Plus */
+    char tries[200];   /* the M1 Plus's count of a trial's starts, run-oasis.sh's (D419); the HiBys' is session.c's */
     char restart[200]; /* on the M1 Plus, what tells run-oasis.sh to start the card's program again */
 } Places;
 static const Places *places(void) {
@@ -102,6 +103,8 @@ static const Places *places(void) {
         snprintf(p.staged, sizeof(p.staged), "%s/oasis-ui.new", run);
     else
         snprintf(p.staged, sizeof(p.staged), "%s", p.incoming);
+    if (p.card)
+        snprintf(p.tries, sizeof(p.tries), "%s/boot-tries", home);
     snprintf(p.restart, sizeof(p.restart), "%s", p.card && mark ? mark : "");
     return &p;
 }
@@ -612,6 +615,9 @@ static bool copy_whole(const char *from, const char *to) {
         close(out);
     return ok;
 }
+/* The count of a trial's starts belongs to that trial (D419). run-oasis.sh takes it away only at a start with nothing on
+ * trial, so updates one after another in one run added theirs up, and the third was taken back as if it had failed. */
+static bool tries_gone(const Places *p) { return p->tries[0] && !unlink(p->tries); }
 /* The M1 Plus's: tried in /tmp, now to the card beside the one before, which is kept. A card keeps no hard links, so
  * the one running there is renamed aside and the new one into its place; run-oasis.sh puts the one before back if
  * power goes between the two. */
@@ -640,6 +646,7 @@ static bool install_on_card(const Places *p, const Header *h, char *why, size_t 
         write_note(p->previous_note, kept);
     else
         unlink(p->previous_note);
+    tries_gone(p);
     write_note(p->trial, h->sha);
     unlink(p->failed);
     if (rename(p->incoming, p->program)) {
@@ -805,6 +812,7 @@ static bool back_on_card(const Places *p, char *why, size_t size) {
     else
         unlink(p->previous_note);
     unlink(p->trial);
+    tries_gone(p);
     sync();
     if (p->restart[0])
         write_note(p->restart, was);
@@ -863,9 +871,10 @@ void update_proven(void) {
         printf("OASIS_UPDATE up a minute, but %.8s is the one on trial: its trial stays\n", trial);
         return;
     }
-    if (!unlink(p->trial)) {
+    bool ended = !unlink(p->trial), counted = tries_gone(p);
+    if (ended || counted)
         sync();
+    if (ended)
         puts("OASIS_UPDATE stayed up: it stays");
-    }
 }
 #endif

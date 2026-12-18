@@ -297,6 +297,7 @@ Source: oasis-core, read 2026-11-14 from the C source, not only the docs.
 | Keyboard layout | setting | English, Deutsch, Español, Français, Português, Čeština, Русский; English | yes | yes | yes | yes | yes | D117. No Japanese input |
 | Keyboard edge to edge with letter preview | feature | below 360 wide | n-a | n-a | n-a | n-a | yes | D221 |
 | About: device, serial, DAC, system version, build, card, second slot | feature | — | yes (second slot too) | yes | yes | yes | yes (no serial to read) | D115 |
+| Music from a second card, one library with the first | feature | — | yes | n-a | n-a | n-a | n-a | One slot on the others. D411 |
 | Licenses | feature | — | yes | yes | yes | yes | yes | D135 |
 | Log to the card | setting | on/off; off | yes | yes | yes | yes | yes | D115 |
 | Screenshot (as a button action) | feature | — | yes | yes | yes | yes | yes | D115; 32-bit on the M1 Plus (D202) |

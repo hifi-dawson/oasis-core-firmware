@@ -41,7 +41,8 @@ bool files_has_folders(const char *folder);
  * couldn't be; what could be is gone. */
 bool files_delete(const char *path);
 /* path into folder, under its own name: FILES_MOVED, or why not. moved_to: where it is now. */
-enum { FILES_MOVED, FILES_ALREADY_THERE, FILES_INTO_ITSELF, FILES_NAME_TAKEN, FILES_NOT_MOVED };
+enum { FILES_MOVED, FILES_ALREADY_THERE, FILES_INTO_ITSELF, FILES_NAME_TAKEN, FILES_NOT_MOVED,
+       FILES_OTHER_CARD /* a move is a rename, which one card cannot do onto another (D411) */ };
 int files_move(const char *path, const char *folder, char *moved_to, size_t size);
 /* What follows a delete (D280). The path is from itself, or something inside it: compared as text, as the library keeps
  * paths, so "Album" never takes in "Albums". */

@@ -115,6 +115,7 @@ enum { BTN_PREV, BTN_PLAY, BTN_NEXT, BTN_NONE, BTN_VOL_UP, BTN_VOL_DOWN, BTN_COU
 typedef struct {
     bool home_player, bottom_player, detailed, flow_all, flow_artist, day, playing;
     bool flow_immersive; /* Cover Flow with the covers alone: no names, no letter or decade (D192) */
+    bool flow_slider;    /* and a slider along its foot, to go through the albums quickly (D413) */
     bool black; /* of the two dark themes, Night and not Oasis Core (D94) */
     bool theme_auto; /* the theme by the clock: Day from 7:00 to 19:00, Oasis Core outside them (D282) */
     int wall_every;  /* seconds between the cover wall's changes, 0 Automatic: 5 s (D284) */

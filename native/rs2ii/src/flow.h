@@ -15,7 +15,19 @@
 typedef struct {
     const uint16_t *pixels; /* RGB565, `stride` pixels a row; NULL: none yet, a blank card */
     int w, h, stride;
+    const uint8_t *packed; /* or, with no pixels, a picture flow_pack packed; w and h are FLOW_PACK_SIDE */
 } FlowCover;
+
+/* A cover packed to a quarter of its pixels' room (D418), to be read from the card within a frame: blocks of 4x4, each
+ * two colours and two bits a pixel for where between them it lies, as graphics processors keep their pictures. The
+ * blocks and the pixels in them go down the columns, as the row is drawn, so a column of the picture is unpacked from a
+ * few hundred bytes that lie together. */
+#define FLOW_PACK_SIDE 164
+#define FLOW_PACK_BLOCKS (FLOW_PACK_SIDE / 4)
+#define FLOW_PACK_BYTES (FLOW_PACK_BLOCKS * FLOW_PACK_BLOCKS * 8)
+void flow_pack(const uint16_t *pixels, int stride, uint8_t out[FLOW_PACK_BYTES]);
+/* Column x of it, from the top. */
+void flow_unpack_column(const uint8_t *packed, int x, uint16_t out[FLOW_PACK_SIDE]);
 
 /* The row's shape for one picture size, worked out by flow_shape and tunable after. */
 typedef struct {

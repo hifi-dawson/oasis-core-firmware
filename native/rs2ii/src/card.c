@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include "src/system/device/sysserver.h"
 #include "device.h"
+#include "second_card.h"
 #include "usb_release.h"
 
 /* The card's host on the RS2 II and the R1 alike: mmc0 is the RS2 II's second slot and the R1's
@@ -26,7 +27,7 @@
 
 /* The block device of the slot, by the host it hangs from: a card put back while
  * the last one's mount is still held comes up under the next number. */
-static bool slot_device(char *name, size_t size) {
+static bool slot_device(const char *host, char *name, size_t size) {
     DIR *d = opendir("/sys/block");
     if (!d)
         return false;
@@ -41,7 +42,7 @@ static bool slot_device(char *name, size_t size) {
         if (n <= 0)
             continue;
         link[n] = 0;
-        if (strstr(link, SLOT_HOST)) {
+        if (strstr(link, host)) {
             snprintf(name, size, "%.60s", e->d_name);
             found = true;
         }
@@ -51,12 +52,12 @@ static bool slot_device(char *name, size_t size) {
 }
 bool card_in_slot(void) {
     char name[64];
-    return slot_device(name, sizeof(name));
+    return slot_device(SLOT_HOST, name, sizeof(name));
 }
 /* The node to mount or lend: its first partition, or the card whole if it has none. */
-static bool slot_node(char *device, size_t size) {
+static bool slot_node(const char *host, char *device, size_t size) {
     char name[64];
-    if (!slot_device(name, sizeof(name)))
+    if (!slot_device(host, name, sizeof(name)))
         return false;
     snprintf(device, size, "/dev/%sp1", name);
     if (access(device, F_OK))
@@ -111,9 +112,10 @@ static bool mount_device(const char *device, const char *root) {
     }
     return false;
 }
-bool card_bring_up(const char *root) {
+static bool bring_up(const char *host, const char *root) {
+    char name[64];
     if (is_mounted(root)) {
-        if (card_in_slot() && card_readable(root))
+        if (slot_device(host, name, sizeof(name)) && card_readable(root))
             return true;
         /* What a card pulled leaves behind. Detached, it frees the place at once. */
         if (umount(root) && umount2(root, MNT_DETACH)) {
@@ -122,12 +124,13 @@ bool card_bring_up(const char *root) {
         }
     }
     char device[80];
-    return slot_node(device, sizeof(device)) && mount_device(device, root) && card_readable(root);
+    return slot_node(host, device, sizeof(device)) && mount_device(device, root) && card_readable(root);
 }
+bool card_bring_up(const char *root) { return bring_up(SLOT_HOST, root); }
 bool card_mounted(const char *root) { return is_mounted(root); }
 int card_disk_ro(void) {
     char name[64], path[128], text[8] = "";
-    if (!slot_device(name, sizeof(name)))
+    if (!slot_device(SLOT_HOST, name, sizeof(name)))
         return -1;
     snprintf(path, sizeof(path), "/sys/block/%s/ro", name);
     FILE *f = fopen(path, "r");
@@ -481,9 +484,9 @@ static bool lend_android(const char *device) {
     printf("OASIS_CARD lent %s through android_usb, it was %s\n", device, android_kept.functions);
     return true;
 }
-bool card_lend(const char *root) {
+static bool lend(const char *host, const char *root) {
     char device[80];
-    if (!slot_node(device, sizeof(device)))
+    if (!slot_node(host, device, sizeof(device)))
         return false;
     usb_release_take_back("sharing the card"); /* ADB's binding read below, and put back after (D317) */
     sync();
@@ -542,6 +545,73 @@ bool card_lend(const char *root) {
         return false;
     }
     printf("OASIS_CARD lent %s, ADB was on %s\n", device, adb_controller[0] ? adb_controller : "nothing");
+    return true;
+}
+bool card_lend(const char *root) { return lend(SLOT_HOST, root); }
+
+/* The second slot (D411). SECOND_CARD_ROOT goes through a link (/data is /usr/data), and /proc has a mount and an open
+ * file by their real place, so that is what it is mounted, looked for and lent by. Its folder is in the player's own
+ * storage: /mnt, where the first card is, is the image's and cannot be written. */
+static const char *second_host(void) { return oasis_device()->second_host; }
+static const char *second_place(void) {
+    static char place[300];
+    if (!place[0]) {
+        char above[] = SECOND_CARD_ROOT, real[4096];
+        char *last = strrchr(above, '/');
+        *last = 0;
+        if (mkdir(above, 0755) && errno != EEXIST)
+            printf("OASIS_CARD no folder %s: %s\n", above, strerror(errno));
+        if (!realpath(above, real) || strlen(real) > 200)
+            return SECOND_CARD_ROOT;
+        snprintf(place, sizeof(place), "%.200s/%s", real, last + 1);
+    }
+    return place;
+}
+bool card_second_in_slot(void) {
+    char name[64];
+    return second_host() && slot_device(second_host(), name, sizeof(name));
+}
+bool card_second_bring_up(void) {
+    if (!card_second_in_slot()) {
+        card_second_release(); /* what one pulled left behind */
+        return false;
+    }
+    /* HiBy's system server takes the empty folders there away (rmdir) when it starts. */
+    if (mkdir(second_place(), 0755) && errno != EEXIST) {
+        printf("OASIS_CARD no folder for the second card: %s\n", strerror(errno));
+        return false;
+    }
+    return bring_up(second_host(), second_place());
+}
+bool card_second_readable(void) { return is_mounted(second_place()) && card_readable(second_place()); }
+void card_second_release(void) {
+    if (!second_host() || !is_mounted(second_place()))
+        return;
+    sync();
+    if (card_second_in_slot())
+        card_release(second_place());
+    else if (umount2(second_place(), MNT_DETACH))
+        printf("OASIS_CARD cannot clear the second card's place: %s\n", strerror(errno));
+}
+bool card_second_lend(void) { return second_host() && lend(second_host(), second_place()); }
+bool card_second_held_elsewhere(char *who, size_t size) { return card_held_elsewhere(second_place(), who, size); }
+bool card_second_id(char *out, size_t size) {
+    char name[64], path[128], cid[64] = "", device[80];
+    unsigned char first[512] = {0};
+    if (!second_host() || !slot_device(second_host(), name, sizeof(name)) || !slot_node(second_host(), device, sizeof(device)))
+        return false;
+    snprintf(path, sizeof(path), "/sys/block/%s/device/cid", name);
+    if (!read_line(path, cid, sizeof(cid)) || !cid[0])
+        return false;
+    int fd = open(device, O_RDONLY | O_CLOEXEC);
+    ssize_t n = fd < 0 ? -1 : read(fd, first, sizeof(first));
+    if (fd >= 0)
+        close(fd);
+    /* exFAT's and FAT32's serial numbers, where each has it; none for another file system. */
+    const unsigned char *s = n != (ssize_t)sizeof(first) ? NULL
+                             : !memcmp(first + 3, "EXFAT   ", 8) ? first + 100
+                             : !memcmp(first + 82, "FAT32   ", 8) ? first + 67 : NULL;
+    snprintf(out, size, "%s-%08x", cid, s ? s[0] | (unsigned)s[1] << 8 | (unsigned)s[2] << 16 | (unsigned)s[3] << 24 : 0u);
     return true;
 }
 #endif

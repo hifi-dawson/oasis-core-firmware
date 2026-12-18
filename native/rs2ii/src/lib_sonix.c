@@ -6,6 +6,7 @@
  * database under the data directory, and its own thumbnail cache there. The
  * installed player's settings, library and cache are read, never written. */
 #ifdef OASIS_SONIX
+#include "name_order.h"
 #include "lib.h"
 #include "data_root.h"
 #include "device.h"
@@ -26,6 +27,8 @@
 #include "remote_default.h"
 #include "version.h"
 #include "ui.h"
+#include "second_card.h"
+#include "flow.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -257,6 +260,8 @@ static struct {
     uint64_t window_us, open_us, album_us, cover_us;
     unsigned ahead, ahead_waits; /* windows read ahead and taken, and those waited for as they were being read (D312) */
     uint64_t ahead_wait_us;
+    unsigned packs; /* Sleeves' packed covers read (D418), on the UI's thread */
+    uint64_t pack_us;
 } perf;
 static uint64_t perf_now(void) {
     struct timespec t;
@@ -1299,6 +1304,35 @@ void lib_sonix_count_plays(void) {
                                 .skip = radio_is_active() || audiobook_is_playing() || podcastcache_is_episode(file)};
     playcount_note_playback(&now);
 }
+/* The second card (D411): in, and read with the first's; or there and not to be read. Its entries follow it in
+ * open_library (second_card.c). */
+static char second_card[200];
+static bool second_unreadable, second_told;
+static SecondCard second_now;
+#ifdef LIBRARY_HAS_SECOND_ROOT
+static const char *second_root(void) { return second_card[0] ? SECOND_CARD_ROOT : ""; }
+#else /* the F28's Sonix, with one slot */
+static const char *second_root(void) { return ""; }
+#endif
+static bool second_waiting(void) { return second_now.waiting; }
+void lib_sonix_second(const char *card, bool unreadable) {
+    snprintf(second_card, sizeof(second_card), "%s", card);
+    second_unreadable = unreadable;
+    second_told = true;
+}
+void lib_sonix_second_unreadable(bool unreadable) { second_unreadable = unreadable; }
+bool lib_sonix_second_came(void) { return second_now.came; }
+static bool on_second_card(const char *path) {
+    return !strncmp(path, SECOND_CARD_ROOT "/", sizeof(SECOND_CARD_ROOT));
+}
+/* A file as it is said: from its card's top, and that it is the second's where it is. */
+static void file_said(const char *path, char *out, size_t size) {
+    size_t card = strlen(scan_card);
+    if (on_second_card(path))
+        snprintf(out, size, "%s/%s", oasis_words("Second card"), path + sizeof(SECOND_CARD_ROOT));
+    else
+        snprintf(out, size, "%s", card && !strncmp(path, scan_card, card) && path[card] == '/' ? path + card + 1 : path);
+}
 static void detail(LibDetail *out, int *n, int max, const char *name, const char *value) {
     if (*n >= max || !value || !value[0])
         return;
@@ -1309,7 +1343,7 @@ static void detail(LibDetail *out, int *n, int max, const char *name, const char
 static int system_details(LibDetail *out, int max) {
     char text[80], used[24], total[24], slot[64];
     int n = 0;
-    struct statvfs card;
+    struct statvfs card, other;
     detail(out, &n, max, "Device", sysinfo_device_name());
     detail(out, &n, max, "Serial number", sysinfo_serial_number());
     detail(out, &n, max, "DAC", sysinfo_dac_info());
@@ -1326,7 +1360,15 @@ static int system_details(LibDetail *out, int max) {
         detail(out, &n, max, "Card", text);
     } else
         detail(out, &n, max, "Card", "No card");
-    if (sysinfo_second_slot(slot, sizeof(slot)))
+    if (second_unreadable)
+        detail(out, &n, max, "Second card slot", oasis_words("Cannot be read"));
+    else if (second_root()[0] && !statvfs(second_root(), &other) && other.f_blocks) { /* D411 */
+        uint64_t size = (uint64_t)other.f_blocks * other.f_frsize, left = (uint64_t)other.f_bavail * other.f_frsize;
+        sysinfo_format_size(size - left, used, sizeof(used));
+        sysinfo_format_size(size, total, sizeof(total));
+        snprintf(text, sizeof(text), "%s of %s used%s", used, total, other.f_flag & ST_RDONLY ? ", read-only" : "");
+        detail(out, &n, max, "Second card slot", text);
+    } else if (sysinfo_second_slot(slot, sizeof(slot)))
         detail(out, &n, max, "Second card slot", slot);
     return n;
 }
@@ -1412,8 +1454,9 @@ static int track_details(int track, LibDetail *out, int max) {
     }
     snprintf(text, sizeof(text), "%.1f MB", st.st_size / (1024.0 * 1024.0));
     detail(out, &n, max, "Size", text);
-    size_t card = strlen(scan_card);
-    detail(out, &n, max, "File", card && !strncmp(file, scan_card, card) && file[card] == '/' ? file + card + 1 : file);
+    char said[700];
+    file_said(file, said, sizeof(said));
+    detail(out, &n, max, "File", said);
     return n;
 }
 static int book_list_count(ListKind kind, int owner);
@@ -3052,6 +3095,10 @@ static void *count_worker(void *unused) {
     library_scan_folders_free(count_chosen, count_chosen_n);
     count_chosen = NULL;
     count_chosen_n = 0;
+    if (second_root()[0] && !count_stop) { /* read whole (D411) */
+        snprintf(path, sizeof(path), "%s", second_root());
+        found += count_folder(path, sizeof(path), 0);
+    }
     if (!count_stop) {
         scan_total = found;
         printf("OASIS_SCAN counted tracks=%d ms=%u\n", found, (unsigned)((perf_now() - began) / 1000));
@@ -3345,8 +3392,13 @@ static void scan_state(LibScan *out) {
         out->total = scan_run.kind == SCAN_CARD ? scan_total : 0;
         char folder[512];
         library_scan_current_folder(folder, sizeof(folder));
-        size_t n = strlen(scan_card);
-        const char *rest = strncmp(folder, scan_card, n) ? folder : folder + n + (folder[n] == '/');
+        char rest[700];
+        if (!strcmp(folder, SECOND_CARD_ROOT))
+            snprintf(rest, sizeof(rest), "%s", oasis_words("Second card"));
+        else if (!strcmp(folder, scan_card))
+            rest[0] = 0;
+        else
+            file_said(folder, rest, sizeof(rest));
         snprintf(out->folder, sizeof(out->folder), "%.*s", (int)sizeof(out->folder) - 1, rest);
     }
 }
@@ -3386,7 +3438,7 @@ bool lib_sonix_scan_card_now(unsigned seconds) {
     printf("OASIS_LIBRARY_SCAN made tracks=%d stopped=%d ms=%u\n", tracks_now, scan_run.stopped, scan_run.ms);
     return !scan_run.stopped && tracks_now > 0;
 }
-static int name_order(const void *a, const void *b) { return strcasecmp(a, b); }
+static int folder_name_order(const void *a, const void *b) { return name_order(a, b); }
 static int scan_list(char (*names)[LIB_FOLDER_NAME], int max) {
     int count = 0, n = 0;
     char **saved = library_scan_folders(&count);
@@ -3401,7 +3453,7 @@ static void scan_list_set(const char *const *names, int count) {
 }
 /* Pictures on the card and the boot logo (D118). The logo is written by the backend where the
  * firmware's boot script looks, /usr/data/bootlogo.jpeg, with the marker it reads on raw flash. */
-static int picture_order(const void *a, const void *b) { return strcasecmp(a, b); }
+static int picture_order(const void *a, const void *b) { return name_order(a, b); }
 static int card_pictures(const char *folder, char (*names)[LIB_FOLDER_NAME], int max) {
     char path[600];
     snprintf(path, sizeof(path), "%s/%s", scan_card, folder);
@@ -3566,7 +3618,7 @@ static int folders(const char *path, char (*names)[LIB_FOLDER_NAME], int max) {
             memcpy(names[n++], e->d_name, strlen(e->d_name) + 1);
     }
     closedir(d);
-    qsort(names, (size_t)n, LIB_FOLDER_NAME, name_order);
+    qsort(names, (size_t)n, LIB_FOLDER_NAME, folder_name_order);
     return n;
 }
 
@@ -3582,6 +3634,7 @@ static int folders(const char *path, char (*names)[LIB_FOLDER_NAME], int max) {
 static pthread_mutex_t art_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t art_cond = PTHREAD_COND_INITIALIZER;
 static volatile bool art_asked;
+static volatile unsigned art_passes; /* passes that have ended with covers made: Sleeves' small ones are looked for again (D418) */
 static char art_note[600];
 static void art_ask(void) {
     pthread_mutex_lock(&art_lock);
@@ -3675,6 +3728,7 @@ static void art_pass(void) {
     if (i == l.n)
         art_done = l.n;
     bool whole = art_done == l.n && !art_asked;
+    art_passes += made > 0; /* Sleeves' packed ones looked for again (D418) */
     if (whole && strcmp(note, had) && (f = fopen(art_note, "w"))) {
         fputs(note, f);
         fclose(f);
@@ -3688,6 +3742,8 @@ static void art_pass(void) {
     free(l.names);
     free(l.paths);
 }
+/* The pass over every album here and now, for a check on a card it has not been over (D418). */
+void lib_sonix_art_now(void) { art_pass(); }
 static void *art_thread(void *arg) {
     (void)arg;
     background();
@@ -3702,6 +3758,528 @@ static void *art_thread(void *arg) {
     }
     return NULL;
 }
+/* ---- Sleeves' row and its packed covers (D418) ----
+ * The slider crosses hundreds of albums a second, and a cover in the card's cache takes about 8 ms to read, so no loader
+ * keeps up with a finger; and a library window read for each forty albums passed held the frames up besides. So the whole
+ * row's albums are read once, behind the screen, in the order the list has, and the 164 px cover of every album is kept
+ * packed (flow_pack) in a file of its own on the card, each where it can be read in one go as the frame that needs it is
+ * drawn. One worker reads the row and packs what is missing, one job at a time; the row is handed over whole on the UI's
+ * thread, and each cover marked as it is there.
+ *
+ * .local/sleeves holds the covers, each after the hash of its album's name, which is looked at whenever one is read: what
+ * a write cut short left is no picture. .local/sleeves-index says for each place whose cover it is and from which file,
+ * as Sonix's cache does (path, time, size), so a changed cover is packed again. By the album and not the file, as which
+ * of an album's files stands for it is not the same in every list; it is written only
+ * once the covers it names are on the card, some at a time. */
+#define PACK_RECORD (8 + FLOW_PACK_BYTES)
+#define PACK_BATCH 32
+#define PACK_CACHE 32 /* covers a frame can draw: 14 either side, and the one or two in the middle */
+typedef struct {
+    uint64_t album, version; /* album 0: the place is free */
+} PackEntry;
+#define PACK_MAGIC 0x326b636170736c73ull /* with FLOW_PACK_SIDE after it, the index's first entry */
+static struct {
+    int file, index, n, cap; /* the worker's, but for the file, which the UI's thread reads from */
+    PackEntry *at;
+} pack = {.file = -1, .index = -1};
+static char pack_file[600], pack_index[600];
+static volatile bool pack_void;       /* Clear covers: begun afresh */
+static volatile unsigned pack_rewrites; /* covers packed again in place: what was read before is let go */
+static volatile bool pack_writing;
+typedef struct {
+    int gen, order, n, cap;
+    RawRow *rows;
+    int *ids; /* -2: not asked for yet */
+} FlowRows;
+typedef struct {
+    const char *key;
+    int row;
+} SmallKey;
+typedef struct {
+    int gen, n;
+    FlowRows *from;  /* the worker's own copy of the rows, whose names the keys are */
+    SmallKey *keys;  /* by name, a cover for each */
+    int *place;      /* its place in the file, -1 for none: set by the worker once it is written */
+    int without;     /* albums with none when last looked, */
+    unsigned passes; /* and how many times every cover had been gone over then */
+} SmallCovers;
+/* What the file had as it was opened, by the album's hash: good from the session's first moments, before the row is read. A
+ * place given to another album since is told by its record. */
+typedef struct {
+    uint64_t album;
+    int place;
+} PackPlace;
+typedef struct {
+    int n;
+    PackPlace at[];
+} PackMap;
+static PackMap *pack_map;
+static FlowRows *flow_rows;
+static SmallCovers *flow_small;
+static int *small_at, small_at_cap; /* by album id: its cover's place + 1 among flow_small's, 0 not looked for, -1 none */
+static volatile bool flow_reading;
+static volatile int flow_here;
+typedef struct {
+    FlowRows *rows;
+    SmallCovers *small;
+} FlowRead;
+static void flow_rows_free(FlowRows *f) {
+    for (int i = 0; f && i < f->n; i++) {
+        free(f->rows[i].name);
+        free(f->rows[i].path);
+        free(f->rows[i].artist);
+    }
+    if (f) {
+        free(f->rows);
+        free(f->ids);
+    }
+    free(f);
+}
+static void small_free(SmallCovers *s) {
+    if (s) {
+        flow_rows_free(s->from);
+        free(s->keys);
+        free(s->place);
+    }
+    free(s);
+}
+static bool keep_flow_row(const char *name, const char *path, const char *artist, void *user) {
+    FlowRows *f = user;
+    if (f->n == f->cap) {
+        int cap = f->cap ? f->cap * 2 : 512;
+        RawRow *rows = realloc(f->rows, (size_t)cap * sizeof(RawRow));
+        if (!rows)
+            return false;
+        f->rows = rows;
+        f->cap = cap;
+    }
+    f->rows[f->n++] = (RawRow){copy(name), path && path[0] ? copy(path) : NULL, artist ? copy(artist) : NULL, NULL};
+    return true;
+}
+static int small_key_order(const void *a, const void *b) {
+    return strcmp(((const SmallKey *)a)->key, ((const SmallKey *)b)->key);
+}
+static uint64_t pack_hash(const char *text) {
+    uint64_t h = 1469598103934665603ULL;
+    for (; *text; text++)
+        h = (h ^ (uint8_t)*text) * 1099511628211ULL;
+    return h ? h : 1;
+}
+/* The file a cover is from, as it is now; 0 if it cannot be looked at (a card that is out). */
+static uint64_t pack_version(const char *path) {
+    struct stat st;
+    char text[64];
+    if (stat(path, &st))
+        return 0;
+    snprintf(text, sizeof(text), "%016llx|%lld|%lld", (unsigned long long)pack_hash(path), (long long)st.st_mtime,
+             (long long)st.st_size);
+    return pack_hash(text);
+}
+/* Both files open and the index in memory: the worker's alone. */
+static bool pack_open(void) {
+    if (pack.file >= 0 && !pack_void)
+        return true;
+    if (pack.file < 0) {
+        pack.index = open(pack_index, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        int file = pack.index < 0 ? -1 : open(pack_file, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        if (file < 0) {
+            if (pack.index >= 0)
+                close(pack.index);
+            pack.index = -1;
+            return false;
+        }
+        __atomic_store_n(&pack.file, file, __ATOMIC_RELEASE);
+    }
+    pack.n = 0;
+    PackEntry head = {0, 0};
+    struct stat st, whole;
+    if (!pack_void && !fstat(pack.index, &st) && !fstat(pack.file, &whole) &&
+        pread(pack.index, &head, sizeof(head), 0) == (ssize_t)sizeof(head) && head.album == PACK_MAGIC &&
+        head.version == FLOW_PACK_SIDE) {
+        long n = (long)(st.st_size / (off_t)sizeof(PackEntry)) - 1, m = (long)(whole.st_size / PACK_RECORD);
+        n = n < m ? n : m;
+        PackEntry *at = n > 0 && n < 1000000 ? realloc(pack.at, (size_t)n * sizeof(*at)) : NULL;
+        if (at) {
+            pack.at = at;
+            pack.cap = (int)n;
+            if (pread(pack.index, at, (size_t)n * sizeof(*at), sizeof(head)) == (ssize_t)((size_t)n * sizeof(*at)))
+                pack.n = (int)n;
+        }
+        if (n <= 0 || pack.n)
+            return true;
+    }
+    pack_void = false;
+    pack_rewrites++;
+    head = (PackEntry){PACK_MAGIC, FLOW_PACK_SIDE};
+    return !ftruncate(pack.index, 0) && !ftruncate(pack.file, 0) &&
+           pwrite(pack.index, &head, sizeof(head), 0) == (ssize_t)sizeof(head);
+}
+/* The covers written since the last time onto the card, and only then their names into the index. */
+static int pack_new[PACK_BATCH], pack_new_count;
+static bool pack_settle(void) {
+    bool ok = !pack_new_count || !fdatasync(pack.file);
+    for (int i = 0; ok && i < pack_new_count; i++)
+        ok = pwrite(pack.index, &pack.at[pack_new[i]], sizeof(PackEntry), (off_t)(pack_new[i] + 1) * (off_t)sizeof(PackEntry)) ==
+             (ssize_t)sizeof(PackEntry);
+    pack_new_count = 0;
+    return ok;
+}
+/* One cover into its place: at the end for -1. Its place, or -1 if the card will not have it. */
+static int pack_write(int place, uint64_t album, uint64_t version, uint8_t *record) {
+    const PackEntry none = {0, 0}, entry = {album, version};
+    bool fresh = place < 0;
+    if (fresh) {
+        if (pack.n == pack.cap) {
+            int cap = pack.cap ? pack.cap * 2 : 256;
+            PackEntry *at = realloc(pack.at, (size_t)cap * sizeof(*at));
+            if (!at)
+                return -1;
+            pack.at = at;
+            pack.cap = cap;
+        }
+        place = pack.n;
+    }
+    off_t at = (off_t)(place + 1) * (off_t)sizeof(entry);
+    memcpy(record, &album, 8);
+    if ((!fresh && pwrite(pack.index, &none, sizeof(none), at) != (ssize_t)sizeof(none)) ||
+        pwrite(pack.file, record, PACK_RECORD, (off_t)place * PACK_RECORD) != PACK_RECORD)
+        return -1;
+    pack.at[place] = entry;
+    pack_new[pack_new_count++] = place;
+    if (fresh)
+        pack.n++;
+    else
+        pack_rewrites++;
+    return pack_new_count < PACK_BATCH || pack_settle() ? place : -1;
+}
+/* Whether the place holds that album's cover, as its record says itself. */
+static bool pack_holds(int place, uint64_t album) {
+    uint64_t whose = 0;
+    return pread(pack.file, &whose, 8, (off_t)place * PACK_RECORD) == 8 && whose == album;
+}
+static int pack_place_order(const void *a, const void *b) {
+    uint64_t x = ((const PackPlace *)a)->album, y = ((const PackPlace *)b)->album;
+    return x < y ? -1 : x > y;
+}
+static PackMap *pack_map_make(void) {
+    PackMap *m = malloc(sizeof(*m) + (size_t)pack.n * sizeof(PackPlace));
+    if (!m)
+        return NULL;
+    m->n = 0;
+    for (int i = 0; i < pack.n; i++)
+        if (pack.at[i].album)
+            m->at[m->n++] = (PackPlace){pack.at[i].album, i};
+    qsort(m->at, (size_t)m->n, sizeof(PackPlace), pack_place_order);
+    return m;
+}
+static int pack_place(const PackMap *m, const char *album) {
+    PackPlace key = {pack_hash(album), 0};
+    const PackPlace *p = m ? bsearch(&key, m->at, (size_t)m->n, sizeof(key), pack_place_order) : NULL;
+    return p ? p->place : -1;
+}
+static void pack_map_here(void *user) { /* on the UI's thread */
+    free(pack_map);
+    pack_map = user;
+}
+static SmallCovers *small_make(const FlowRows *f) {
+    SmallCovers *s = calloc(1, sizeof(*s));
+    if (!s)
+        return NULL;
+    s->gen = f->gen;
+    s->from = calloc(1, sizeof(*s->from));
+    s->keys = calloc((size_t)f->n, sizeof(*s->keys));
+    s->place = malloc((size_t)f->n * sizeof(int));
+    if (!s->from || !s->keys || !s->place || !pack_open()) { /* no room, or no file: the row goes without */
+        small_free(s);
+        return NULL;
+    }
+    for (int i = 0; i < f->n; i++)
+        if (!keep_flow_row(f->rows[i].name, f->rows[i].path, NULL, s->from))
+            break;
+    s->n = s->from->n;
+    for (int i = 0; i < s->n; i++)
+        s->keys[i] = (SmallKey){s->from->rows[i].name, i};
+    qsort(s->keys, (size_t)s->n, sizeof(*s->keys), small_key_order);
+    PackMap *m = pack_map_make(); /* what the file has already is there at once */
+    for (int i = 0; i < s->n; i++)
+        s->place[i] = pack_place(m, s->keys[i].key);
+    free(m);
+    return s;
+}
+static void flow_read_done(void *user) { /* on the UI's thread */
+    FlowRead *r = user;
+    flow_rows_free(flow_rows);
+    flow_rows = r->rows;
+    if (r->small) {
+        small_free(flow_small);
+        flow_small = r->small;
+        if (small_at)
+            memset(small_at, 0, (size_t)small_at_cap * sizeof(int));
+    }
+    free(r);
+}
+/* A row or a list that moves has the processor, the library and the card to itself: read beside a slide, the row and its
+ * pictures took it from 42 to 27 frames a second on the RS2 II, for no grey card fewer. */
+static bool flow_moves(void) {
+    uint32_t now = (uint32_t)(perf_now() / 1000);
+    return now - lib_list_moved_ms < 1000 || now - lib_flow_moved_ms < 300;
+}
+static bool flow_small_waits(void) {
+    if (library_scan_running() || flow_moves())
+        return true;
+    bool busy = false; /* one at rest has its sharp covers first */
+    pthread_mutex_lock(&cover_lock);
+    for (int i = 0; i < COVERS && !busy; i++)
+        busy = covers[i].used && covers[i].queued && covers[i].refs;
+    pthread_mutex_unlock(&cover_lock);
+    return busy;
+}
+/* The covers not there yet, or from a file that has changed: from where the row is now to its end, and then from its
+ * start. In the row's order, so that those beside each other in the row are beside each other in the file: on the RS2 II
+ * a cover read on its own takes 1.3 ms, and one of ten that lie together 0.6. */
+static void small_fill(SmallCovers *s) {
+    uint64_t t0 = perf_now();
+    int made = 0, none = 0, left = s->n, spare = 0;
+    s->passes = art_passes;
+    uint8_t *used = calloc((size_t)pack.n + 1, 1);
+    uint8_t *record = malloc(PACK_RECORD);
+    int *key = malloc((size_t)s->n * sizeof(int)), had = pack.n; /* a row's place among the keys */
+    int from = flow_here;
+    from = from < 0 || from >= s->n ? 0 : from;
+    if (!used || !record || !key)
+        left = 0;
+    for (int i = 0; left && i < s->n; i++) {
+        key[s->keys[i].row] = i;
+        if (s->place[i] >= 0)
+            used[s->place[i]] = 1;
+    }
+    bool full = false;
+    for (; left && !art_closing && !full && !pack_void; left--) {
+        while (flow_small_waits() && !art_closing)
+            usleep(20000);
+        int i = (from + s->n - left) % s->n;
+        const char *path = s->from->rows[i].path;
+        int *place = &s->place[key[i]];
+        uint64_t version = path ? pack_version(path) : 0, album = pack_hash(s->from->rows[i].name);
+        if (*place >= 0 && (!version || (pack.at[*place].version == version && pack_holds(*place, album))))
+            continue;
+        cover_image_t image;
+        if (!version || !cover_from_cache(path, FLOW_PACK_SIDE, &image)) {
+            none++;
+            continue;
+        }
+        pack_writing = true;
+        int stride = image.dsc.header.stride ? (int)image.dsc.header.stride / 2 : FLOW_PACK_SIDE;
+        flow_pack((const uint16_t *)image.dsc.data, stride, record + 8);
+        cover_free(&image);
+        int to = *place;
+        if (to < 0) { /* a place whose album is gone, or a new one */
+            while (spare < had && used[spare])
+                spare++;
+            to = spare < had ? spare++ : -1;
+        }
+        to = pack_write(to, album, version, record);
+        pack_writing = false;
+        full = to < 0;
+        if (!full) {
+            __atomic_store_n(place, to, __ATOMIC_RELEASE);
+            made++;
+        }
+    }
+    pack_writing = true;
+    if (!pack_void)
+        full |= !pack_settle();
+    pack_new_count = 0;
+    pack_writing = false;
+    s->without = none;
+    printf("OASIS_FLOW_SMALL albums=%d made=%d without=%d places=%d ms=%u%s\n", s->n, made, none, pack.n,
+           (unsigned)((perf_now() - t0) / 1000), art_closing ? " (stopped)" : full ? " (the card will have no more)" : "");
+    free(used);
+    free(record);
+    free(key);
+}
+static void *small_again(void *arg) {
+    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
+    small_fill(arg);
+    flow_reading = false;
+    return NULL;
+}
+static void *flow_reader(void *arg) {
+    FlowRows *f = arg;
+    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10); /* behind the interface, ahead of the covers */
+    bool small = f->cap < 0; /* as flow_ready() says it: the pictures too */
+    f->cap = 0;
+    if (pack.file < 0 && pack_open()) { /* the first time: what the file has, before the row is read */
+        PackMap *m = pack_map_make();
+        if (m && !gui_post(pack_map_here, m))
+            free(m);
+    }
+    uint64_t t0 = perf_now();
+    library_index_t *ix = open_index(LIST_ALBUMS, -1);
+    for (int offset = 0, got; ix && !art_closing; offset += got) {
+        while (flow_moves() && !art_closing)
+            usleep(20000);
+        if ((got = library_index_window(ix, offset, 20, keep_flow_row, f)) < 20)
+            break;
+        usleep(1000); /* the interface's turn at the library */
+    }
+    if (ix)
+        library_index_close(ix);
+    f->ids = f->n ? malloc((size_t)f->n * sizeof(int)) : NULL;
+    for (int i = 0; f->ids && i < f->n; i++)
+        f->ids[i] = -2;
+    SmallCovers *s = small && f->ids && !art_closing ? small_make(f) : NULL;
+    FlowRead *r = malloc(sizeof(*r));
+    int n = f->n;
+    unsigned rows_ms = (unsigned)((perf_now() - t0) / 1000);
+    if (r)
+        *r = (FlowRead){f, s};
+    if (!r || art_closing || !f->ids || !gui_post(flow_read_done, r)) {
+        flow_rows_free(f);
+        small_free(s);
+        free(r);
+        flow_reading = false;
+        return NULL;
+    }
+    printf("OASIS_FLOW_ROW albums=%d ms=%u\n", n, rows_ms);
+    if (s)
+        small_fill(s);
+    flow_reading = false;
+    return NULL;
+}
+static bool flow_ready(int here) {
+    flow_here = here;
+    if (flow_reading)
+        return true;
+    if (flow_small && flow_small->without && flow_small->gen == lib_gen && flow_small->passes != art_passes && !art_closing) {
+        pthread_t again; /* covers have been made since: for those that had none (D418) */
+        flow_reading = true;
+        if (!pthread_create(&again, NULL, small_again, flow_small)) {
+            pthread_detach(again);
+            return true;
+        }
+        flow_reading = false;
+    }
+    bool rows = !flow_rows || flow_rows->gen != lib_gen || flow_rows->order != albums_order;
+    bool small = !flow_small || flow_small->gen != lib_gen;
+    if (!rows && (!small || !flow_rows->n))
+        return true;
+    static int tried = -1; /* with no file for the covers, the rows alone, and not asked for again */
+    if (!rows && tried == lib_gen)
+        return true;
+    if (art_closing || library_scan_running())
+        return false;
+    FlowRows *f = calloc(1, sizeof(*f));
+    if (!f)
+        return false;
+    f->gen = lib_gen;
+    f->order = albums_order;
+    f->cap = small ? -1 : 0;
+    tried = lib_gen;
+    pthread_t t;
+    flow_reading = true;
+    if (pthread_create(&t, NULL, flow_reader, f)) {
+        flow_reading = false;
+        free(f);
+        return false;
+    }
+    pthread_detach(t);
+    return true;
+}
+static int flow_album(int position, int count) {
+    FlowRows *f = flow_rows;
+    if (!f || f->gen != lib_gen || f->order != albums_order || f->n != count || position < 0 || position >= count)
+        return -1;
+    if (f->ids[position] == -2) /* filed as a window of the list would be */
+        f->ids[position] = album_id(f->rows[position].name, f->rows[position].path, f->rows[position].artist);
+    return f->ids[position];
+}
+/* Where an album's packed cover is in the file, -1 for none; on the UI's thread. */
+static int packed_place(int album, uint64_t *whose) {
+    SmallCovers *s = flow_small; /* one from before a scan serves until the new one is here */
+    Row *r = s || pack_map ? row(&albums_table, album) : NULL;
+    if (!r || pack.file < 0)
+        return -1;
+    if (album >= small_at_cap) {
+        int cap = album + 256, *grown = realloc(small_at, (size_t)cap * sizeof(int));
+        if (!grown)
+            return -1;
+        memset(grown + small_at_cap, 0, (size_t)(cap - small_at_cap) * sizeof(int));
+        small_at = grown;
+        small_at_cap = cap;
+    }
+    if (s && !small_at[album]) {
+        SmallKey key = {r->key, 0};
+        SmallKey *k = bsearch(&key, s->keys, (size_t)s->n, sizeof(*s->keys), small_key_order);
+        small_at[album] = k ? (int)(k - s->keys) + 1 : -1;
+    }
+    int at = small_at[album] - 1;
+    *whose = pack_hash(r->key);
+    return at < 0 ? pack_place(pack_map, r->key) : __atomic_load_n(&s->place[at], __ATOMIC_ACQUIRE);
+}
+static struct {
+    int place;
+    unsigned drawn;
+    uint8_t *record;
+} packs_kept[PACK_CACHE];
+/* The covers the next frame will want, asked of the card while this one is drawn, and not waited for: the reads then find
+ * them in memory (0.14 ms against 1.3 on the RS2 II). Those that lie together, as a row packed in its own order does, are
+ * asked for as one. */
+static void packed_coming(const int *albums, int n) {
+    int places[PACK_CACHE], count = 0;
+    for (int i = 0; i < n && count < PACK_CACHE; i++) {
+        uint64_t whose;
+        int place = packed_place(albums[i], &whose), at = count;
+        for (int k = 0; place >= 0 && k < PACK_CACHE; k++)
+            if (packs_kept[k].drawn && packs_kept[k].place == place)
+                place = -1;
+        if (place < 0)
+            continue;
+        for (; at > 0 && places[at - 1] > place; at--)
+            places[at] = places[at - 1];
+        places[at] = place;
+        count++;
+    }
+    for (int i = 0, end; i < count; i = end) {
+        for (end = i + 1; end < count && places[end] - places[end - 1] <= 1; end++)
+            ;
+        posix_fadvise(pack.file, (off_t)places[i] * PACK_RECORD, (off_t)(places[end - 1] - places[i] + 1) * PACK_RECORD,
+                      POSIX_FADV_WILLNEED);
+    }
+}
+/* Read as it is drawn: a frame's covers are kept for the frames after it, the ones longest not drawn let go first. */
+static const uint8_t *cover_packed(int album) {
+    static unsigned now, rewrites;
+    uint64_t own = 0, whose = 0;
+    int place = packed_place(album, &own);
+    if (place < 0)
+        return NULL;
+    if (rewrites != pack_rewrites) {
+        rewrites = pack_rewrites;
+        for (int i = 0; i < PACK_CACHE; i++)
+            packs_kept[i].drawn = 0;
+    }
+    now++;
+    int use = 0;
+    for (int i = 0; i < PACK_CACHE; i++) {
+        if (packs_kept[i].drawn && packs_kept[i].place == place) {
+            packs_kept[i].drawn = now;
+            return packs_kept[i].record + 8;
+        }
+        if (packs_kept[i].drawn < packs_kept[use].drawn)
+            use = i;
+    }
+    if (!packs_kept[use].record && !(packs_kept[use].record = malloc(PACK_RECORD)))
+        return NULL;
+    uint64_t t0 = perf_now();
+    bool ok = pread(pack.file, packs_kept[use].record, PACK_RECORD, (off_t)place * PACK_RECORD) == PACK_RECORD;
+    memcpy(&whose, packs_kept[use].record, 8);
+    perf.packs++;
+    perf.pack_us += perf_now() - t0;
+    packs_kept[use].drawn = ok && whose == own ? now : 0;
+    packs_kept[use].place = place;
+    return packs_kept[use].drawn ? packs_kept[use].record + 8 : NULL;
+}
 /* What has the card being written, which standby waits for as Sonix's does
  * (power.c, player_is_busy): the card loses power in a suspend, and a scan or
  * a cover being made has its files and the database open on it (D63). */
@@ -3710,7 +4288,7 @@ const char *lib_sonix_busy(void) {
         return "the library is being scanned";
     if (podcast_running)
         return "the Podcast folder is being read";
-    return art_working ? "covers are being made" : rg_busy() ? "replay gain is being measured" : NULL;
+    return art_working || pack_writing ? "covers are being made" : rg_busy() ? "replay gain is being measured" : NULL;
 }
 /* Clearing (D60): Oasis's copy of the library emptied for a scan to fill
  * again; with covers, the thumbnail cache on the card too, and the note of the
@@ -3727,6 +4305,11 @@ static bool clear_library(bool covers, bool playlists) {
     if (covers) {
         pthread_mutex_lock(&decode_lock); /* no cover being made meanwhile */
         unlink(thumbs_file);
+        pack_void = true; /* Sleeves' packed ones with it (D418): the worker begins both files afresh */
+        if (pack.file < 0) {
+            unlink(pack_index);
+            unlink(pack_file);
+        }
         cover_cache_reopen_if_replaced();
         pthread_mutex_unlock(&decode_lock);
         if (art_note[0])
@@ -3735,6 +4318,8 @@ static bool clear_library(bool covers, bool playlists) {
         if (art_wanted) /* a pass under way stops: it was making the old library's */
             art_ask();
     }
+    if (!second_card_forget(library_file)) /* a card that is out is read again when it is in (D411) */
+        puts("OASIS_SECOND_CARD the entries of cards that are out were not cleared");
     printf("OASIS_CLEAR covers=%d playlists=%d\n", covers, playlists);
     tracks_now = 0;
     library_reset();
@@ -4702,34 +5287,17 @@ static int episode_cover(int e) {
     }
     return album;
 }
-/* By name, the numbers in names as numbers: "Episode 9" before "Episode 10". */
-static int natural_order(const char *a, const char *b) {
-    while (*a && *b) {
-        if (*a >= '0' && *a <= '9' && *b >= '0' && *b <= '9') {
-            long x = strtol(a, (char **)&a, 10), y = strtol(b, (char **)&b, 10);
-            if (x != y)
-                return x < y ? -1 : 1;
-            continue;
-        }
-        int d = tolower((unsigned char)*a) - tolower((unsigned char)*b);
-        if (d)
-            return d;
-        a++;
-        b++;
-    }
-    return *a ? 1 : *b ? -1 : 0;
-}
 static int newest_first(const void *a, const void *b) {
     int x = *(const int *)a, y = *(const int *)b;
     if (episode_rows[x].date != episode_rows[y].date)
         return episode_rows[x].date > episode_rows[y].date ? -1 : 1;
-    return natural_order(file_name(episodes_table.rows[y].key), file_name(episodes_table.rows[x].key));
+    return name_order(file_name(episodes_table.rows[y].key), file_name(episodes_table.rows[x].key));
 }
 static int show_order(const void *a, const void *b) {
     const char *x = shows_table.rows[*(const int *)a].key, *y = shows_table.rows[*(const int *)b].key;
     if (!x[0] != !y[0]) /* the loose files after every show */
         return x[0] ? -1 : 1;
-    return natural_order(x, y);
+    return name_order(x, y); /* the numbers in names as numbers (D412) */
 }
 static int last_heard_first(const void *a, const void *b) {
     long long x = episode_rows[*(const int *)a].touched, y = episode_rows[*(const int *)b].touched;
@@ -6004,6 +6572,22 @@ bool lib_sonix_restore_queue(const char *file) {
     if (!play_setting(PLAY_RESUME)) /* D168: the track again, from its top */
         q.position = 0;
     bool ok = false;
+    /* The songs of a second card that is out, which would stop it where they are reached (D411). */
+    int kept = 0, before = 0;
+    for (int i = 0; i < q.count; i++) {
+        char file_of[700];
+        const char *mark = strstr(q.paths[i], "?track=");
+        snprintf(file_of, sizeof(file_of), "%.*s", mark ? (int)(mark - q.paths[i]) : (int)strlen(q.paths[i]), q.paths[i]);
+        if (on_second_card(q.paths[i]) && access(file_of, F_OK)) {
+            before += i < q.current;
+            free(q.paths[i]);
+            continue;
+        }
+        q.paths[kept] = q.paths[i];
+        q.slots[kept++] = q.slots[i];
+    }
+    q.count = kept;
+    q.current -= before;
     if (access(q.track, R_OK) == 0) {
         if (q.query) {
             library_index_t *ix = library_index_open(q.spec.kind, q.spec.filter, q.spec.value, q.spec.order, q.spec.desc);
@@ -6033,9 +6617,10 @@ bool lib_sonix_restore_queue(const char *file) {
 void lib_sonix_perf(char *out, size_t size) {
     pthread_mutex_lock(&cover_lock);
     /* In tenths of a millisecond, which the PC's runs need (D308); ahead= and waited=: the windows read ahead (D312). */
-    snprintf(out, size, "windows=%u/%.1fms opens=%u/%.1fms albums=%u/%.1fms covers=%u/%.1fms moving=%u ahead=%u waited=%u/%.1fms",
+    snprintf(out, size, "windows=%u/%.1fms opens=%u/%.1fms albums=%u/%.1fms covers=%u/%.1fms moving=%u ahead=%u waited=%u/%.1fms packed=%u/%.1fms",
              perf.windows, perf.window_us / 1000.0, perf.opens, perf.open_us / 1000.0, perf.albums, perf.album_us / 1000.0,
-             perf.covers, perf.cover_us / 1000.0, perf.covers_moving, perf.ahead, perf.ahead_waits, perf.ahead_wait_us / 1000.0);
+             perf.covers, perf.cover_us / 1000.0, perf.covers_moving, perf.ahead, perf.ahead_waits, perf.ahead_wait_us / 1000.0,
+             perf.packs, perf.pack_us / 1000.0);
     memset(&perf, 0, sizeof(perf));
     pthread_mutex_unlock(&cover_lock);
 }
@@ -6169,7 +6754,7 @@ void lib_sonix_close(void) {
     /* Covers being made stop after the one in hand (D281): the card may be going, and nothing then says they are being
      * made. The note of what was made is written only by a pass that went to the end, so the next start goes on. */
     art_closing = true;
-    for (int i = 0; i < 100 && art_working; i++)
+    for (int i = 0; i < 100 && (art_working || flow_reading); i++) /* and Sleeves' reader, the same way (D418) */
         usleep(10000);
     /* A scan under way winds up at its next file rather than being cut off mid-write (D60). */
     count_end();
@@ -6273,12 +6858,28 @@ static bool open_library(const char *card_root, const char *data_dir) {
     if (followed)
         printf("OASIS_CARD_PATHS %s rows=%d ms=%u\n", followed > 0 ? "followed" : "not followed", followed > 0 ? followed : 0,
                (unsigned)((perf_now() - t0) / 1000));
+    /* The second card's songs: of the one that is in, or of none (D411). On every player, as the first card may come
+     * from one with two slots. */
+    t0 = perf_now();
+    bool second_ok = !second_told || second_card_follow(path, SECOND_CARD_ROOT, second_root()[0] ? second_card : "", &second_now);
+    if (!second_ok || second_now.came || second_now.set_aside)
+        printf("OASIS_SECOND_CARD %s came=%d known=%d back=%d set-aside=%d ms=%u\n", second_ok ? "followed" : "not followed",
+               second_now.came, second_now.known, second_now.back, second_now.set_aside, (unsigned)((perf_now() - t0) / 1000));
+    if (!second_ok) /* the library still has another card's songs there: this one is not read into them */
+        second_card[0] = 0;
     if (!library_open(path)) {
         fprintf(stderr, "oasis: cannot open %s\n", path);
         return false;
     }
+#ifdef LIBRARY_HAS_SECOND_ROOT
+    library_set_second_root(second_root());
+    library_set_away_root(second_now.used ? SECOND_CARD_ROOT : "");
+    playlists_set_away_root(second_now.used ? SECOND_CARD_ROOT : "");
+#endif
     snprintf(library_file, sizeof(library_file), "%s", path);
     snprintf(thumbs_file, sizeof(thumbs_file), "%s/.local/thumbnails", data_dir); /* cover.c's THUMB_DB_SUBPATH */
+    snprintf(pack_file, sizeof(pack_file), "%s/.local/sleeves", data_dir); /* D418 */
+    snprintf(pack_index, sizeof(pack_index), "%s/.local/sleeves-index", data_dir);
     snprintf(favorites_path, sizeof(favorites_path), "%s/favorites.txt", data_dir);
     favorites_restore();
     {
@@ -7002,7 +7603,6 @@ static int duplicate_group(int group, char *title, size_t title_size, char *arti
     pthread_mutex_lock(&tools_lock);
     int n = 0;
     if (dups_state == LIB_TOOLS_DONE && group >= 0 && group < dup_groups) {
-        size_t card = strlen(scan_card);
         for (int i = dup_start[group]; i < dup_start[group + 1] && n < max; i++, n++) {
             ToolsCopy *c = &dup_copies[i];
             if (i == dup_start[group]) {
@@ -7020,8 +7620,7 @@ static int duplicate_group(int group, char *title, size_t title_size, char *arti
             o->track = dup_ids[i];
             o->bytes = c->bytes;
             tools_copy_format(c->code, c->path, c->rate, c->bits, o->format, sizeof(o->format));
-            snprintf(o->where, sizeof(o->where), "%s",
-                     card && !strncmp(c->path, scan_card, card) && c->path[card] == '/' ? c->path + card + 1 : c->path);
+            file_said(c->path, o->where, sizeof(o->where));
         }
     }
     pthread_mutex_unlock(&tools_lock);
@@ -7298,6 +7897,8 @@ const LibBackend lib_sonix = {
     .sound_preset_filters = sound_preset_filters,
     .sound_preset_graphic = sound_preset_graphic,
     .files_root = files_root,
+    .second_root = second_root,
+    .second_waiting = second_waiting,
     .files_paths_moved = files_paths_moved,
     .files_podcast = files_podcast,
     .file_play = file_play,
@@ -7337,6 +7938,10 @@ const LibBackend lib_sonix = {
     .cover_release = cover_release,
     .cover_none = cover_none,
     .cover_cached = cover_cached,
+    .flow_ready = flow_ready,
+    .flow_album = flow_album,
+    .cover_packed = cover_packed,
+    .packed_coming = packed_coming,
     .playing = playing,
     .queue_count = queue_count,
     .queue_track = queue_track,

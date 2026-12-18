@@ -1663,3 +1663,18 @@ Lyrics and pictures in Files
 .lrc files and JPEG, PNG and GIF pictures
 Nothing shown here
 Lyrics and pictures are hidden. Music settings, Browsing.
+Second card
+Files can't be moved from one card to the other
+Share the second card
+Take the second card out first
+The second card can't be read
+%s all year
+%s. Clocks go forward on %s
+%s. Clocks go back on %s
+Fixed offset
+Set the hours from UTC yourself
+Choose a place
+Daylight saving then changes by itself
+If a place changes its daylight saving, an update of Oasis Core brings the new dates.
+Sleeves slider
+Along the bottom, to move through the albums quickly

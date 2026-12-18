@@ -11,6 +11,7 @@
 #define FLOW_MIDDLE 256   /* the middle one's, made ahead for every album: the largest the card's cache keeps (THUMB_MAX, D192) */
 #define FLOW_REACH 8      /* side covers held either way of the middle */
 #define FLOW_AHEAD 6      /* side covers held either way of where a throw will land, asked for as it is thrown */
+#define FLOW_SEEN 5       /* covers in sight either way of the middle */
 #define FLOW_SLOTS (2 * FLOW_REACH + 1 + 3 + 2 * FLOW_AHEAD + 1)
 #define FLOW_FRAME_MS 16  /* a frame in 16 ms at most: 60 a second */
 #define FLOW_DRAG_PX 100  /* a finger's travel for one album */
@@ -25,12 +26,23 @@
 #define FLOW_NAMES_H (COMPACT ? 48 : 62) /* the album and artist, at the stage's foot, under the compact size's smaller type (D204, D214) */
 #define FLOW_EDGE_GAP 10  /* between them and the stage's edges */
 #define FLOW_CARD_ROW 52
+#define FLOW_STAND_INS 1  /* a packed cover stands in for one on its way (D418) */
+#define FLOW_GATHER_MS 60 /* covers that come to a row at rest are drawn together, this often: each alone is a whole picture */
+#define FLOW_ASK_MS 500   /* how often the page asks for what it reads behind the screen */
+/* The slider along the stage's foot (D413): what a finger has of it, clear of Back's edge at the left and as far in at
+ * the right, and how many albums it takes for there to be one, as on the Mac. */
+#define FLOW_SLIDER_H (oasis.large_controls ? (COMPACT ? 46 : 56) : COMPACT ? 36 : 44)
+#define FLOW_SLIDER_X (FLOW_EDGE + 2)
+#define FLOW_SLIDER_LEAST 8
+#define FLOW_SLIDE_NEAR 14    /* the row passes over this many albums at most on its way to the finger's: past them it starts there */
+#define FLOW_SLIDE_MS 70.0f   /* and closes most of what is left in this long */
+#define FLOW_SLIDE_REST_MS 200 /* the finger still this long: the middle cover's own picture is made */
 
 typedef struct {
     int index, album, size;
     const lv_image_dsc_t *image;
 } FlowSlot;
-enum { FLOW_STILL, FLOW_DRAG, FLOW_GLIDE };
+enum { FLOW_STILL, FLOW_DRAG, FLOW_GLIDE, FLOW_SLIDE };
 /* The turn to the tracks: the cover turns edge on, then the card with the tracks turns in from edge on and
  * grows to its size; it goes back the same way. */
 enum { TURN_NONE, TURN_OUT, TURN_CARD_IN, TURN_OPEN, TURN_CARD_OUT, TURN_BACK };
@@ -44,6 +56,7 @@ typedef struct {
     unsigned touches;              /* the panel's reports during the drag, for its rate */
     uint32_t touch_first, touch_last;
     unsigned blank_frames, blanks; /* frames with a grey card in them, and the cards */
+    unsigned softs; /* packed covers drawn for ones on their way */
 } FlowMotion;
 
 static struct {
@@ -59,6 +72,14 @@ static struct {
     bool dragging, caught, edge, held, moved;
     uint32_t sample_at[8];
     int sample_x[8], samples;
+    /* the slider */
+    lv_obj_t *slider, *thumb;
+    int slider_w, thumb_w, thumb_at; /* the room the thumb has, its width, and where it stands */
+    bool sliding, slid;   /* a finger on it; the row on its way to where the finger left it */
+    float slide_to, thumb_share, slide_share; /* the album, and the thumb's place, 0 to 1: under the finger, and as it let go */
+    int slide_grip;       /* the finger's distance from the thumb's middle as it was taken */
+    int slide_down;       /* where it was taken, until the finger has moved from there; then -1 */
+    uint32_t slide_at, slide_moved;
     /* the picture */
     FlowShape shape;
     uint16_t *pixels;
@@ -81,7 +102,8 @@ static struct {
     lv_draw_buf_t *card_picture;
     int card_w, card_h, card_mid;
     FlowMotion motion;
-    unsigned blanks_now; /* grey cards in the frame being drawn */
+    unsigned blanks_now, soft_now; /* grey cards in the frame being drawn, and packed covers (D418) */
+    uint32_t came_at, asked_at;    /* a cover came to the row at rest, not drawn yet; what is behind the screen asked for */
 } flow = {.owner = -2, .named = -1, .hinted = -1, .card_album = -1};
 
 static uint64_t flow_us(void) {
@@ -148,13 +170,17 @@ static bool flow_ids_run(int index) {
 static int flow_album_at(int index) {
     if (index < 0 || index >= flow.count)
         return -1;
+    int known = flow.owner == -1 ? lib->flow_album(index, flow.count) : -1; /* the whole row, once it is read (D418) */
+    if (known >= 0)
+        return known;
     flow_ids_run(index);
     return flow_ids && index < flow_ids_count ? flow_ids[index] : lib->at(LIST_ALBUMS, flow.owner, index);
 }
 /* With the row still: the next run not read yet, nearest the middle, one at a time. */
 static void flow_ids_ahead(void) {
     static uint32_t read_at;
-    if (flow.phase != FLOW_STILL || lv_tick_get() - read_at < 120)
+    if (flow.phase != FLOW_STILL || lv_tick_get() - read_at < 120 ||
+        (flow.owner == -1 && lib->flow_album(flow_centre(), flow.count) >= 0))
         return;
     int c = flow_centre();
     for (int k = 0; k * FLOW_RUN < flow.count; k++)
@@ -185,15 +211,17 @@ static FlowSlot *flow_slot(int index, int size) {
 static bool flow_slow(void) {
     if (flow.phase == FLOW_STILL)
         return true;
+    if (flow.phase == FLOW_SLIDE)
+        return flow.pos == flow.slide_to && lv_tick_get() - flow.slide_moved >= FLOW_SLIDE_REST_MS;
     if (flow.phase == FLOW_GLIDE) {
         uint32_t spent = lv_tick_get() - flow.glide_at;
         return spent + 150 >= flow.glide_ms;
     }
     return false;
 }
-/* Where a throw will land, or -1. */
+/* Where a throw will land, or the album the slider is at; or -1. */
 static int flow_landing(void) {
-    return flow.phase == FLOW_GLIDE ? (int)lroundf(flow.to) : -1;
+    return flow.phase == FLOW_SLIDE ? (int)flow.slide_to : flow.phase == FLOW_GLIDE ? (int)lroundf(flow.to) : -1;
 }
 /* How near the middle, or where the row will land: the nearer, the sooner made. */
 static int flow_near(int index, int c) {
@@ -221,6 +249,11 @@ static void flow_take(int index, int size) {
  * land, asked for the moment it is thrown. The cover thread makes the newest asked first, so they are asked for
  * the furthest first: the landing's, then the middle's from the edges in. The row does not hold them back
  * while it moves, as a list does (D49): they come from the card's cache, made ahead (D60), a small read each. */
+/* The row on its way and not yet nearly there: the packed covers, as sharp as a moving row has them, are all it needs, and
+ * the card and the processor are the frames' (D418). */
+static bool flow_under_way(void) {
+    return flow.phase != FLOW_STILL && !flow_slow();
+}
 static void flow_window(void) {
     int c = flow_centre(), land = flow_landing();
     bool middle = flow_slow();
@@ -232,6 +265,11 @@ static void flow_window(void) {
             continue;
         }
         i++;
+    }
+    for (int k = 0; k < 5 && flow_under_way(); k++) { /* where they are made; else the row's own, as they come */
+        int at = flow_album_at(c + (k & 1 ? -(k + 1) / 2 : k / 2)); /* the middle album may have no cover at all */
+        if (at >= 0 && lib->cover_packed(at))
+            return;
     }
     for (int k = FLOW_AHEAD; land >= 0 && k >= 0; k--) {
         if (flow_wanted(land - k, FLOW_SIDE, c, middle))
@@ -255,7 +293,7 @@ static void flow_window(void) {
 /* Covers made since they were asked for; those still to come asked for again, the furthest first, so that the
  * cover thread, which makes the newest asked first, takes the nearest next. */
 static bool flow_fill_waiting(void) {
-    bool came = false;
+    bool came = false, middle = false;
     int waiting[FLOW_SLOTS], n = 0, c = flow_centre();
     for (int i = 0; i < flow.slot_count; i++) {
         FlowSlot *s = &flow.slots[i];
@@ -264,6 +302,7 @@ static bool flow_fill_waiting(void) {
         s->image = lib->cover(s->album, s->size);
         lib->cover_release(s->album, s->size); /* the extra reference just taken */
         came |= s->image != NULL;
+        middle |= s->image && s->index == c;
         if (!s->image)
             waiting[n++] = i;
     }
@@ -281,10 +320,14 @@ static bool flow_fill_waiting(void) {
         if (image) {
             s->image = image;
             came = true;
+            middle |= s->index == c;
+            n = i + 1 < n ? n : n - 1; /* the last of them: nothing is waited for */
         }
     }
-    if (came)
+    if (came && (flow.phase != FLOW_STILL || middle || !n)) /* the middle one, and the last, at once */
         flow.redraw = true;
+    else if (came && !flow.came_at)
+        flow.came_at = lv_tick_get() | 1;
     return came;
 }
 static bool flow_get(int index, FlowCover *out, void *user) {
@@ -293,16 +336,26 @@ static bool flow_get(int index, FlowCover *out, void *user) {
     FlowSlot *big = flow_slot(index, FLOW_MIDDLE), *small = flow_slot(index, FLOW_SIDE);
     FlowSlot *use = middle && big && big->image ? big : small && small->image ? small : big && big->image ? big : NULL;
     if (!use) {
+        int album = flow_album_at(index); /* its packed cover until its own is here (D418) */
+        const uint8_t *packed = album >= 0 ? lib->cover_packed(album) : NULL;
+        if (packed) {
+            flow.soft_now++;
+            *out = (FlowCover){.w = FLOW_PACK_SIDE, .h = FLOW_PACK_SIDE, .packed = packed};
+            return true;
+        }
         flow.blanks_now++; /* a grey card drawn: counted for the motion's line */
         return false;
     }
     const lv_image_dsc_t *d = use->image;
-    *out = (FlowCover){(const uint16_t *)d->data, (int)d->header.w, (int)d->header.h, (int)d->header.stride / 2};
+    *out = (FlowCover){(const uint16_t *)d->data, (int)d->header.w, (int)d->header.h, (int)d->header.stride / 2, NULL};
     return true;
 }
 
 /* ---- the words: the middle album's name and artist, and the letter or decade the row is at ---- */
 
+static bool bar_on_page(int page);
+static float flow_clamp(float p);
+static void flow_motion_begin(void);
 static void flow_hint_words(int index, char *out, size_t size) {
     int album = flow_album_at(index);
     out[0] = 0;
@@ -360,8 +413,147 @@ static void flow_names(void) {
         lv_label_set_text(flow.hint_text, words);
     }
 }
+/* ---- the slider (D413): the whole row's length along the stage's foot, the thumb where the row is ---- */
+
+static bool flow_slider_shown(int count) {
+    return oasis.flow_slider && count >= FLOW_SLIDER_LEAST;
+}
+/* The room it takes at the stage's foot: where no bar is under the stage, it keeps off the screen's own edge, from
+ * which Now Playing is pulled up (D66). */
+static int flow_slider_room(int count) {
+    return !flow_slider_shown(count) ? 0 : FLOW_SLIDER_H + (bar_on_page(route.page) ? 0 : RISE_EDGE);
+}
+static void flow_thumb_place(void) {
+    if (!flow.thumb)
+        return;
+    float last = (float)(flow.count - 1), share = flow.pos / last;
+    if (flow.sliding)
+        share = flow.thumb_share;
+    else if (flow.slid && flow.phase == FLOW_GLIDE) { /* from under the finger to its album's own place */
+        float t = (float)(lv_tick_get() - flow.glide_at) / (float)flow.glide_ms;
+        share = flow.slide_share + (flow.to / last - flow.slide_share) * (t > 1 ? 1 : t);
+    } else
+        flow.slid = false;
+    share = share < 0 ? 0 : share > 1 ? 1 : share;
+    int x = (int)lroundf(share * (float)(flow.slider_w - flow.thumb_w));
+    if (x == flow.thumb_at)
+        return;
+    flow.thumb_at = x;
+    lv_obj_set_x(flow.thumb, x);
+}
+static void flow_slide_to(int x) {
+    lv_area_t a;
+    lv_obj_get_coords(flow.slider, &a);
+    float share = (float)(x - a.x1 - flow.slide_grip - flow.thumb_w / 2) / (float)(flow.slider_w - flow.thumb_w);
+    flow.thumb_share = share < 0 ? 0 : share > 1 ? 1 : share;
+    float to = roundf(flow.thumb_share * (float)(flow.count - 1));
+    if (to != flow.slide_to)
+        flow.slide_moved = lv_tick_get();
+    flow.slide_to = to;
+}
+static void flow_glide(float to, uint32_t ms, bool ease_in);
+static void flow_slide_end(void) {
+    if (!flow.sliding)
+        return;
+    flow.sliding = false;
+    if (flow.phase != FLOW_SLIDE)
+        return;
+    flow.slid = true;
+    flow.slide_share = flow.thumb_share;
+    float way = fabsf(flow.slide_to - flow.pos);
+    flow_glide(flow.slide_to, oasis.reduced_motion ? 1 : 120 + (uint32_t)(12 * way), false);
+}
+static void flow_slider_touch(lv_event_t *e) {
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *in = lv_indev_active();
+    if (!in || !flow.slider)
+        return;
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        flow_slide_end();
+        return;
+    }
+    lv_point_t p;
+    lv_indev_get_point(in, &p);
+    if (code == LV_EVENT_PRESSED) {
+        if (flow.turning != TURN_NONE) /* the tracks are up: the row waits under them */
+            return;
+        lv_area_t a;
+        lv_obj_get_coords(flow.slider, &a);
+        int off = p.x - (a.x1 + flow.thumb_at + flow.thumb_w / 2);
+        bool taken = abs(off) <= flow.thumb_w / 2 + 10; /* by the thumb: nothing moves until the finger does */
+        flow.slide_grip = taken ? off : 0;
+        flow.slide_down = taken ? p.x : -1;
+        flow.slide_to = flow_clamp(roundf(flow.pos));
+        flow.sliding = true;
+        flow.slid = false;
+        flow.phase = FLOW_SLIDE;
+        flow.slide_at = flow.slide_moved = lv_tick_get();
+        flow_motion_begin();
+        if (taken)
+            flow.thumb_share = (float)flow.thumb_at / (float)(flow.slider_w - flow.thumb_w);
+        else
+            flow_slide_to(p.x);
+        return;
+    }
+    if (code == LV_EVENT_PRESSING && flow.sliding) {
+        if (flow.slide_down >= 0 && abs(p.x - flow.slide_down) < 3) /* a pixel is an album or three on a long row */
+            return;
+        flow.slide_down = -1;
+        flow_slide_to(p.x);
+        flow_thumb_place();
+    }
+}
+/* The row after the finger's album, eased, so that a finger that moves an album or ten at a time still moves a row and
+ * not a string of pictures; from farther than that it starts near, and the albums between are never asked for. */
+static void flow_slide_tick(uint32_t now) {
+    uint32_t dt = now - flow.slide_at;
+    flow.slide_at = now;
+    float way = flow.slide_to - flow.pos;
+    if (!way)
+        return;
+    if (oasis.reduced_motion || fabsf(way) < 0.02f) {
+        flow.pos = flow.slide_to;
+        return;
+    }
+    if (fabsf(way) > FLOW_SLIDE_NEAR) {
+        way = way > 0 ? FLOW_SLIDE_NEAR : -FLOW_SLIDE_NEAR;
+        flow.pos = flow.slide_to - way;
+    }
+    flow.pos += way * (1 - expf(-(float)(dt > 50 ? 50 : dt) / FLOW_SLIDE_MS));
+}
+static void flow_slider_build(int h) {
+    int zone = FLOW_SLIDER_H, y = h - flow_slider_room(flow.count), w = flow.w - 2 * FLOW_SLIDER_X;
+    lv_obj_t *s = box(flow.panel, FLOW_SLIDER_X, y, w, zone, 0);
+    lv_obj_set_style_bg_opa(s, LV_OPA_TRANSP, 0);
+    lv_obj_set_clickable(s, true);
+    lv_obj_set_style_clip_corner(s, false, 0);
+    lv_obj_remove_flag(s, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(s, flow_slider_touch, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s, flow_slider_touch, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(s, flow_slider_touch, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(s, flow_slider_touch, LV_EVENT_PRESS_LOST, NULL);
+    /* A line and a round thumb, as Now Playing's place in a track; white and grey on the dark floor whatever the theme,
+     * as the words are. */
+    int rail_h = oasis.large_controls ? 6 : 4, thumb_s = oasis.large_controls ? 24 : 18, inset = thumb_s / 4;
+    lv_obj_t *rail = box(s, inset, (zone - rail_h) / 2, w - 2 * inset, rail_h, 0x3a3a3c);
+    lv_obj_set_style_radius(rail, rail_h / 2, 0);
+    lv_obj_set_clickable(rail, false);
+    lv_obj_t *thumb = box(s, 0, (zone - thumb_s) / 2, thumb_s, thumb_s, 0xf2f2f7);
+    lv_obj_set_style_radius(thumb, thumb_s / 2, 0);
+    lv_obj_set_clickable(thumb, false);
+    flow.slider = s;
+    flow.thumb = thumb;
+    flow.slider_w = w;
+    flow.thumb_w = thumb_s;
+    flow.thumb_at = -1;
+    lv_obj_set_hidden(s, flow.turning != TURN_NONE);
+    flow_thumb_place();
+}
+
 /* Shown while the row moves, gone a moment after it stops: an iPod list's letter as it scrolls fast. */
 static bool flow_hint_tick(uint32_t now) {
+    if (flow.slider && lv_obj_is_hidden(flow.slider) != (flow.turning != TURN_NONE)) /* under the tracks there is no row to move */
+        lv_obj_set_hidden(flow.slider, flow.turning != TURN_NONE);
     if (!flow.hint)
         return false;
     int opa = 0;
@@ -428,21 +620,38 @@ static void flow_motion_end(void) {
     flow_cpu(&idle, &total);
     long long all = total - m->total0, busy = all - (idle - m->idle0);
     printf("OASIS_FLOW_MOTION ms=%llu frames=%u fps=%.1f draw_mean_us=%llu draw_max_us=%llu gap_mean_ms=%.1f "
-           "gap_max_ms=%llu gaps_over_33=%u cpu_oasis=%llu%% cpu_all=%lld%% albums=%d touch_hz=%u blank_frames=%u blanks=%u\n",
+           "gap_max_ms=%llu gaps_over_33=%u cpu_oasis=%llu%% cpu_all=%lld%% albums=%d touch_hz=%u blank_frames=%u blanks=%u "
+           "small=%u\n",
            (unsigned long long)(spent / 1000), m->frames, spent ? m->frames * 1e6 / (double)spent : 0,
            (unsigned long long)(m->draw_us / m->frames), (unsigned long long)m->draw_max,
            m->frames > 1 ? m->gap_sum / 1000.0 / (m->frames - 1) : 0, (unsigned long long)(m->gap_max / 1000), m->gaps_over,
            (unsigned long long)(spent ? self * 100 / spent : 0), all > 0 ? busy * 100 / all : -1, flow.count,
            m->touches > 1 && m->touch_last > m->touch_first ? (m->touches - 1) * 1000u / (m->touch_last - m->touch_first) : 0,
-           m->blank_frames, m->blanks);
+           m->blank_frames, m->blanks, m->softs);
 }
 
 /* ---- the picture ---- */
 
+/* A moving row's next frame stands about as far on as this one is from the last: its covers, the packed ones, are read from
+ * the card while this one goes to the screen (D418). */
+static void flow_coming(void) {
+    float step = flow.pos - flow.drawn_pos;
+    if (flow.phase == FLOW_STILL || step == 0)
+        return;
+    int next = (int)lroundf(flow.pos + step), albums[2 * FLOW_SEEN + 1], n = 0;
+    for (int i = next - FLOW_SEEN; i <= next + FLOW_SEEN; i++) {
+        int album = flow_album_at(i);
+        if (album >= 0)
+            albums[n++] = album;
+    }
+    if (n)
+        lib->packed_coming(albums, n);
+}
 static void flow_paint(void) {
     uint32_t started = lv_tick_get(); /* the frames' spacing counts from their starts */
     flow_window();
-    flow.blanks_now = 0;
+    flow.blanks_now = flow.soft_now = 0;
+    flow.came_at = 0;
     uint64_t t0 = flow_us();
     if (flow.whole)
         flow_fill(&flow.shape, flow.pixels);
@@ -453,6 +662,7 @@ static void flow_paint(void) {
         FlowCover back = {(const uint16_t *)b->data, (int)b->header.w, (int)b->header.h, (int)b->header.stride / 2};
         flow_draw_card(&flow.shape, flow.pixels, &back, flow.card_mid, flow.card_turn, flow.card_scale);
     }
+    flow_coming();
     uint64_t t1 = flow_us();
     /* LVGL is told only of the rows that changed: the covers' band, or all of it with the card. */
     lv_area_t a;
@@ -481,6 +691,7 @@ static void flow_paint(void) {
         m->last_us = at;
         m->frames++;
         m->blanks += flow.blanks_now;
+        m->softs += flow.soft_now;
         m->blank_frames += flow.blanks_now > 0;
     }
     flow.drawn_pos = flow.pos;
@@ -489,6 +700,7 @@ static void flow_paint(void) {
     flow.drawn_at = started;
     flow.redraw = false;
     flow_names();
+    flow_thumb_place();
 }
 
 /* ---- motion: the glide a throw or a tap starts, and the finger ---- */
@@ -859,9 +1071,16 @@ static void flow_close(void) {
     flow.turning = TURN_NONE;
     flow.card_album = -1;
     flow.flip = 0;
+    flow.sliding = flow.slid = false;
 }
 /* The old screen's objects go with it; what is held stays until the next page says whether it is the row's. */
 static void flow_detach(void) {
+    if (flow.phase == FLOW_SLIDE) { /* drawn again under a finger, whose release goes with the slider: at its album */
+        flow.pos = flow.slide_to;
+        flow.phase = FLOW_STILL;
+    }
+    flow.sliding = flow.slid = false;
+    flow.slider = flow.thumb = NULL;
     flow.panel = flow.image = flow.name = flow.by = flow.hint = flow.hint_text = flow.card = NULL;
 }
 static uint16_t flow_floor(void) {
@@ -879,9 +1098,12 @@ static bool flow_preview_get(int index, FlowCover *out, void *user) {
         return false;
     const lv_image_dsc_t *d = lib->cover(album, FLOW_SIDE);
     lib->cover_release(album, FLOW_SIDE); /* drawn now; the picture keeps it */
+    const uint8_t *packed = d ? NULL : lib->cover_packed(album);
+    if (packed)
+        *out = (FlowCover){.w = FLOW_PACK_SIDE, .h = FLOW_PACK_SIDE, .packed = packed};
     if (!d)
-        return false;
-    *out = (FlowCover){(const uint16_t *)d->data, (int)d->header.w, (int)d->header.h, (int)d->header.stride / 2};
+        return packed != NULL;
+    *out = (FlowCover){(const uint16_t *)d->data, (int)d->header.w, (int)d->header.h, (int)d->header.stride / 2, NULL};
     return true;
 }
 /* What stands with the covers (D192): the pill with the letter or decade on Music's Cover Flow only, the names
@@ -898,9 +1120,10 @@ static bool flow_names_shown(void) {
  * to spare goes under the covers first, until the whole reflection (0.42 of a cover, flow_shape's) clears the names,
  * and only what is left is shared above and below: on the R3 Pro II's 720 the names stood on the reflection's end
  * (D237). A stage with more than that to spare, as the RS2 II's, is as it was. */
-static void flow_layout(FlowShape *s, int w, int h, int owner) {
+static void flow_layout(FlowShape *s, int w, int h, int owner, int count) {
     int above = flow_hint_shown(owner) ? FLOW_EDGE_GAP + FLOW_HINT_H + 14 : 16;
-    int below = flow_names_shown() ? FLOW_NAMES_H + FLOW_EDGE_GAP : 16;
+    int slider = flow_slider_room(count); /* it has its own air about it, in place of the gap under the names (D413) */
+    int below = flow_names_shown() ? FLOW_NAMES_H + (slider ? slider : FLOW_EDGE_GAP) : slider ? slider + 8 : 16;
     int room = h - above - below, cover = FLOW_MIDDLE * w / FLOW_SCREEN_W;
     if (cover + cover / 4 > room)
         cover = room * 4 / 5;
@@ -925,7 +1148,7 @@ static void flow_build(int owner, int top, int bottom) {
     lv_obj_set_clickable(image, false);
     if (drawing_preview) { /* the page behind, as a picture for Back's slide: its own copy, no state touched */
         FlowShape s;
-        flow_layout(&s, w, h, owner);
+        flow_layout(&s, w, h, owner, count);
         lv_image_dsc_t *d = calloc(1, sizeof(*d));
         uint16_t *px = malloc((size_t)w * h * 2);
         if (!d || !px) {
@@ -970,7 +1193,7 @@ static void flow_build(int owner, int top, int bottom) {
         flow.w = w;
         flow.h = h;
     }
-    flow_layout(&flow.shape, w, h, owner);
+    flow_layout(&flow.shape, w, h, owner, count);
     flow.dsc = (lv_image_dsc_t){.header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = (uint32_t)w,
                                            .h = (uint32_t)h, .stride = (uint32_t)w * 2},
                                 .data_size = (uint32_t)(w * h * 2),
@@ -995,12 +1218,14 @@ static void flow_build(int owner, int top, int bottom) {
     /* The words: white and grey on the dark floor whatever the theme; the names at the stage's foot, the pill at
      * its top (D192). */
     if (flow_names_shown()) {
-        int names_y = h - FLOW_EDGE_GAP - FLOW_NAMES_H;
+        int slider = flow_slider_room(count), names_y = h - (slider ? slider : FLOW_EDGE_GAP) - FLOW_NAMES_H;
         flow.name = label(panel, "", 24, names_y, w - 48, bold, 0xf2f2f7);
         lv_obj_set_style_text_align(flow.name, LV_TEXT_ALIGN_CENTER, 0);
         flow.by = label(panel, "", 24, names_y + lv_font_get_line_height(bold) + 2, w - 48, normal, 0x98989f);
         lv_obj_set_style_text_align(flow.by, LV_TEXT_ALIGN_CENTER, 0);
     }
+    if (flow_slider_shown(count))
+        flow_slider_build(h);
     if (flow_hint_shown(owner)) {
         int hint_w = 150;
         flow.hint = box(panel, (w - hint_w) / 2, FLOW_EDGE_GAP, hint_w, FLOW_HINT_H, 0x2c2c2e);
@@ -1051,6 +1276,13 @@ static bool flow_tick(void) {
             flow.pos = flow_rubber(flow.down_pos - (x - (float)flow.down.x) / FLOW_DRAG_PX);
         }
     }
+    if (flow.phase == FLOW_SLIDE) {
+        flow_slide_tick(now);
+        if (flow_slow() && flow_wanted(flow_centre(), FLOW_MIDDLE, flow_centre(), true) && !flow_slot(flow_centre(), FLOW_MIDDLE))
+            flow.redraw = true; /* the middle size, where this screen has one, asked for now the finger rests */
+    }
+    if (flow.came_at && now - flow.came_at >= FLOW_GATHER_MS)
+        flow.redraw = true;
     bool turning = flow_turn_tick(now);
     bool changed = flow.pos != flow.drawn_pos || flow.redraw || turning ||
                    flow.flip + flow.card_turn * 2 + flow.card_scale * 4 != flow.drawn_flip;
@@ -1061,10 +1293,14 @@ static bool flow_tick(void) {
     }
     if (flow.phase == FLOW_STILL && (flow.turning == TURN_NONE || flow.turning == TURN_OPEN) && flow.motion.on && !changed)
         flow_motion_end();
-    if (flow.phase == FLOW_DRAG || flow.phase == FLOW_GLIDE)
+    if (flow.phase == FLOW_DRAG || flow.phase == FLOW_GLIDE || (flow.phase == FLOW_SLIDE && !flow_slow()))
         lib_flow_moved_ms = (uint32_t)(flow_us() / 1000); /* the covers made ahead wait; the row's own do not */
     drew |= flow_hint_tick(now);
     flow_ids_ahead();
+    if (now - flow.asked_at >= FLOW_ASK_MS) {
+        flow.asked_at = now;
+        lib->flow_ready(flow.owner == -1 ? flow.phase == FLOW_SLIDE ? (int)flow.slide_to : flow_centre() : 0);
+    }
     return drew;
 }
 /* Timed runs for measuring (D190), asked for by a file the PC leaves, /tmp/oasis-bench: "flow N" throws the

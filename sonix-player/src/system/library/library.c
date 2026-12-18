@@ -196,6 +196,12 @@ static const char *const SCHEMA_COLUMNS[] = {
 	"ALTER TABLE PLAYLIST_COUNTS ADD COLUMN mount INT",
 	"ALTER TABLE PLAYBACK_QUEUE ADD COLUMN slot INT",
 	"ALTER TABLE CUE_STATE ADD COLUMN version INT",
+	// Which rule every sort key in the file was written by: SORTKEY_RULE, or
+	// NULL for one before it was numbered. It is here, and not in PRAGMA
+	// user_version, because every scan writes this table's one row again: a
+	// build from before the column writes it without, and so says by itself
+	// that the keys it wrote are by the old rule.
+	"ALTER TABLE COUNT_TABLE ADD COLUMN keys INT",
 };
 
 // After the columns exist, never before: an index on a column the table does
@@ -387,6 +393,36 @@ static volatile bool scan_db_failed;
 static volatile bool scan_stop_asked;
 static volatile int scan_found;
 static char scan_root[512];
+
+// A second card (library_set_second_root), "" for none: walked after scan_root,
+// which stands for it meanwhile. And the condition on the favourites that
+// leaves out those of a card that is not in (library_set_away_root).
+static char second_root[256];
+static char first_root[512];
+static bool on_second;	   // scan_root is the second card
+static bool second_walked; // the last run went through it to the end
+static char away_where[700];
+
+static bool under_root(const char *path, const char *root) {
+	size_t n = strlen(root);
+	return n > 0 && strncmp(path, root, n) == 0 && (path[n] == '/' || path[n] == '\0');
+}
+
+// The walk goes on to the second card; false when there is none.
+static bool second_begin(void) {
+	if (!second_root[0]) {
+		return false;
+	}
+	snprintf(first_root, sizeof(first_root), "%s", scan_root);
+	snprintf(scan_root, sizeof(scan_root), "%s", second_root);
+	on_second = true;
+	return true;
+}
+
+static void second_end(void) {
+	snprintf(scan_root, sizeof(scan_root), "%s", first_root);
+	on_second = false;
+}
 static char scan_folder[512];
 static pthread_mutex_t scan_folder_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -685,8 +721,76 @@ static int skip_article(const char *text, int length) {
 	return 0;
 }
 
+// ---- numbers in names
+//
+// A run of digits counts as the number it spells, so "Now 9" files before
+// "Now 10". Leading zeros are passed over, more digits is the larger number,
+// and as many digits compare one by one, so a run of any length is compared
+// without being turned into an integer. ASCII digits only.
+
+static bool is_digit(char c) { return c >= '0' && c <= '9'; }
+
+typedef struct {
+	const char *digits; // the first that counts; the number is 0 when there is none
+	int count;			// how many count
+	int end;			// where the run ends in the text
+} number_run_t;
+
+static number_run_t number_run(const char *text, int length, int pos) {
+	while (pos < length && text[pos] == '0') {
+		pos++;
+	}
+	number_run_t run = {text + pos, 0, pos};
+	while (run.end < length && is_digit(text[run.end])) {
+		run.end++;
+	}
+	run.count = run.end - pos;
+	return run;
+}
+
+static int number_compare(const number_run_t *a, const number_run_t *b) {
+	if (a->count != b->count) {
+		return a->count < b->count ? -1 : 1;
+	}
+	int order = memcmp(a->digits, b->digits, (size_t)a->count);
+	return order < 0 ? -1 : order > 0 ? 1 : 0;
+}
+
+// File names as a list of files shows them: ASCII case folded, numbers as
+// numbers. Names that differ in nothing else go by their bytes, so that the
+// order is the same each time.
+int library_name_order(const char *a, const char *b) {
+	int length_a = (int)strlen(a), length_b = (int)strlen(b);
+	int pos_a = 0, pos_b = 0;
+	while (pos_a < length_a && pos_b < length_b) {
+		if (is_digit(a[pos_a]) && is_digit(b[pos_b])) {
+			number_run_t run_a = number_run(a, length_a, pos_a);
+			number_run_t run_b = number_run(b, length_b, pos_b);
+			int order = number_compare(&run_a, &run_b);
+			if (order) {
+				return order;
+			}
+			pos_a = run_a.end;
+			pos_b = run_b.end;
+			continue;
+		}
+		unsigned char x = (unsigned char)a[pos_a++], y = (unsigned char)b[pos_b++];
+		x = x >= 'A' && x <= 'Z' ? x + 32 : x;
+		y = y >= 'A' && y <= 'Z' ? y + 32 : y;
+		if (x != y) {
+			return x < y ? -1 : 1;
+		}
+	}
+	if (pos_a < length_a || pos_b < length_b) {
+		return pos_a < length_a ? 1 : -1;
+	}
+	return strcmp(a, b);
+}
+
 // The collation the schema names. Compares group first, then folded code
-// points, then length -- so the result is a total order and SQLite is happy.
+// points with a number taken whole, then length -- so the result is a weak
+// order (names told apart by case, accent or leading zeros alone are equal),
+// which is all SQLite needs of an ORDER BY.
 // Non-static: the audiobook database registers the very same ordering (see
 // library.h), so "The Hobbit" files under H there just as "The Beatles" files
 // under B here.
@@ -712,6 +816,18 @@ int library_collate_listorder(void *unused, int len_a, const void *a, int len_b,
 	}
 
 	for (;;) {
+		if (pos_a < len_a && pos_b < len_b && is_digit(text_a[pos_a]) && is_digit(text_b[pos_b])) {
+			number_run_t run_a = number_run(text_a, len_a, pos_a);
+			number_run_t run_b = number_run(text_b, len_b, pos_b);
+			int order = number_compare(&run_a, &run_b);
+			if (order) {
+				return order;
+			}
+			pos_a = run_a.end;
+			pos_b = run_b.end;
+			continue;
+		}
+
 		uint32_t code_a = utf8_next(text_a, len_a, &pos_a);
 		uint32_t code_b = utf8_next(text_b, len_b, &pos_b);
 
@@ -742,6 +858,13 @@ int library_collate_listorder(void *unused, int len_a, const void *a, int len_b,
 // and then the lengths is the same answer the collation gives, and that is what
 // SQLite's BINARY collation does.
 //
+// A number goes in as how many digits it has and then those digits, leading
+// zeros left out: more digits is the larger number whatever they are. The count
+// is written as a '9' for every nine of it and one digit for what is left, so
+// 8 is "8", 9 is "90" and 20 is "992": no count begins another, they compare
+// as the numbers they are, and the first byte is a digit, so a number still
+// compares with a letter or a space as a digit does. Zero is the count 0.
+//
 // So "ORDER BY sortkey" answers what "ORDER BY name COLLATE listorder" answers,
 // and an ordinary index can serve it. That is the whole point: the collation is
 // registered at runtime, so no index can be built on it, and a list ordered by
@@ -769,6 +892,19 @@ void library_sort_key(const char *text, char *out, size_t out_size) {
 	out[at++] = (char)('0' + (int)sort_group_of(first));
 
 	for (;;) {
+		if (pos < length && is_digit(text[pos])) {
+			number_run_t run = number_run(text, length, pos);
+			int nines = run.count / 9;
+			for (int i = 0; i < nines + 1 + run.count && at + 1 < out_size; i++) {
+				out[at++] = i < nines ? '9' : i == nines ? (char)('0' + run.count % 9) : run.digits[i - nines - 1];
+			}
+			if (at + 1 >= out_size) {
+				break;
+			}
+			pos = run.end;
+			continue;
+		}
+
 		uint32_t code = utf8_next(text, length, &pos);
 		if (code == 0) {
 			break;
@@ -1138,10 +1274,16 @@ static void set_temp_directory(const char *db_path) {
 // one job in the player nobody is waiting for.
 // ---------------------------------------------------------------------------
 
-// True once every row of the media tables carries a key. Read without the lock
-// while a query is being built: the SQL that comes out is right either way, and
-// the worst a stale read can do is order one list by the collation instead.
+// True once every row of the media tables carries a key, written by the rule
+// library_sort_key() follows now. Read without the lock while a query is being
+// built: the SQL that comes out is right either way, and the worst a stale read
+// can do is order one list by the collation instead.
 static volatile bool sortkeys_ready;
+
+// The rule library_sort_key() follows, as COUNT_TABLE.keys has it. 1: a number
+// in a name as a number. Raise it when the keys change, and every database has
+// its own written again, once.
+#define SORTKEY_RULE 1
 
 static pthread_t backfill_thread;
 static bool backfill_started;
@@ -1188,6 +1330,12 @@ static int count_rows(const char *sql);
 static bool sortkeys_missing(void) {
 	bool missing = false;
 	pthread_mutex_lock(&db_lock);
+	// A database with no tracks has no keys to be behind.
+	if (count_rows("SELECT 1 FROM MEDIA_TABLE LIMIT 1") > 0) {
+		char sql[96];
+		snprintf(sql, sizeof(sql), "SELECT 1 FROM COUNT_TABLE WHERE keys=%d LIMIT 1", SORTKEY_RULE);
+		missing = count_rows(sql) == 0;
+	}
 	for (size_t i = 0; i < sizeof(KEYED_TABLES) / sizeof(KEYED_TABLES[0]) && !missing; i++) {
 		char sql[128];
 		snprintf(sql, sizeof(sql), "SELECT 1 FROM %s WHERE sortkey IS NULL LIMIT 1", KEYED_TABLES[i].table);
@@ -1195,6 +1343,30 @@ static bool sortkeys_missing(void) {
 	}
 	pthread_mutex_unlock(&db_lock);
 	return missing;
+}
+
+// How many tracks there are, written down so that it is readable without
+// walking the table, and whether every key is by the rule above. With db_lock
+// held.
+static void count_put(int tracks) {
+	char sql[96];
+	snprintf(sql, sizeof(sql), sortkeys_ready ? "INSERT INTO COUNT_TABLE(cn,keys) VALUES(%d,%d)"
+											  : "INSERT INTO COUNT_TABLE(cn) VALUES(%d)",
+			 tracks, SORTKEY_RULE);
+	exec("DELETE FROM COUNT_TABLE");
+	exec(sql);
+}
+
+// Every key is by the rule now, and the file says so.
+static void sortkeys_done(void) {
+	pthread_mutex_lock(&db_lock);
+	sortkeys_ready = true;
+	if (db) {
+		sqlite3_busy_timeout(db, 2000);
+		count_put(count_rows("SELECT COUNT(*) FROM MEDIA_TABLE"));
+		sqlite3_busy_timeout(db, 0);
+	}
+	pthread_mutex_unlock(&db_lock);
 }
 
 // The indexes over the sort key. Separate from the rest because they are worth
@@ -1207,8 +1379,55 @@ static void build_sort_indexes(void) {
 		pthread_mutex_unlock(&db_lock);
 		return;
 	}
+	sqlite3_busy_timeout(db, 2000); // a reader of the file is gone in a moment; an index not built is missed until the next start
 	index_steps(SORT_INDEXES, sizeof(SORT_INDEXES) / sizeof(SORT_INDEXES[0]), "sort index");
+	sqlite3_busy_timeout(db, 0);
 	pthread_mutex_unlock(&db_lock);
+}
+
+// A scan holds a transaction open for hundreds of rows at a time, and the keys
+// are no hurry: they wait for it. Stopping here instead, as this did, left the
+// rest for the next start, where the look for changes ran again, and again came
+// first.
+static void backfill_wait_for_scan(void) {
+	while (scan_running && !backfill_stop) {
+		usleep(200 * 1000);
+	}
+}
+
+// The lock, with a moment's patience for another connection to the file (the
+// one that reads it for the computer's sync, or the test's): a write that met
+// a reader failed at once, and its slice of the keys with it.
+static void backfill_lock(void) {
+	pthread_mutex_lock(&db_lock);
+	if (db) {
+		sqlite3_busy_timeout(db, 2000);
+	}
+}
+
+static void backfill_unlock(void) {
+	if (db) {
+		sqlite3_busy_timeout(db, 0);
+	}
+	pthread_mutex_unlock(&db_lock);
+}
+
+// Whether more than one track in fifty has a key to be written, from the first
+// slices of the table: enough are looked at to say, and no more.
+static bool backfill_much(sqlite3_int64 highest) {
+	int wrong = 0;
+	sqlite3_int64 enough = highest / 50;
+	for (sqlite3_int64 from = 0; from < highest && wrong <= enough && !backfill_stop; from += BACKFILL_BATCH) {
+		char sql[160];
+		snprintf(sql, sizeof(sql),
+				 "SELECT COUNT(*) FROM MEDIA_TABLE WHERE rowid > %lld AND rowid <= %lld AND sortkey IS NOT sortkey(name)",
+				 (long long)from, (long long)from + BACKFILL_BATCH);
+		backfill_lock();
+		wrong += db ? count_rows(sql) : 0;
+		backfill_unlock();
+		usleep(1000);
+	}
+	return wrong > enough;
 }
 
 static void *backfill_worker(void *arg) {
@@ -1217,56 +1436,87 @@ static void *backfill_worker(void *arg) {
 
 	uint32_t started_ms = now_ms();
 	int filled = 0;
+	bool written = true; // a card too full, or failing: not done, and the next start tries again
 
-	// The four lookup tables in one statement each: a card holds thousands of
+	// Only the keys that are not what they should be are written: none of a
+	// name with no number in it, and none that an earlier start got to.
+	//
+	// The lookup tables in one statement each: a card holds thousands of
 	// albums, not hundreds of thousands.
 	for (size_t i = 1; i < sizeof(KEYED_TABLES) / sizeof(KEYED_TABLES[0]) && !backfill_stop; i++) {
 		char sql[192];
-		snprintf(sql, sizeof(sql), "UPDATE %s SET sortkey=sortkey(%s) WHERE sortkey IS NULL", KEYED_TABLES[i].table,
-				 KEYED_TABLES[i].column);
-		pthread_mutex_lock(&db_lock);
-		if (db && exec(sql)) {
-			filled += sqlite3_changes(db);
+		snprintf(sql, sizeof(sql), "UPDATE %s SET sortkey=sortkey(%s) WHERE sortkey IS NOT sortkey(%s)",
+				 KEYED_TABLES[i].table, KEYED_TABLES[i].column, KEYED_TABLES[i].column);
+		backfill_wait_for_scan();
+		backfill_lock();
+		if (!backfill_stop && db) {
+			if (exec(sql)) {
+				filled += sqlite3_changes(db);
+			} else {
+				written = false;
+			}
 		}
-		pthread_mutex_unlock(&db_lock);
+		backfill_unlock();
 	}
 
 	// And the tracks a slice of row ids at a time, so the lock is never held
 	// long and no transaction grows past a few hundred rows.
+	backfill_wait_for_scan();
 	sqlite3_int64 highest = 0;
-	pthread_mutex_lock(&db_lock);
+	backfill_lock();
 	highest = db ? (sqlite3_int64)count_rows("SELECT IFNULL(MAX(rowid),0) FROM MEDIA_TABLE") : 0;
-	pthread_mutex_unlock(&db_lock);
+	backfill_unlock();
+
+	// The tracks' two indexes over the key go first where there is much to
+	// write, and are built again at the end: kept up row by row, each key
+	// costs a few pages of each tree, and 100,000 tracks wrote 870 MB to the
+	// card where this writes 101. The lists sort for themselves meanwhile, as
+	// they do without the keys. For a few keys (an older build's scan found an
+	// album) the trees are better kept. A start cut short here finds them gone
+	// and builds them at the end all the same.
+	if (backfill_much(highest)) {
+		backfill_lock();
+		if (!backfill_stop && db) {
+			exec("CREATE INDEX IF NOT EXISTS media_genre_idx ON MEDIA_TABLE(genre)");
+			exec("DROP INDEX IF EXISTS media_sort_idx");
+			exec("DROP INDEX IF EXISTS media_genre_sort_idx");
+		}
+		backfill_unlock();
+	}
 
 	for (sqlite3_int64 from = 0; from < highest && !backfill_stop; from += BACKFILL_BATCH) {
-		// A scan writes the key with the row, so it does this job better than
-		// this does; and it empties the tables first, which would leave this
-		// walking row ids that mean something else now.
-		if (scan_running) {
-			break;
-		}
-		pthread_mutex_lock(&db_lock);
+		// A scan writes the key with the row, and the rows it adds are past
+		// the highest there was; a full one empties the tables first, and then
+		// every key there is is one it wrote (full_scan_run says so).
+		backfill_wait_for_scan();
+		backfill_lock();
 		sqlite3_stmt *stmt = NULL;
-		// By row id and nothing else. Adding "AND sortkey IS NULL" reads well
+		// Found by row id and nothing else. "AND sortkey IS NULL" reads well
 		// and costs dearly: SQLite then has the choice of the sortkey index,
 		// whose null entries are all at its head, and walks them for every
-		// batch. Rewriting a key that is already right is free by comparison.
-		if (db && sqlite3_prepare_v2(db,
+		// batch. A comparison with the key worked out again can use no index.
+		if (!backfill_stop && db && sqlite3_prepare_v2(db,
 									 "UPDATE MEDIA_TABLE SET sortkey=sortkey(name)"
-									 " WHERE rowid > ? AND rowid <= ?",
+									 " WHERE rowid > ? AND rowid <= ? AND sortkey IS NOT sortkey(name)",
 									 -1, &stmt, NULL) == SQLITE_OK) {
 			sqlite3_bind_int64(stmt, 1, from);
 			sqlite3_bind_int64(stmt, 2, from + BACKFILL_BATCH);
-			sqlite3_step(stmt);
+			if (sqlite3_step(stmt) == SQLITE_DONE) {
+				filled += sqlite3_changes(db);
+			} else {
+				written = false;
+			}
 			sqlite3_finalize(stmt);
-			filled += sqlite3_changes(db);
 		}
-		pthread_mutex_unlock(&db_lock);
+		backfill_unlock();
+		usleep(1000); // whoever waits for the lock gets it: taken again at once, it seldom does
 	}
 
-	if (!backfill_stop && !sortkeys_missing()) {
+	if (!backfill_stop && !written) {
+		fprintf(stderr, "library: the sort keys could not all be written; the lists sort for themselves\n");
+	} else if (!backfill_stop) {
 		build_sort_indexes();
-		sortkeys_ready = true;
+		sortkeys_done();
 		printf("library: %d sort keys filled in in %u ms; the lists are indexed from now on\n", filled,
 			   now_ms() - started_ms);
 	}
@@ -1281,7 +1531,7 @@ static void sortkeys_start_backfill(void) {
 		return;
 	}
 
-	printf("library: the index predates the sort keys; filling them in the background\n");
+	printf("library: the sort keys are not by the order in use now; writing them in the background\n");
 	backfill_stop = false;
 	if (pthread_create(&backfill_thread, NULL, backfill_worker, NULL) == 0) {
 		backfill_started = true;
@@ -2678,7 +2928,7 @@ static void list_sql(char *sql, size_t size, const char *select, library_list_t 
 	}
 
 	if (kind == LIBRARY_LIST_FAVOURITES) {
-		snprintf(sql, size, "SELECT %s FROM FAVOURITES ORDER BY added_at, rowid", select);
+		snprintf(sql, size, "SELECT %s FROM FAVOURITES%s ORDER BY added_at, rowid", select, away_where);
 		return;
 	}
 
@@ -4939,6 +5189,10 @@ static bool scan_folder_chosen(const char *name) {
 	return false;
 }
 
+// How many chosen folders the walk keeps to: they are the first card's, and a
+// second one is read whole.
+static int chosen_folders(void) { return on_second ? 0 : scan_folder_count; }
+
 // Whether a directory entry is a subfolder the walk goes into, by the same
 // rules as in scan_directory() -- or, with `by_type`, as in update_folder(),
 // which believes the entry's d_type and asks the card only when it has none.
@@ -4965,7 +5219,7 @@ static bool walked_subdir(const char *path, const struct dirent *de, int depth, 
 	if (depth == 0 && (strcasecmp(name, AUDIOBOOKDB_FOLDER) == 0 || podcast_folder(name))) {
 		return false;
 	}
-	return !(depth == 0 && scan_folder_count > 0 && !scan_folder_chosen(name));
+	return !(depth == 0 && chosen_folders() > 0 && !scan_folder_chosen(name));
 }
 
 // The next batch of a directory's subfolders: the first `skip` of them in
@@ -5069,7 +5323,7 @@ static void scan_directory(const char *path, int depth) {
 							   podcast_folder(de->d_name))) {
 				continue;
 			}
-			if (depth == 0 && scan_folder_count > 0 && !scan_folder_chosen(de->d_name)) {
+			if (depth == 0 && chosen_folders() > 0 && !scan_folder_chosen(de->d_name)) {
 				continue;
 			}
 			// Once one is left out, so are the rest: the next batch starts
@@ -5084,7 +5338,7 @@ static void scan_directory(const char *path, int depth) {
 			continue;
 		}
 		folder_sig_add(&sig, de->d_name, false);
-		if (depth == 0 && scan_folder_count > 0) {
+		if (depth == 0 && chosen_folders() > 0) {
 			continue; // loose files at the root belong to no chosen folder
 		}
 
@@ -5189,6 +5443,12 @@ static void full_scan_run(void) {
 	if (!scan_cancel) {
 		scan_directory(scan_root, 0);
 	}
+	if (!scan_cancel && second_begin()) {
+		printf("library: and %s\n", scan_root);
+		scan_directory(scan_root, 0);
+		second_walked = !scan_cancel;
+		second_end();
+	}
 
 	pthread_mutex_lock(&db_lock);
 	if (scan_db_failed) {
@@ -5205,10 +5465,7 @@ static void full_scan_run(void) {
 	cue_claimed_rows = false;
 
 	// One row so the count is readable without walking the table.
-	exec("DELETE FROM COUNT_TABLE");
-	char sql[128];
-	snprintf(sql, sizeof(sql), "INSERT INTO COUNT_TABLE(cn) VALUES(%d)", scan_found);
-	exec(sql);
+	count_put(scan_found);
 
 	// Nothing is going to read the index for a while; give the cache back
 	// rather than sitting on it until the player is killed for it.
@@ -5239,7 +5496,9 @@ static void full_scan_run(void) {
 	// whatever the database looked like before.
 	if (!scan_db_failed) {
 		build_sort_indexes(); // no-op unless the upgrade never got to them
-		sortkeys_ready = true;
+		if (!sortkeys_ready) {
+			sortkeys_done();
+		}
 	}
 
 	printf("library: scan finished, %d tracks%s\n", scan_found,
@@ -5862,7 +6121,7 @@ static void update_folder(const char *path, int depth, walk_t *w) {
 							   podcast_folder(de->d_name))) {
 				continue;
 			}
-			if (depth == 0 && scan_folder_count > 0 && !scan_folder_chosen(de->d_name)) {
+			if (depth == 0 && chosen_folders() > 0 && !scan_folder_chosen(de->d_name)) {
 				continue;
 			}
 			// As in scan_directory(): the rest come in later batches.
@@ -5876,7 +6135,7 @@ static void update_folder(const char *path, int depth, walk_t *w) {
 			continue;
 		}
 		folder_sig_add(&sig, de->d_name, false);
-		if (depth == 0 && scan_folder_count > 0) {
+		if (depth == 0 && chosen_folders() > 0) {
 			continue;
 		}
 		overflow |= !namelist_add(&files, de->d_name);
@@ -5893,7 +6152,7 @@ static void update_folder(const char *path, int depth, walk_t *w) {
 		printf("library: %s holds more than %d tracks; Detect changes leaves it to a scan\n", path, SCAN_MAX_SUBDIRS);
 	}
 	if (readable && !scan_cancel && (forced_folders.count > 0 || !folder_unchanged(path, &sig))) {
-		bool complete = update_compare(path, !(depth == 0 && scan_folder_count > 0), &files, &dirs, dirs_listed, w);
+		bool complete = update_compare(path, !(depth == 0 && chosen_folders() > 0), &files, &dirs, dirs_listed, w);
 		if (complete && !w->full) {
 			walk_note(w, path, dir_st.st_mtime, &sig);
 		}
@@ -5935,7 +6194,7 @@ static bool in_walked_folders(const char *path) {
 	if (forced_folders.count > 0) {
 		return under_folders(&forced_folders, path);
 	}
-	if (scan_folder_count == 0) {
+	if (chosen_folders() == 0) {
 		return true;
 	}
 	const char *rest = path + root_len + 1;
@@ -5979,7 +6238,8 @@ static void playlists_follow_library(void) {
 		if (db && sqlite3_prepare_v2(db, read_sql, -1, &stmt, NULL) == SQLITE_OK) {
 			while (sqlite3_step(stmt) == SQLITE_ROW) {
 				const char *path = (const char *)sqlite3_column_text(stmt, 1);
-				if (!path || !in_walked_folders(path)) {
+				if (!path || !(in_walked_folders(path) ||
+							   (second_walked && forced_folders.count == 0 && under_root(path, second_root)))) {
 					continue;
 				}
 				if (found == capacity) {
@@ -6260,11 +6520,7 @@ int library_forget_deleted(const char *const *paths, int count) {
 	if (removed > 0) {
 		prune_links();
 		prune_names();
-		exec("DELETE FROM COUNT_TABLE");
-		char sql[128];
-		snprintf(sql, sizeof(sql), "INSERT INTO COUNT_TABLE(cn) VALUES(%d)",
-				 count_rows("SELECT COUNT(*) FROM MEDIA_TABLE"));
-		exec(sql);
+		count_put(count_rows("SELECT COUNT(*) FROM MEDIA_TABLE"));
 	}
 	if (in_transaction && !exec("COMMIT")) {
 		exec("ROLLBACK");
@@ -6286,6 +6542,21 @@ int library_forget_deleted(const char *const *paths, int count) {
 	return removed;
 }
 
+// The tracks the index has of the card at `root`. With db_lock held.
+static int rows_under(const char *root) {
+	int rows = 0;
+	sqlite3_stmt *stmt = NULL;
+	if (db && sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM MEDIA_TABLE WHERE path >= ?1 AND path < ?2", -1, &stmt, NULL) ==
+				  SQLITE_OK) {
+		bind_under(stmt, root);
+		if (sqlite3_step(stmt) == SQLITE_ROW) {
+			rows = sqlite3_column_int(stmt, 0);
+		}
+	}
+	sqlite3_finalize(stmt);
+	return rows;
+}
+
 // Takes out what the walk found gone. Returns how many tracks went, or -1
 // when it would not.
 //
@@ -6297,7 +6568,8 @@ static int update_take_out(const walk_t *w) {
 		return 0;
 	}
 	pthread_mutex_lock(&db_lock);
-	int total = count_rows("SELECT COUNT(*) FROM MEDIA_TABLE");
+	// With two cards, of this one: the other's tracks do not make it whole.
+	int total = second_root[0] ? rows_under(scan_root) : count_rows("SELECT COUNT(*) FROM MEDIA_TABLE");
 	int going = walk_gone_rows(w);
 	if (going > 0 && going >= total) {
 		printf("library: none of the %d indexed files under %s was found; leaving the index alone\n", total, scan_root);
@@ -6486,6 +6758,117 @@ static int update_index(const namelist_t *files, bool replace) {
 static library_update_event_t update_outcome;
 static int update_added, update_removed, update_replaced;
 
+// What a Detect changes run has done so far, over both cards.
+typedef struct {
+	int removed, replaced, folders_noted;
+	bool reading;
+} update_tally_t;
+
+// One card's walk, the one at scan_root. False when it could not be read.
+static bool update_root(update_tally_t *t) {
+	bool read = true;
+	while (!scan_cancel) {
+		walk_t walk;
+		walk_init(&walk);
+		bool retag_walk = rules.retagged && forced_folders.count == 0 && retag_index_build();
+		if (forced_folders.count > 0) {
+			for (int i = 0; i < forced_folders.count && !scan_cancel && !walk.full; i++) {
+				const char *folder = forced_folders.names[i];
+				if (second_root[0] && !under_root(folder, scan_root)) {
+					continue; // the other card's turn
+				}
+				struct stat st;
+				if (stat(folder, &st) != 0 || !S_ISDIR(st.st_mode)) {
+					namelist_add(&walk.gone_folders, folder); // and its rows with it
+				} else {
+					update_folder(folder, folder_depth(folder), &walk);
+				}
+			}
+		} else {
+			update_folder(scan_root, 0, &walk);
+		}
+		if (walk.root_failed) {
+			printf("library: %s cannot be read; nothing looked at\n", scan_root);
+			read = false;
+			walk_free(&walk);
+			break;
+		}
+		if ((forced_folders.count > 0 || (rules.retagged && !retag_walk)) && !scan_cancel) {
+			update_retagged(&walk);
+		} else if (retag_walk && retag_changed > 0) {
+			printf("library: %d indexed file(s) changed since they were read\n", retag_changed);
+		}
+		retag_index_free();
+		// A walk that saw an empty card is not written down either, or the
+		// next one would take the empty card for the one to compare against.
+		bool refused = false;
+		if (!scan_cancel) {
+			int went = update_take_out(&walk);
+			refused = went < 0;
+			t->removed += went > 0 ? went : 0;
+		}
+
+		if (walk_pending(&walk) > 0 && !scan_cancel) {
+			printf("library: %d new file(s) and %d changed one(s) to read\n", walk.found.count, walk.reread.count);
+			if (!t->reading && update_listener) {
+				update_listener(LIBRARY_UPDATE_ADDING, walk.found.count, 0, walk.reread.count);
+			}
+			t->reading = true;
+
+			pthread_mutex_lock(&db_lock);
+			if (!exec("BEGIN")) {
+				scan_db_failed = true;
+				scan_cancel = true;
+			}
+			pthread_mutex_unlock(&db_lock);
+
+			if (!scan_cancel) {
+				t->replaced += update_index(&walk.reread, true);
+				update_index(&walk.found, false);
+			}
+
+			pthread_mutex_lock(&db_lock);
+			exec(scan_db_failed ? "ROLLBACK" : "COMMIT");
+			pthread_mutex_unlock(&db_lock);
+		}
+
+		// A full list means the walk stopped early; once more for the rest.
+		// The folders are written down only after a walk that went everywhere,
+		// with what it found read in.
+		bool more = walk.full && !refused;
+		if (!more && !refused && !scan_cancel && !scan_db_failed) {
+			pthread_mutex_lock(&db_lock);
+			if (exec("BEGIN")) {
+				for (int i = 0; i < walk.note_count; i++) {
+					folder_mark(walk.notes[i].path, walk.notes[i].mtime, &walk.notes[i].sig);
+				}
+				exec("COMMIT");
+				t->folders_noted += walk.note_count;
+			}
+			pthread_mutex_unlock(&db_lock);
+		}
+		walk_free(&walk);
+		if (!more) {
+			break;
+		}
+	}
+	return read;
+}
+
+// Whether the run has anything to do on the card at scan_root: always, but for
+// folders read again that are all on the other one.
+static bool update_root_wanted(void) {
+	if (!second_root[0] || forced_folders.count == 0) {
+		return true;
+	}
+	for (int i = 0; i < forced_folders.count; i++) {
+		if (under_root(forced_folders.names[i], scan_root)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static void update_run(void) {
 	uint32_t started_ms = now_ms();
 	if (forced_folders.count > 0) {
@@ -6507,92 +6890,19 @@ static void update_run(void) {
 	pthread_mutex_unlock(&db_lock);
 
 	int before = library_track_count();
-	int removed = 0, replaced = 0;
-	bool reading = false;
-	int folders_noted = 0;
-	while (!scan_cancel) {
-		walk_t walk;
-		walk_init(&walk);
-		bool retag_walk = rules.retagged && forced_folders.count == 0 && retag_index_build();
-		if (forced_folders.count > 0) {
-			for (int i = 0; i < forced_folders.count && !scan_cancel && !walk.full; i++) {
-				const char *folder = forced_folders.names[i];
-				struct stat st;
-				if (stat(folder, &st) != 0 || !S_ISDIR(st.st_mode)) {
-					namelist_add(&walk.gone_folders, folder); // and its rows with it
-				} else {
-					update_folder(folder, folder_depth(folder), &walk);
-				}
-			}
-		} else {
-			update_folder(scan_root, 0, &walk);
-		}
-		if (walk.root_failed) {
-			printf("library: %s cannot be read; nothing looked at\n", scan_root);
-			walk_free(&walk);
-			break;
-		}
-		if ((forced_folders.count > 0 || (rules.retagged && !retag_walk)) && !scan_cancel) {
-			update_retagged(&walk);
-		} else if (retag_walk && retag_changed > 0) {
-			printf("library: %d indexed file(s) changed since they were read\n", retag_changed);
-		}
-		retag_index_free();
-		// A walk that saw an empty card is not written down either, or the
-		// next one would take the empty card for the one to compare against.
-		bool refused = false;
-		if (!scan_cancel) {
-			int went = update_take_out(&walk);
-			refused = went < 0;
-			removed += went > 0 ? went : 0;
-		}
-
-		if (walk_pending(&walk) > 0 && !scan_cancel) {
-			printf("library: %d new file(s) and %d changed one(s) to read\n", walk.found.count, walk.reread.count);
-			if (!reading && update_listener) {
-				update_listener(LIBRARY_UPDATE_ADDING, walk.found.count, 0, walk.reread.count);
-			}
-			reading = true;
-
-			pthread_mutex_lock(&db_lock);
-			if (!exec("BEGIN")) {
-				scan_db_failed = true;
-				scan_cancel = true;
-			}
-			pthread_mutex_unlock(&db_lock);
-
-			if (!scan_cancel) {
-				replaced += update_index(&walk.reread, true);
-				update_index(&walk.found, false);
-			}
-
-			pthread_mutex_lock(&db_lock);
-			exec(scan_db_failed ? "ROLLBACK" : "COMMIT");
-			pthread_mutex_unlock(&db_lock);
-		}
-
-		// A full list means the walk stopped early; once more for the rest.
-		// The folders are written down only after a walk that went everywhere,
-		// with what it found read in.
-		bool more = walk.full && !refused;
-		if (!more && !refused && !scan_cancel && !scan_db_failed) {
-			pthread_mutex_lock(&db_lock);
-			if (exec("BEGIN")) {
-				for (int i = 0; i < walk.note_count; i++) {
-					folder_mark(walk.notes[i].path, walk.notes[i].mtime, &walk.notes[i].sig);
-				}
-				exec("COMMIT");
-				folders_noted = walk.note_count;
-			}
-			pthread_mutex_unlock(&db_lock);
-		}
-		walk_free(&walk);
-		if (!more) {
-			break;
-		}
+	update_tally_t tally = {0};
+	if (update_root_wanted()) {
+		update_root(&tally);
 	}
+	if (!scan_cancel && second_begin()) {
+		if (update_root_wanted()) {
+			second_walked = update_root(&tally) && !scan_cancel;
+		}
+		second_end();
+	}
+	int removed = tally.removed, replaced = tally.replaced, folders_noted = tally.folders_noted;
 
-	bool changed = reading || removed > 0;
+	bool changed = tally.reading || removed > 0;
 	if (changed && rules.join_albums && !scan_db_failed) {
 		char sql[160];
 		snprintf(sql, sizeof(sql), "SELECT DISTINCT album FROM MEDIA_TABLE WHERE id > %d AND album <> ''", scan_id_base);
@@ -6612,11 +6922,7 @@ static void update_run(void) {
 		}
 		prune_names();
 		links_check();
-		exec("DELETE FROM COUNT_TABLE");
-		char sql[128];
-		snprintf(sql, sizeof(sql), "INSERT INTO COUNT_TABLE(cn) VALUES(%d)",
-				 count_rows("SELECT COUNT(*) FROM MEDIA_TABLE"));
-		exec(sql);
+		count_put(count_rows("SELECT COUNT(*) FROM MEDIA_TABLE"));
 		// The open lists hold the row ids they were built over: the new rows
 		// are not among them, and the removed ones still are.
 		bump_generation(GEN_MEDIA);
@@ -6842,6 +7148,8 @@ static bool scan_launch(const char *root, scan_mode_t mode) {
 	scan_folders_load();
 	rules_load(&rules);
 	scan_mode = mode;
+	on_second = false;
+	second_walked = false;
 	scan_id_base = 0;
 	scan_found = 0;
 	scan_cancel = false;
@@ -6895,6 +7203,27 @@ bool library_clear(void) {
 	pthread_mutex_unlock(&db_lock);
 	printf("library: %s\n", ok ? "cleared" : "not cleared: the database refused; left as it was");
 	return ok;
+}
+
+void library_set_second_root(const char *root) {
+	if (scan_running) {
+		return; // set before the first run and left
+	}
+	snprintf(second_root, sizeof(second_root), "%s", root ? root : "");
+}
+
+void library_set_away_root(const char *root) {
+	pthread_mutex_lock(&db_lock);
+	away_where[0] = '\0';
+	if (root && root[0] && strlen(root) < 256) {
+		// '0' is the character after '/'.
+		sqlite3_snprintf(sizeof(away_where), away_where,
+						 " WHERE NOT (path >= '%q/' AND path < '%q0' AND NOT EXISTS"
+						 "(SELECT 1 FROM MEDIA_TABLE m WHERE m.path = FAVOURITES.path))",
+						 root, root);
+	}
+	bump_generation(GEN_FAVOURITES);
+	pthread_mutex_unlock(&db_lock);
 }
 
 bool library_scan_start(const char *root) {

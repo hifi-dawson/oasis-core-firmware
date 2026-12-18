@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #endif
 #include "oasis_presets.h"
+#include "name_order.h"
 #include "ws_json.h"
 
 #include <dirent.h>
@@ -503,7 +504,7 @@ bool oasis_presets_peq_filters(const char *path, int *used, int *total) {
 typedef struct {
     char name[104];
 } Name;
-static int name_order(const void *a, const void *b) { return strcasecmp(((const Name *)a)->name, ((const Name *)b)->name); }
+static int preset_order(const void *a, const void *b) { return name_order(((const Name *)a)->name, ((const Name *)b)->name); }
 
 /* A preset as the sync names it: its file's name less ".txt" and less AutoEq's " ParametricEQ" (the PEQ folder) or
  * " GraphicEQ" (the EQ folder), as the Presets pages show it and every app's import names it. */
@@ -514,10 +515,9 @@ typedef struct {
 } Listed;
 static int listed_order(const void *a, const void *b) {
     const Listed *x = a, *y = b;
-    /* The pages' order: by the file's own name less ".txt", without case. */
-    size_t nx = strlen(x->file) - 4, ny = strlen(y->file) - 4, n = nx < ny ? nx : ny;
-    int c = strncasecmp(x->file, y->file, n);
-    return c ? c : nx < ny ? -1 : nx > ny ? 1 : strcmp(x->file, y->file);
+    /* The pages' order: by the file's own name less ".txt", without case, numbers as numbers (D412). */
+    int c = name_order_n(x->file, strlen(x->file) - 4, y->file, strlen(y->file) - 4);
+    return c ? c : strcmp(x->file, y->file);
 }
 /* The presets of a kind's folder as the sync lists them, in the pages' order; how many (at most max). Two files whose
  * names share a key once shown ("X.txt" and "X ParametricEQ.txt") are one preset to a computer: the first the page
@@ -876,7 +876,7 @@ int oasis_presets_eq_list(const char *data, char (*names)[OASIS_PRESETS_NAME], i
     closedir(d);
     if (!all)
         return 0;
-    qsort(all, (size_t)n, sizeof(Name), name_order);
+    qsort(all, (size_t)n, sizeof(Name), preset_order);
     int kept = n < max ? n : max;
     for (int i = 0; i < kept; i++)
         memcpy(names[i], all[i].name, OASIS_PRESETS_NAME);

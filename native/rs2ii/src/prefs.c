@@ -1,5 +1,6 @@
 /* Oasis's preferences on the card. See prefs.h. */
 #include "prefs.h"
+#include "second_card.h"
 #include "lib.h"
 #include "update_online.h"
 #include <fcntl.h>
@@ -36,18 +37,45 @@ static int put_list(char *out, size_t size, int at, const char *name, const int 
     return put(out, size, at, "\n");
 }
 bool prefs_pins_apart;
+/* Pins of a second card that is out (D411): not found, they are not on Home, and are written back where they were
+ * among the others, for when it is in. */
+#define PIN_LINE 620
+static struct {
+    int at; /* how many pins come before it */
+    char line[PIN_LINE];
+} pins_out[PIN_MAX];
+static int pins_out_count;
+/* A pin that may be of a card that is out: an album or an artist, which are known by name, or a song on it. */
+static bool pin_may_be_out(ItemType type, const char *key) {
+    return lib->second_waiting && lib->second_waiting() &&
+           (type == ITEM_ALBUM || type == ITEM_ARTIST ||
+            (type == ITEM_TRACK && !strncmp(key, SECOND_CARD_ROOT "/", sizeof(SECOND_CARD_ROOT))));
+}
+static int put_pins_out(char *out, size_t size, int at, int place, int *next) {
+    for (; *next < pins_out_count && (place < 0 || pins_out[*next].at <= place + *next); (*next)++)
+        at = put(out, size, at, "pin=%s\n", pins_out[*next].line);
+    return at;
+}
 static int put_pins(const Model *m, char *out, size_t size, int at) {
+    int next = 0;
     for (int i = 0; i < m->pin_count; i++) {
         char key[600];
+        at = put_pins_out(out, size, at, i, &next);
         if (m->pins[i].type >= ITEM_ALBUM && m->pins[i].type <= ITEM_EPISODE &&
             lib->item_key(m->pins[i], key, sizeof(key)) && !strchr(key, '\n'))
             at = put(out, size, at, "pin=%s:%s\n", TYPES[m->pins[i].type], key);
     }
-    return at;
+    return put_pins_out(out, size, at, -1, &next);
 }
 int prefs_write_pins(const Model *m, char *out, size_t size) {
     out[0] = 0;
-    return put_pins(m, out, size, 0);
+    int n = put_pins(m, out, size, 0);
+    if (n < 0 && pins_out_count) { /* no room for all: Home's own are the ones kept */
+        pins_out_count = 0;
+        out[0] = 0;
+        n = put_pins(m, out, size, 0);
+    }
+    return n;
 }
 int prefs_write(const Model *m, char *out, size_t size) {
     int at = put(out, size, 0, "version=%d\n", PREFS_VERSION);
@@ -65,7 +93,7 @@ int prefs_write(const Model *m, char *out, size_t size) {
                  {"backup_library", m->backup_library}, {"backup_daily", m->backup_daily},
                  {"playlist_files", m->playlist_files}, {"files_own", m->files_own}, {"files_extras", m->files_extras},
                  {"flow_all", m->flow_all},           {"flow_artist", m->flow_artist},
-                 {"flow_immersive", m->flow_immersive},
+                 {"flow_immersive", m->flow_immersive}, {"flow_slider", m->flow_slider},
                  {"day", m->day},                     {"black", m->black},
                  {"theme_auto", m->theme_auto},
                  {"album_color", m->album_color},     {"pins_tip_gone", m->pins_tip_gone},
@@ -164,6 +192,7 @@ static void read_line(Model *m, char *line, bool *pins_cleared) {
                  : !strcmp(name, "flow_all")       ? &m->flow_all
                  : !strcmp(name, "flow_artist")    ? &m->flow_artist
                  : !strcmp(name, "flow_immersive") ? &m->flow_immersive
+                 : !strcmp(name, "flow_slider")    ? &m->flow_slider
                  : !strcmp(name, "day")            ? &m->day
                  : !strcmp(name, "black")          ? &m->black
                  : !strcmp(name, "theme_auto")     ? &m->theme_auto
@@ -275,6 +304,7 @@ static void read_line(Model *m, char *line, bool *pins_cleared) {
     else if (!strcmp(name, "pin")) {
         if (!*pins_cleared) { /* the file's pins replace the defaults */
             m->pin_count = 0;
+            pins_out_count = 0;
             *pins_cleared = true;
         }
         const char *colon = strchr(v, ':');
@@ -283,6 +313,10 @@ static void read_line(Model *m, char *line, bool *pins_cleared) {
                 int id = lib->item_from_key((ItemType)t, colon + 1);
                 if (id >= 0)
                     m->pins[m->pin_count++] = (Item){(ItemType)t, id};
+                else if (pin_may_be_out((ItemType)t, colon + 1) && pins_out_count < PIN_MAX && strlen(v) < PIN_LINE) {
+                    pins_out[pins_out_count].at = m->pin_count + pins_out_count;
+                    snprintf(pins_out[pins_out_count++].line, PIN_LINE, "%s", v);
+                }
             }
     }
 }

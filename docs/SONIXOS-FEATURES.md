@@ -19,7 +19,7 @@ Marked "in force" where the setting already applies in Oasis at the value SonixO
 | Channel balance | | Built (D114) |
 | Auto power-off | When idle and not playing | Built (D114) |
 | System details | Device, serial number, firmware and system versions, card size and state | Built (D115) |
-| Second card slot's state | Shown with the system details | Built (D115) |
+| Second card slot's state | Shown with the system details | Built (D115); its music too, which SonixOS does not read (D411) |
 | Factory reset | Oasis's settings, keeping music, library, volume and the time | Built (D115) |
 | Screenshots | A choice for the Fn slider, for testing | Built (D115) |
 | Log to the card | For testing | Built (D115) |

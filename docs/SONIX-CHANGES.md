@@ -2,7 +2,7 @@
 
 `sonix-player/` and `sonix-packer/` are [Sonix Player](https://github.com/Tartarus6/sonix-player), by M4ttiA and contributors, under the GNU General Public License, version 3. Each starts from the upstream commit named below and was changed for the players Oasis Core runs on and for Oasis Core. These are the files changed, with lines added and taken out.
 
-## `sonix-player/`, as of `fc7e363`, last changed 2026-12-17
+## `sonix-player/`, as of `edc7aaf`, last changed 2026-12-18
 
 From upstream `3f72a85` (2026-10-26).
 
@@ -214,8 +214,11 @@ From upstream `3f72a85` (2026-10-26).
 | 0 | 114 | `sonix-player/src/system/gearboy/gearboy.h` |
 | 12 | 9 | `sonix-player/src/system/input/keymap.c` |
 | 19 | 0 | `sonix-player/src/system/input/keymap.h` |
-| 276 | 20 | `sonix-player/src/system/library/library.c` |
-| 33 | 0 | `sonix-player/src/system/library/library.h` |
+| 1 | 1 | `sonix-player/src/system/library/folderorder.c` |
+| 683 | 98 | `sonix-player/src/system/library/library.c` |
+| 55 | 2 | `sonix-player/src/system/library/library.h` |
+| 19 | 3 | `sonix-player/src/system/library/playlists.c` |
+| 5 | 0 | `sonix-player/src/system/library/playlists.h` |
 | 3 | 3 | `sonix-player/src/system/net/mdns.c` |
 | 2 | 2 | `sonix-player/src/system/net/mdns.h` |
 | 40 | 1 | `sonix-player/src/system/net/webcgi.c` |
@@ -225,6 +228,7 @@ From upstream `3f72a85` (2026-10-26).
 | 1 | 1 | `sonix-player/src/system/net/wifitransfer.h` |
 | 429 | 36 | `sonix-player/src/system/playback/device_state.c` |
 | 17 | 0 | `sonix-player/src/system/playback/device_state.h` |
+| 2 | 2 | `sonix-player/src/system/playback/playlist.c` |
 | 2 | 3 | `sonix-player/src/system/playback/sleeptimer.h` |
 | 1 | 1 | `sonix-player/src/system/remote/sonixlink.c` |
 | 10 | 2 | `sonix-player/src/system/streaming/podcastdl.c` |
