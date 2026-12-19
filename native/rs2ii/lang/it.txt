@@ -1610,3 +1610,4 @@
 1678=Se un luogo cambia la sua ora legale, un aggiornamento di Oasis Core porta le nuove date.
 1679=Cursore delle buste
 1680=In basso, per scorrere velocemente gli album
+1681=Il Wi-Fi è spento mentre un telefono suona qui, perché può interrompere il suono. Torna quando esci da questa pagina.

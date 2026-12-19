@@ -4,6 +4,8 @@
 #include "wireless.h"
 #include "update_online_sonix.h"
 #include "bt_radio.h"
+#include "wifi_rest.h"
+#include "wifi_sync.h"
 #include "fds.h"
 #include "device.h"
 #include <errno.h>
@@ -69,8 +71,11 @@ static void wifi_radio_wake(void) {
     else if (r == BT_RADIO_FAILED)
         printf("OASIS_WIRELESS the radio's switch left blocked for Wi-Fi: %s\n", why);
 }
+static bool receiving;     /* the receiver's page is open (bt_receive) */
+static WifiRest wifi_rest; /* Wi-Fi down while a phone plays here (D420) */
 /* Each switch on starts daemons that outlive Oasis: nothing of its files goes with them (D160). */
 static void set_on(bool on) {
+    wifi_rest_chosen(&wifi_rest, receiving);
     fds_kept_from_children();
     if (on)
         wifi_radio_wake();
@@ -152,8 +157,27 @@ static int bt_done(char *name, int size) {
 }
 /* The receiver, as SonixOS's receiver page drives it (btreceiverpage.c): the sink profile only while it is open; the stream started when a sender has connected, and not again for
  * the same one after an error, or a failing stream would restart every half second. */
-static bool receiving;
 static char started_for[OASIS_BT_MAC];
+/* Wi-Fi down while a phone plays here, where the player's row asks for it, and back as the page is left (D420). As
+ * standby takes it down, not as the user's choice: a restart in between finds it on. */
+static WifiRestNow wifi_rest_now(void) {
+    return (WifiRestNow){.receiving = receiving, .active = btreceiver_is_active(), .on = wifi_get_enabled(), .busy = wifi_busy(),
+                         .held = wifi_sync_holds()};
+}
+static void wifi_rest_tick(void) {
+    if (!oasis_wifi || !oasis_device()->wifi_rests_receiving)
+        return;
+    WifiRestNow now = wifi_rest_now();
+    int what = wifi_rest_step(&wifi_rest, &now);
+    if (what == WIFI_REST_LEAVE)
+        return;
+    printf("OASIS_WIRELESS Wi-Fi %s\n", what == WIFI_REST_DOWN ? "rests: a phone plays here" : "back: the receiver is closed");
+    if (what == WIFI_REST_UP) {
+        fds_kept_from_children(); /* D160 */
+        wifi_radio_wake();
+    }
+    wifi_set_enabled_transient(what == WIFI_REST_UP);
+}
 static void bt_receive(bool on) {
     if (on == receiving)
         return;
@@ -162,8 +186,10 @@ static void bt_receive(bool on) {
     if (!on)
         btreceiver_stop();
     bluetooth_set_receiver_profile(on);
+    wifi_rest_tick();
 }
 static void bt_receive_tick(void) {
+    wifi_rest_tick();
     if (!receiving || btreceiver_is_active())
         return;
     char mac[OASIS_BT_MAC];
@@ -198,6 +224,7 @@ static void bt_receiver(OasisBtReceiver *out) {
     btreceiver_get_state(&st);
     *out = (OasisBtReceiver){.on = receiving, .ready = bt_receiver_ready(), .active = st.active, .streaming = st.streaming,
                              .playing = bluetooth_receiver_playing(), .rate = st.sample_rate, .bits = st.bits,
+                             .wifi_rests = wifi_rest.resting,
                              .serial = btreceiver_serial() + bluetooth_devices_serial() + bluetooth_receiver_stream_serial()};
     snprintf(out->codec, sizeof(out->codec), "%s", st.codec);
     snprintf(out->error, sizeof(out->error), "%s", st.error);
@@ -574,13 +601,19 @@ bool oasis_wifi_keep_up;
 void oasis_wireless_park(bool parked) {
     if (!parked)
         fds_kept_from_children(); /* the radios back, their daemons started again (D160) */
-    if (oasis_wifi && parked && !oasis_wifi_keep_up && wifi_get_enabled() && !wifi_busy() && !wifi_scan_running() && !wifi_in_use()) {
+    /* Not under a phone playing here, where its row rests Wi-Fi for that: joining again breaks its sound up (D420). */
+    bool rests = oasis_device()->wifi_rests_receiving;
+    WifiRestNow now = rests ? wifi_rest_now() : (WifiRestNow){0};
+    if (oasis_wifi && parked && !oasis_wifi_keep_up && wifi_get_enabled() && !wifi_busy() && !wifi_scan_running() && !wifi_in_use() &&
+        (!rests || wifi_rest_may_park(&now))) {
         wifi_set_enabled_transient(false);
         wifi_parked = true;
     } else if (oasis_wifi && !parked && wifi_parked) {
         wifi_parked = false;
-        wifi_radio_wake(); /* the sleep rested the chip with Wi-Fi off: unblock before it is powered again (D332) */
-        wifi_set_enabled_transient(true);
+        if (!rests || wifi_rest_unpark(&wifi_rest, &now)) {
+            wifi_radio_wake(); /* the sleep rested the chip with Wi-Fi off: unblock before it is powered again (D332) */
+            wifi_set_enabled_transient(true);
+        }
     }
     if (oasis_bt && parked && bluetooth_get_enabled() && !bluetooth_busy() && !bluetooth_scan_running() &&
         !bluetooth_audio_active() && !bluetooth_connected_device(NULL)) {

@@ -20967,6 +20967,120 @@ static void test_device(const char *name) {
     if (lv_display_get_vertical_resolution(NULL) != SCREEN_H || lv_display_get_horizontal_resolution(NULL) != SCREEN_W)
         lv_display_set_resolution(lv_display_get_default(), SCREEN_W, SCREEN_H);
 }
+/* The phone's controls on the receiver's page: Previous, Play, Next from left to right, Play in the card's middle and the
+ * others as far from it on either side, inside the card and clear of one another, at every width (D421). */
+static void receiver_controls_test(void (*capture)(const char *)) {
+    static const char *const PLAYERS[] = {"RS2 II", "R3 Pro II", "M1 Plus", "V1", "AP80 Pro Max"};
+    const OasisBtOps *kept_bt = oasis_bt;
+    bool kept_large = oasis.large_controls;
+    oasis_bt_demo_reset();
+    oasis_bt = &oasis_bt_demo;
+    for (size_t i = 0; i < 2 * sizeof(PLAYERS) / sizeof(PLAYERS[0]); i++) {
+        test_device(PLAYERS[i / 2]);
+        oasis.large_controls = i % 2;
+        depth = 0;
+        route = (Route){BT_PAGE, -1, 0, 0, 0};
+        render();
+        oasis_bt_demo_receiver(BT_RX_READY, true);
+        action(A_BT_RECEIVER, 0);
+        for (int f = 0; f < 4; f++)
+            oasis_update(38);
+        render();
+        lv_obj_update_layout(root);
+        static const char *const NAMES[] = {"Previous", "Pause", "Next"};
+        int x[3], y[3], w = 0, card = 0;
+        for (int b = 0; b < 3; b++) {
+            lv_obj_t *name = find_text(body, NAMES[b]);
+            assert(name);
+            lv_obj_t *o = lv_obj_get_parent(name);
+            x[b] = lv_obj_get_x(o), y[b] = lv_obj_get_y(o), w = lv_obj_get_width(o), card = lv_obj_get_width(lv_obj_get_parent(o));
+        }
+        printf("OASIS_RX_CONTROLS %s card=%d x=%d,%d,%d w=%d\n", PLAYERS[i / 2], card, x[0], x[1], x[2], w);
+        assert(x[0] >= 8 && x[0] + w < x[1] && x[1] + w < x[2] && x[2] + w <= card - 8 && y[0] == y[1] && y[1] == y[2]);
+        assert(abs(2 * x[1] + w - card) <= 1 && x[1] - x[0] == x[2] - x[1]);
+        if (!strcmp(PLAYERS[i / 2], "V1") && i % 2 == 0)
+            capture("v1-bt-receiver.ppm");
+        action(A_BACK, 0);
+        oasis_update(38);
+    }
+    oasis.large_controls = kept_large;
+    oasis_bt_demo_reset();
+    oasis_bt = kept_bt;
+    notice[0] = 0;
+    puts("OASIS_RX_CONTROLS_OK");
+}
+/* Wi-Fi rests while a phone plays here, on the AP80 Pro Max alone (D420): down with the phone's sound and not for the
+ * page by itself, said on the page, back as it is left, and left on where it is switched on by hand meanwhile. */
+static const char WIFI_RESTS_WORDS[] = "Wi-Fi is off while a phone plays here, as it can make the sound break up. It comes back when you leave this page.";
+static bool wifi_is_on(void) {
+    OasisWifi w;
+    oasis_wifi->get(&w);
+    return w.on;
+}
+static void wifi_rests_test(void (*capture)(const char *)) {
+    const OasisWifiOps *kept_wifi = oasis_wifi;
+    const OasisBtOps *kept_bt = oasis_bt;
+    oasis_wifi_demo_reset();
+    oasis_bt_demo_reset();
+    oasis_wifi = &oasis_wifi_demo;
+    oasis_bt = &oasis_bt_demo;
+    oasis_wifi->set_on(true);
+    for (int player = 0; player < 2; player++) {
+        bool rests = player == 1;
+        test_device(rests ? "AP80 Pro Max" : "R1");
+        assert(oasis_device()->wifi_rests_receiving == rests);
+        depth = 0;
+        route = (Route){BT_PAGE, -1, 0, 0, 0};
+        render();
+        oasis_bt_demo_receiver(BT_RX_READY, false); /* open, with no phone: Wi-Fi as it was */
+        action(A_BT_RECEIVER, 0);
+        for (int i = 0; i < 4; i++)
+            oasis_update(38);
+        assert(route.page == BT_RECEIVER && wifi_is_on() && !find_text(root, WIFI_RESTS_WORDS));
+        oasis_bt_demo_receiver(BT_RX_READY, true); /* a phone plays */
+        for (int i = 0; i < 4; i++)
+            oasis_update(38);
+        assert(find_text(root, "Teardrop") && wifi_is_on() == !rests && !find_text(root, WIFI_RESTS_WORDS) == !rests);
+        if (rests) {
+            capture("ap80-bt-receiver-wifi-rests.ppm");
+            for (int l = 0; getenv("OASIS_TEST_ALL_WORDS") && l < WORD_LANGUAGE_COUNT; l++) {
+                word_language = &WORD_LANGUAGES[l];
+                render();
+                lv_obj_update_layout(root);
+                assert(strcmp(T(WIFI_RESTS_WORDS), WIFI_RESTS_WORDS) && !cut_labels(body, "Wi-Fi resting"));
+            }
+            word_language = NULL;
+            render();
+        }
+        action(A_BACK, 0);
+        oasis_update(38);
+        assert(route.page == BT_PAGE && wifi_is_on()); /* back by itself */
+    }
+    action(A_BT_RECEIVER, 0); /* again, and switched on by hand: it stays on, and the page says nothing */
+    for (int i = 0; i < 4; i++)
+        oasis_update(38);
+    assert(!wifi_is_on());
+    action(A_WIFI_SWITCH, 0);
+    for (int i = 0; i < 4; i++)
+        oasis_update(38);
+    assert(route.page == BT_RECEIVER && wifi_is_on() && !find_text(root, WIFI_RESTS_WORDS) && find_text(root, "Teardrop"));
+    action(A_BACK, 0);
+    oasis_update(38);
+    assert(wifi_is_on());
+    oasis_wifi->set_on(false); /* off by the user's own choice: not switched on as the page is left */
+    action(A_BT_RECEIVER, 0);
+    for (int i = 0; i < 4; i++)
+        oasis_update(38);
+    action(A_BACK, 0);
+    oasis_update(38);
+    assert(!wifi_is_on());
+    oasis_bt_demo_reset();
+    oasis_wifi_demo_reset();
+    oasis_wifi = kept_wifi;
+    oasis_bt = kept_bt;
+    notice[0] = 0;
+    puts("OASIS_WIFI_RESTS_OK");
+}
 /* What a shorter screen's page draws past its foot (D201), as narrow_overflow_in() the right edge: only what the
  * screen itself would cut, so nothing inside a box that scrolls or clips, the page's body among them, which runs on
  * downwards by design. */
@@ -30461,6 +30575,9 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(!words_fit("Audioslave", 128, title_font) && words_fit("Audioslave", 128, bold));
         assert(beside_font("Audioslave", 128) == bold && beside_font("Abbey Road", 128) == title_font);
         assert(beside_font("Audioslave", 248) == title_font);
+        receiver_controls_test(capture);
+        wifi_rests_test(capture);
+        depth = 0;
         static const struct {
             int page, id;
             const char *name;

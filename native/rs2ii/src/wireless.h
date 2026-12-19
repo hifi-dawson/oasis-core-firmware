@@ -97,6 +97,7 @@ typedef struct {
     unsigned rate, bits;
     char error[128];
     char title[128], artist[128], album[128]; /* what the phone says it is playing, "" when it says nothing */
+    bool wifi_rests;  /* Wi-Fi is down for the sound's sake, until the page is left (D420) */
     unsigned serial;  /* moves on every change, the track's included */
 } OasisBtReceiver;
 

@@ -223,7 +223,7 @@ static bool rx_same(const RxLook *a, const RxLook *b) {
     const OasisBtReceiver *p = &a->r, *q = &b->r;
     if (a->on != b->on || strcmp(a->local_name, b->local_name) || a->codec_count != b->codec_count ||
         a->phone_count != b->phone_count || p->ready != q->ready || p->active != q->active || p->streaming != q->streaming ||
-        p->playing != q->playing || p->rate != q->rate || strcmp(p->sender, q->sender) || strcmp(p->codec, q->codec) ||
+        p->playing != q->playing || p->rate != q->rate || p->wifi_rests != q->wifi_rests || strcmp(p->sender, q->sender) || strcmp(p->codec, q->codec) ||
         strcmp(p->error, q->error) || strcmp(p->title, q->title) || strcmp(p->artist, q->artist) || strcmp(p->album, q->album))
         return false;
     for (int i = 0; i < a->codec_count; i++)
@@ -309,14 +309,19 @@ static void bt_receiver_page(void) {
             label(card, r.streaming ? T("Playing") : T("Paused on the phone"), 20, y, (392 - WD), small, muted);
             y += 30;
         }
-        /* The phone's own controls, which is where the music is. */
-        header_button(card, T("Previous"), IC_PREV, 104, y + 4, A_BT_RX_PREV, 0, true);
-        header_button(card, r.playing ? T("Pause") : T("Play"), r.playing ? IC_PAUSE : IC_PLAY, 190, y + 4, A_BT_RX_PLAY, 0, true);
-        header_button(card, T("Next"), IC_NEXT, (276 - WD), y + 4, A_BT_RX_NEXT, 0, true);
+        /* The phone's own controls, which is where the music is. Play in the card's middle, 52 across, and the others as far
+         * from it either side, closer on Pocket's card (D421): Next alone came in with a narrower screen, and at 360 was
+         * drawn between the other two. */
+        int middle = (432 - WD) / 2 - 26, apart = WD > 160 ? 68 : 86;
+        header_button(card, T("Previous"), IC_PREV, middle - apart, y + 4, A_BT_RX_PREV, 0, true);
+        header_button(card, r.playing ? T("Pause") : T("Play"), r.playing ? IC_PAUSE : IC_PLAY, middle, y + 4, A_BT_RX_PLAY, 0, true);
+        header_button(card, T("Next"), IC_NEXT, middle + apart, y + 4, A_BT_RX_NEXT, 0, true);
         y += 72;
     }
     lv_obj_set_height(card, y);
     y += 16;
+    if (r.wifi_rests) /* D420 */
+        y = note(T("Wi-Fi is off while a phone plays here, as it can make the sound break up. It comes back when you leave this page."), y) + 8;
     if (rx_shown.phone_count) { /* one that knows this player, asked to play here: its own Connect can find nothing to do */
         section(body, T("MY PHONES AND COMPUTERS"), y);
         Group g = group(body, y + 28);

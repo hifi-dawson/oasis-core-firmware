@@ -120,6 +120,8 @@ In SonixOS and not in Oasis. The user chose (November 2, 2026) to keep EQ, Files
 
 - Music picked on the player (D327): built and tested on the PC, 2026-12-02. To try on a player with Wi-Fi, at the user's word: pairing with a real library, the time a full card's record takes to read, a long list scrolled over Wi-Fi, and a sync asked for and taken in, end to end. Left out for now: covers on its pages, and one pairing for both sync and sharing.
 
+- **Covers in Files for files the library does not know (the user, December 18, 2026; not started, and not for now).** Files takes a row's cover from the library's cache alone (D406), so a file outside the music library keeps its icon: `Audiobooks`, `Podcasts`, a folder not chosen for music, a file not scanned yet. To add: for those rows only, the file's own picture, read off the main loop and only for rows on the screen, as SonixOS's folder browser does for every row (`browser.c`, `coverloader_request`, read at upstream `fe94fe7`). Rows the library knows stay as they are: the cache is the cheaper way, and it is what lets a one-album folder show its cover. Came up over issue 16 on the public firmware repository.
+
 ## The first beta and after it (the user, November 26, 2026)
 
 - **In the first beta (firmware):** the HiBy R1, the HiBy R3 Pro II, the Hidizs AP80 Pro Max and the Shanling M1 Plus; the RS2 II, as it is. The Surfans F28 is later and not a priority; the TempoTec Variations V1 is left out for now (D306).

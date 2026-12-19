@@ -140,6 +140,10 @@ typedef struct {
     /* A second card slot whose card is read as music beside the first's (D411): the MMC host it hangs from, NULL with
      * one slot. Format card and Check card never look at it. Set by name. */
     const char *second_host;
+    /* Wi-Fi off while a phone plays here over Bluetooth, and back as the receiver closes (wifi_rest.h, D420): the AP80
+     * Pro Max, whose one chip and aerial has both, measured on the user's unit. The other players with both radios have
+     * not been measured. Set by name. */
+    bool wifi_rests_receiving;
 } OasisDevice;
 /* STATUS_LIGHT_PLAIN: one plain LED, on or off by its brightness file, which Oasis writes itself: the F28's pwr_led,
  * as HiBy's own setting drives it (D273). STATUS_LIGHT_RGB: one colour, written by Oasis itself as the stock player

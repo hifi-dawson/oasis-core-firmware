@@ -1615,3 +1615,4 @@
 1678=Se um lugar mudar o horário de verão, uma atualização do Oasis Core traz as novas datas.
 1679=Controle dos envelopes
 1680=Embaixo, para percorrer os álbuns rapidamente
+1681=O Wi-Fi fica desligado enquanto um celular toca aqui, pois pode cortar o som. Ele volta quando você sai desta página.

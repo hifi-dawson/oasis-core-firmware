@@ -1678,3 +1678,4 @@ Daylight saving then changes by itself
 If a place changes its daylight saving, an update of Oasis Core brings the new dates.
 Sleeves slider
 Along the bottom, to move through the albums quickly
+Wi-Fi is off while a phone plays here, as it can make the sound break up. It comes back when you leave this page.

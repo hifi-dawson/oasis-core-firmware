@@ -1612,3 +1612,4 @@
 1678=Ändert ein Ort seine Sommerzeit, bringt ein Update von Oasis Core die neuen Termine.
 1679=Plattenhüllen-Regler
 1680=Unten, um schnell durch die Alben zu gehen
+1681=WLAN ist aus, während ein Telefon hier spielt, da es Tonaussetzer verursachen kann. Es kommt zurück, wenn du diese Seite verlässt.

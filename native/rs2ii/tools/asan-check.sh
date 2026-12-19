@@ -21,12 +21,14 @@ if [ ! -f "$OUT/liblvgl.a" ]; then
   ar rcs "$OUT/liblvgl.a" "$OUT"/obj/*.o
 fi
 gcc $CFLAGS -o "$OUT/oasis-asan" "$HERE"/src/main.c "$HERE"/src/ui.c "$HERE"/src/model.c "$HERE"/src/menu_art.c "$HERE"/src/lib_demo.c "$HERE"/src/flow.c "$HERE"/src/prefs.c "$HERE"/src/files.c "$HERE"/src/card_layout.c "$HERE"/src/clock_zone.c \
-  "$HERE"/src/display_lease.c "$HERE"/src/device.c "$HERE"/src/touch_pressure.c "$HERE"/src/wireless_demo.c "$HERE"/src/loudness.c "$HERE"/src/lib_tools.c "$HERE"/src/picks.c "$HERE"/src/ws_json.c "$OUT/liblvgl.a" $(pkg-config --libs freetype2) -lpthread -lm || exit 1
+  "$HERE"/src/display_lease.c "$HERE"/src/device.c "$HERE"/src/touch_pressure.c "$HERE"/src/wireless_demo.c "$HERE"/src/wifi_rest.c "$HERE"/src/loudness.c "$HERE"/src/lib_tools.c "$HERE"/src/picks.c "$HERE"/src/ws_json.c "$OUT/liblvgl.a" $(pkg-config --libs freetype2) -lpthread -lm || exit 1
 cp -r "$HERE/package/fonts" "$HERE/package/art" "$OUT/run/"
 cd "$OUT/run" && OASIS_TEST_ALL_WORDS=1 ASAN_OPTIONS=detect_leaks=0 timeout 300 "$OUT/oasis-asan" --offscreen-test > "$OUT/run.log" 2>&1
 rc=$?
 grep -A30 "ERROR: AddressSanitizer" "$OUT/run.log" | head -40
 grep -E "OASIS_UI_TEST_OK|OASIS_GESTURES_OK" "$OUT/run.log"
+# wifi_rest.c on its own (D420).
+gcc -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/wifi-rest-test.c" "$HERE/src/wifi_rest.c" -o "$OUT/wifi-rest-test" && "$OUT/wifi-rest-test" || rc=1
 # clock_ask.c on its own (D393).
 gcc -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/clock-ask-test.c" "$HERE/src/clock_ask.c" -o "$OUT/clock-ask-test" && "$OUT/clock-ask-test" || rc=1
 # clock_zone.c on its own (D410): every time zone against this computer's C library and tz database, and clock_place.c

@@ -3,6 +3,8 @@
  * never touches a radio. The demo build has no other, so it also holds the
  * pointer the pages read, NULL until a test sets it. */
 #include "wireless.h"
+#include "device.h"
+#include "wifi_rest.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -51,11 +53,24 @@ static int networks(OasisWifiNet *out, int max) {
     }
     return n;
 }
-static void set_on(bool on) {
+static WifiRest rest; /* as wireless_sonix.c has it (D420) */
+static OasisBtReceiver rx;
+static void radio_on(bool on) {
     now.on = on;
     now.state = on ? WIFI_ON : WIFI_OFF;
     now.ssid[0] = now.ip[0] = 0;
     now.serial++;
+}
+static void set_on(bool on) {
+    wifi_rest_chosen(&rest, rx.on);
+    radio_on(on);
+}
+static void rest_tick(void) {
+    if (!oasis_wifi || !oasis_device()->wifi_rests_receiving)
+        return;
+    int what = wifi_rest_step(&rest, &(WifiRestNow){.receiving = rx.on, .active = rx.active, .on = now.on});
+    if (what != WIFI_REST_LEAVE)
+        radio_on(what == WIFI_REST_UP);
 }
 static void scan(void) { now.serial++; }
 static void join(const char *ssid, const char *password) {
@@ -242,10 +257,10 @@ static int bt_done(char *name, int size) {
     return r;
 }
 /* The receiver's stand-in: a phone that connects as soon as the page lets it, and plays. */
-static OasisBtReceiver rx;
 static int rx_says = BT_RX_READY;
 static bool rx_phone = true;
 static void rx_reset(void) {
+    rest = (WifiRest){0};
     rx = (OasisBtReceiver){0};
     rx_says = BT_RX_READY;
     rx_phone = true;
@@ -277,8 +292,10 @@ void oasis_bt_demo_receiver_track(bool active, bool streaming, const char *title
 }
 static void rx_receive(bool on) {
     rx = (OasisBtReceiver){.on = on, .ready = on ? rx_says : BT_RX_OFF, .serial = rx.serial + 1};
+    rest_tick();
 }
 static void rx_tick(void) {
+    rest_tick();
     if (rx_ready() && rx_phone && !rx.active)
         rx_from("iPhone");
 }
@@ -293,7 +310,10 @@ static void rx_from(const char *name) {
     snprintf(rx.album, sizeof(rx.album), "Mezzanine");
     rx.serial++;
 }
-static void rx_get(OasisBtReceiver *out) { *out = rx; }
+static void rx_get(OasisBtReceiver *out) {
+    *out = rx;
+    out->wifi_rests = rest.resting;
+}
 static void rx_command(const char *member) {
     if (!strcmp(member, "Play") || !strcmp(member, "Pause"))
         rx.playing = rx.streaming = !strcmp(member, "Play");

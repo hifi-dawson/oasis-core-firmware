@@ -1607,3 +1607,4 @@
 1678=Když místo změní pravidla letního času, nová data přinese aktualizace Oasis Core.
 1679=Posuvník obalů
 1680=Dole, pro rychlý pohyb mezi alby
+1681=Když zde hraje telefon, je Wi-Fi vypnutá, protože může způsobovat výpadky zvuku. Po odchodu z této stránky se znovu zapne.

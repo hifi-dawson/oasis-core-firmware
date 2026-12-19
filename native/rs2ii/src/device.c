@@ -48,7 +48,7 @@ static const OasisDevice DEVICES[] = {
      * known not to need it. */
     {"Hidizs AP80 Pro Max", "AP80 Pro Max", "hyn_ts", 720, 1280, 359, 639, false, true, false, true, true, true, true, 640,
      "settings-ap80max", 360, 480, 60, "AP80 PRO MAX", .no_boot_logo = true, .usb_out_frees_gadget = true,
-     .hiby_os = true},
+     .hiby_os = true, .wifi_rests_receiving = true},
     /* Read on the user's unit, October 27 and 28, 2026, under the L1 and L2 launcher images (Sonix's M1PLUS.md), D200:
      * a 3.2" 320x480 panel on jzfb at 32 bits (XRGB8888), two pages. Goodix's gt9xx as "Goodix-CTP", which sends
      * positions as ABS_X and ABS_Y and the finger as ABS_PRESSURE alone, no BTN_TOUCH (session.c reads it so); its range

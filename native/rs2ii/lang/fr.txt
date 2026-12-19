@@ -1614,3 +1614,4 @@
 1678=Si un lieu change son heure d'été, une mise à jour d'Oasis Core apporte les nouvelles dates.
 1679=Curseur des jaquettes
 1680=En bas, pour parcourir vite les albums
+1681=Le Wi-Fi est coupé pendant qu'un téléphone joue ici, car il peut hacher le son. Il revient quand vous quittez cette page.

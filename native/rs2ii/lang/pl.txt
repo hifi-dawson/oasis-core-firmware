@@ -1608,3 +1608,4 @@
 1678=Gdy miejsce zmieni czas letni, nowe daty przyniesie aktualizacja Oasis Core.
 1679=Suwak kopert
 1680=Na dole, by szybko przechodzić między albumami
+1681=Wi-Fi jest wyłączone, gdy telefon gra tutaj, bo może przerywać dźwięk. Wróci po wyjściu z tej strony.

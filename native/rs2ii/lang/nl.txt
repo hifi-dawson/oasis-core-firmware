@@ -1600,3 +1600,4 @@
 1678=Als een plaats de zomertijd verandert, brengt een update van Oasis Core de nieuwe data.
 1679=Schuifregelaar platenhoezen
 1680=Onderaan, om snel door de albums te gaan
+1681=Wifi is uit terwijl een telefoon hier speelt, omdat het geluid erdoor kan haperen. Het komt terug als je deze pagina verlaat.
