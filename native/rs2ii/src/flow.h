@@ -16,7 +16,11 @@ typedef struct {
     const uint16_t *pixels; /* RGB565, `stride` pixels a row; NULL: none yet, a blank card */
     int w, h, stride;
     const uint8_t *packed; /* or, with no pixels, a picture flow_pack packed; w and h are FLOW_PACK_SIDE */
+    float wide, tall;      /* its shape where it keeps its own (flow_shares, D449); 0: a square */
 } FlowCover;
+/* A cover of w by h in its own shape (D449): how much of a square cover's width and height it stands in, the longer side
+ * all of it; both 1 within 1.5 % of square. */
+void flow_shares(int w, int h, float *wide, float *tall);
 
 /* A cover packed to a quarter of its pixels' room (D418), to be read from the card within a frame: blocks of 4x4, each
  * two colours and two bits a pixel for where between them it lies, as graphics processors keep their pictures. The
@@ -28,6 +32,8 @@ typedef struct {
 void flow_pack(const uint16_t *pixels, int stride, uint8_t out[FLOW_PACK_BYTES]);
 /* Column x of it, from the top. */
 void flow_unpack_column(const uint8_t *packed, int x, uint16_t out[FLOW_PACK_SIDE]);
+/* The whole of a picture drawn out to FLOW_PACK_SIDE both ways, to be packed: drawn, it has its own shape again. */
+void flow_stretch(const uint16_t *pixels, int w, int h, int stride, uint16_t out[FLOW_PACK_SIDE * FLOW_PACK_SIDE]);
 
 /* The row's shape for one picture size, worked out by flow_shape and tunable after. */
 typedef struct {
@@ -67,6 +73,19 @@ long flow_draw(const FlowShape *s, uint16_t *dst, float pos, int count, float fl
  * (0 facing, 1 edge on, the other way from flow_draw's flip, so that the two make one turn) and at `scale`
  * of its own size. Drawn over what is there, with no reflection. */
 long flow_draw_card(const FlowShape *s, uint16_t *dst, const FlowCover *card, int mid_y, float turn, float scale);
+/* A throw's feel (D441): how many seconds of the finger's speed it carries, the power of its slowing (it leaves at the
+ * finger's own speed, whatever the power), and the least and most it takes. */
+typedef struct {
+    float carry;
+    int power;
+    float least, most; /* seconds */
+} FlowThrow;
+extern const FlowThrow FLOW_THROW_NOW;    /* the one in use */
+extern const FlowThrow FLOW_THROW_BEFORE; /* the one before 2026-12-21: name it in flow_page.inc's flow_throw to have it back */
+#define FLOW_SPEED_MAX 36.0f              /* albums a second, however hard it is thrown */
+/* A throw at `speed` albums a second from `pos` on a row of `count`: the album it lands on, how long it takes, and its
+ * power. Hardly moving, or let go past an end: to the nearest album in 300 ms, slowing by the third power. */
+int flow_throw_plan(const FlowThrow *feel, float pos, float speed, int count, float *to, uint32_t *ms);
 /* Lets go of the scratch the drawing keeps between frames (a third of a megabyte). */
 void flow_release(void);
 /* The album whose cover is under (x, y) of the picture, -1 if none: what a tap there means. */

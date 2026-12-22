@@ -13,6 +13,7 @@ const char *const fn_names[FN_COUNT] = {"Nothing",     "Key lock",       "Screen
                                         "Screenshot",  "Volume up",      "Volume down"};
 void model_init(Model *m) {
     memset(m, 0, sizeof(*m));
+    m->queue_numbers = m->track_lengths = false; /* off at first in every Oasis Core product (D435); a saved choice stays */
     m->bottom_player = true;
     m->album_color = true;
     m->home_wall = true;
@@ -22,11 +23,14 @@ void model_init(Model *m) {
     m->artist_counts = true;
     m->album_genre = true;
     m->album_year = true;
+    m->track_numbers = true; /* as every Oasis Core product comes; a saved choice stays (D425) */
     m->standby = true;
     m->dark_lock_buttons = LOCK_WHEEL | LOCK_PLAY | LOCK_PREV | LOCK_NEXT;
     m->next_bar = true;
     m->album_unshuffles = true;
     m->skip_stays_paused = true;
+    m->artist_head = true; /* D447 */
+    m->track_opens = true; /* as it has always gone here (D443) */
     m->volume_touch = true;
     m->backup_library = m->backup_daily = true;
     m->playlist_files = true;
@@ -64,11 +68,11 @@ void model_init(Model *m) {
     m->music_count = sizeof(music) / sizeof(music[0]);
     m->book_speed = 1000;
     m->book_back = m->book_ahead = 30;
-    m->book_rewind = true;
+    m->book_rewind = 5;
     m->episode_speed = 1000;
     m->episode_back = 15;
     m->episode_ahead = 30;
-    m->episode_rewind = true;
+    m->episode_rewind = 5;
     m->scan_auto = true;     /* changes looked for when a session starts (D60) */
     m->scan_retagged = true; /* as Sonix's own default */
     memcpy(m->playlists, initial_playlists, sizeof(initial_playlists));
@@ -204,6 +208,14 @@ void queue_remove(Model *m, int index) {
         m->playing = false;
     } else if (m->current >= m->queue_count)
         m->current = m->queue_count - 1;
+}
+void queue_insert(Model *m, int track, int index) {
+    if (m->queue_count >= QUEUE_MAX || index < 0 || index > m->queue_count)
+        return;
+    memmove(m->queue + index + 1, m->queue + index, (size_t)(m->queue_count - index) * sizeof(Entry));
+    m->queue[index] = (Entry){track, m->next_key++};
+    if (m->queue_count++ && index <= m->current)
+        m->current++;
 }
 int playlist_add(Model *m, int p, Item i) {
     if (p < 0 || p >= PLAYLIST_COUNT)

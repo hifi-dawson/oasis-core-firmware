@@ -32,6 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 // Cache of the currently loaded track's metadata, refreshed whenever a new
 // file is loaded via device_state_play_file(). Only ever touched from the
@@ -941,6 +942,9 @@ bool device_state_shuffle_albums(void) { return config_get_int("player", "shuffl
 
 void device_state_set_shuffle_albums(bool on) {
 	config_set_int("player", "shuffle_albums", on ? 1 : 0);
+	if (on) {
+		config_set_int("player", "albums_in_order", 0); // never both
+	}
 	config_save();
 }
 
@@ -1526,8 +1530,15 @@ static void folders_push(const char *dir) {
 	snprintf(folders.history[folders.depth++], sizeof(folders.history[0]), "%s", dir);
 }
 
+static bool in_order_dir_known(const char *dir);
+
 // The folder after (or before) the one `file` is in, in random order. False
 // when there is none to give, which leaves the step to the walk by name.
+//
+// Oasis Core: and false from a folder holding no track of the library, as a
+// podcast show's, which ends where it ends. It is never put in the history, so
+// going back never starts from one either. One that is only not in this list
+// (on another card, or past what the list takes) still goes on.
 static bool random_folder_beside(const char *file, bool forward) {
 	if (!file || !file[0]) {
 		return false;
@@ -1551,11 +1562,14 @@ static bool random_folder_beside(const char *file, bool forward) {
 	if (!folders_ready()) {
 		return false;
 	}
+	int here = folders_find(current, name_hash(current));
+	if (here < 0 && !in_order_dir_known(current)) {
+		return false;
+	}
 	if (folders.depth == 0 || strcmp(folders.history[folders.depth - 1], current) != 0) {
 		folders.depth = 0;
 		folders_push(current); // a random order starting from this folder
 	}
-	int here = folders_find(current, name_hash(current));
 	folders_mark(here);
 	if (folders.played_n >= folders.n) {
 		memset(folders.played, 0, (size_t)folders.n * sizeof(bool));
@@ -1624,6 +1638,251 @@ static bool play_folder_beside(const char *file, bool forward) {
 	return start_folder(wanted, forward);
 }
 
+// ---------------------------------------------------------------------------
+// Next album in order (Oasis Core)
+//
+// The record after this one in the order the records are listed in, or the
+// folder after this one as a list of folders reads. The list is asked again
+// each time, so a scan or another order meanwhile is simply followed.
+// ---------------------------------------------------------------------------
+
+bool device_state_albums_in_order(void) { return config_get_int("player", "albums_in_order", 0) != 0; }
+
+void device_state_set_albums_in_order(bool on) {
+	config_set_int("player", "albums_in_order", on ? 1 : 0);
+	if (on) {
+		config_set_int("player", "shuffle_albums", 0); // never both
+	}
+	config_save();
+}
+
+static library_order_t in_order_by = LIBRARY_ORDER_DEFAULT;
+static bool in_order_desc;
+
+void device_state_set_albums_order(library_order_t order, bool desc) {
+	in_order_by = order;
+	in_order_desc = desc;
+}
+
+// The folders holding a track of the library, on either card, in order. Built
+// when first needed and again when the library has changed.
+static struct {
+	char **dirs;
+	uint32_t *hashes; // while they are gathered, so each is here once
+	int n, cap;
+	unsigned revision;
+	bool built;
+	char last[512]; // tracks of one folder tend to come together
+} in_order_dirs;
+
+// Folder by folder, each by its name, so a folder comes before those in it: by
+// the first name in which the two paths differ.
+static int in_order_dir_cmp(const char *a, const char *b) {
+	size_t start = 0, i = 0;
+	for (; a[i] && a[i] == b[i]; i++) {
+		if (a[i] == '/') {
+			start = i + 1;
+		}
+	}
+	a += start;
+	b += start;
+	size_t x = strcspn(a, "/"), y = strcspn(b, "/");
+	if (x == y && strncmp(a, b, x) == 0) {
+		return (a[x] != '\0') - (b[y] != '\0'); // the same, or one inside the other
+	}
+	char p[256], q[256];
+	snprintf(p, sizeof(p), "%.*s", (int)x, a);
+	snprintf(q, sizeof(q), "%.*s", (int)y, b);
+	int by_name = library_name_order(p, q);
+	return by_name ? by_name : strcmp(p, q); // "1" and "01" are two folders
+}
+
+static int in_order_dir_sort(const void *a, const void *b) {
+	return in_order_dir_cmp(*(char *const *)a, *(char *const *)b);
+}
+
+static bool in_order_track_cb(const char *name, const char *path, const char *artist, void *user) {
+	(void)name;
+	(void)artist;
+	(void)user;
+	const char *slash = path ? strrchr(path, '/') : NULL;
+	size_t length = slash ? (size_t)(slash - path) : 0;
+	if (!length || length >= sizeof(in_order_dirs.last) ||
+		(strncmp(path, in_order_dirs.last, length) == 0 && in_order_dirs.last[length] == '\0')) {
+		return true;
+	}
+	snprintf(in_order_dirs.last, sizeof(in_order_dirs.last), "%.*s", (int)length, path);
+	uint32_t hash = name_hash(in_order_dirs.last);
+	for (int i = 0; i < in_order_dirs.n; i++) {
+		if (in_order_dirs.hashes[i] == hash && strcmp(in_order_dirs.dirs[i], in_order_dirs.last) == 0) {
+			return true;
+		}
+	}
+	if (in_order_dirs.n == in_order_dirs.cap) {
+		int cap = in_order_dirs.cap ? in_order_dirs.cap * 2 : 128;
+		char **dirs = realloc(in_order_dirs.dirs, (size_t)cap * sizeof(*dirs));
+		if (!dirs) {
+			return false;
+		}
+		in_order_dirs.dirs = dirs;
+		uint32_t *hashes = realloc(in_order_dirs.hashes, (size_t)cap * sizeof(*hashes));
+		if (!hashes) {
+			return false;
+		}
+		in_order_dirs.hashes = hashes;
+		in_order_dirs.cap = cap;
+	}
+	char *copy = strdup(in_order_dirs.last);
+	if (!copy) {
+		return false;
+	}
+	in_order_dirs.dirs[in_order_dirs.n] = copy;
+	in_order_dirs.hashes[in_order_dirs.n++] = hash;
+	return true;
+}
+
+static void in_order_dirs_ready(void) {
+	unsigned revision = library_revision(LIBRARY_LIST_TRACKS);
+	if (in_order_dirs.built && in_order_dirs.revision == revision) {
+		return;
+	}
+	for (int i = 0; i < in_order_dirs.n; i++) {
+		free(in_order_dirs.dirs[i]);
+	}
+	in_order_dirs.n = 0;
+	in_order_dirs.last[0] = '\0';
+	library_for_each(LIBRARY_LIST_TRACKS, LIBRARY_FILTER_NONE, NULL, in_order_track_cb, NULL);
+	if (in_order_dirs.n > 1) {
+		qsort(in_order_dirs.dirs, (size_t)in_order_dirs.n, sizeof(char *), in_order_dir_sort);
+	}
+	in_order_dirs.revision = revision;
+	in_order_dirs.built = true;
+}
+
+// Whether a folder holds a track of the library, right in it, on either card.
+static bool in_order_dir_known(const char *dir) {
+	in_order_dirs_ready();
+	return in_order_dirs.n > 0 &&
+		   bsearch(&dir, in_order_dirs.dirs, (size_t)in_order_dirs.n, sizeof(char *), in_order_dir_sort) != NULL;
+}
+
+// What the queue is, for this: a record's value, or the path of a folder that
+// holds a track of the library. False for any other queue, and for speech, which
+// ends where it ends: a show's episodes are a folder too, but none of them is a
+// track of the library.
+static bool in_order_from(char *out, size_t size, bool *is_album) {
+	if (audiobook_is_playing()) {
+		return false;
+	}
+	const char *album = playlist_album();
+	*is_album = album && album[0];
+	if (*is_album) {
+		snprintf(out, size, "%s", album);
+		return true;
+	}
+	if (playlist_is_custom() || !current_metadata_file[0]) {
+		return false;
+	}
+	snprintf(out, size, "%s", current_metadata_file);
+	char *slash = strrchr(out, '/');
+	if (!slash) {
+		return false;
+	}
+	*slash = '\0';
+	return in_order_dir_known(out);
+}
+
+static bool in_order_album(const char *from, bool forward, char *out, size_t size) {
+	library_index_t *ix = library_index_open(LIBRARY_LIST_ALBUMS, LIBRARY_FILTER_NONE, NULL, in_order_by, in_order_desc);
+	if (!ix) {
+		ix = library_index_open(LIBRARY_LIST_ALBUMS, LIBRARY_FILTER_NONE, NULL, LIBRARY_ORDER_DEFAULT, in_order_desc);
+	}
+	int here = library_index_find_name(ix, from);
+	int wanted = here + (forward ? 1 : -1);
+	char name[256] = "";
+	if (here >= 0 && wanted >= 0 && wanted < library_index_count(ix)) {
+		library_index_window(ix, wanted, 1, album_value_cb, name);
+	}
+	library_index_close(ix);
+	snprintf(out, size, "%s", name);
+	return out[0] != '\0';
+}
+
+static bool in_order_folder(const char *from, bool forward, char *out, size_t size) {
+	in_order_dirs_ready();
+	int step = forward ? 1 : -1;
+	for (int i = forward ? 0 : in_order_dirs.n - 1; i >= 0 && i < in_order_dirs.n; i += step) {
+		// One that has gone from the card since the scan is passed over.
+		if (in_order_dir_cmp(in_order_dirs.dirs[i], from) * step > 0 && access(in_order_dirs.dirs[i], F_OK) == 0) {
+			snprintf(out, size, "%s", in_order_dirs.dirs[i]);
+			return true;
+		}
+	}
+	return false;
+}
+
+// The one that follows, found ahead of the end; good while nothing it was found
+// from has changed. `to` is "" where none follows.
+static struct {
+	bool found;
+	char from[512], to[512];
+	library_order_t by;
+	bool desc;
+	unsigned revision;
+} in_order_held;
+
+static bool in_order_held_for(const char *from) {
+	return in_order_held.found && strcmp(in_order_held.from, from) == 0 && in_order_held.by == in_order_by &&
+		   in_order_held.desc == in_order_desc && in_order_held.revision == library_revision(LIBRARY_LIST_ALBUMS);
+}
+
+static bool in_order_pick(const char *from, bool is_album, bool forward, char *out, size_t size) {
+	if (forward && in_order_held_for(from)) {
+		snprintf(out, size, "%s", in_order_held.to);
+		return out[0] != '\0';
+	}
+	return is_album ? in_order_album(from, forward, out, size) : in_order_folder(from, forward, out, size);
+}
+
+static bool in_order_beside(bool forward) {
+	char from[512], to[512];
+	bool is_album;
+	if (!in_order_from(from, sizeof(from), &is_album) || !in_order_pick(from, is_album, forward, to, sizeof(to))) {
+		return false;
+	}
+	in_order_held.found = false;
+	chain_inside_pending = forward && device_state_shuffle_inside();
+	bool started = is_album ? start_album(to, forward) : start_folder(to, forward);
+	chain_inside_pending = false;
+	return started;
+}
+
+// Whether this queue is one that ends here for good when none follows: a record
+// or a folder with the option on, where repeat-all does not come round.
+static bool in_order_ends_here(void) {
+	char from[512];
+	bool is_album;
+	return device_state_albums_in_order() && in_order_from(from, sizeof(from), &is_album);
+}
+
+bool device_state_in_order_back_ready(void) {
+	if (!device_state_albums_in_order()) {
+		return false;
+	}
+	playlist_resync_to_current();
+	char from[512], to[512];
+	bool is_album;
+	return playlist_current_index() <= 0 && in_order_from(from, sizeof(from), &is_album) &&
+		   in_order_pick(from, is_album, false, to, sizeof(to));
+}
+
+static bool in_order_first_cb(const char *name, const char *path, const char *artist, void *user) {
+	(void)name;
+	(void)artist;
+	snprintf((char *)user, 512, "%s", path ? path : "");
+	return false; // the first is all that is asked for
+}
+
 // Either option, whichever applies: the record beside this one if the queue is
 // a record and records are chained, otherwise the folder beside it if the queue
 // is a folder and folders are chained. The one place both rules live, so that
@@ -1634,6 +1893,12 @@ static bool play_folder_beside(const char *file, bool forward) {
 // instruction to stay put; a key pressed on purpose is not the end of a queue
 // and does not.
 static bool chain_beside(bool forward) {
+	// Oasis Core: in order, which is never on with either shuffle of records
+	// and does not wrap as the two chaining options do.
+	if (device_state_albums_in_order()) {
+		return in_order_beside(forward);
+	}
+
 	// R1 fork: the two shuffles. "Shuffle inside" is handed to whatever starts
 	// the next record or folder (chain_inside_take); "shuffle albums and
 	// folders" picks that record or folder at random.
@@ -1722,6 +1987,12 @@ bool device_state_advance_auto(char *out_path, size_t out_size) {
 		return true;
 	}
 
+	// The last record or folder of all, in order: it ends here, repeat-all or not.
+	if (playlist_at_end() && playlist_get_mode() != PLAYBACK_MODE_REPEAT_ONE && in_order_ends_here()) {
+		playhistory_left();
+		return false;
+	}
+
 	if (!playlist_advance_auto(path, sizeof(path))) {
 		// The queue is spent, and there was no record to follow: the last
 		// track has been heard to its end.
@@ -1772,6 +2043,43 @@ void device_state_read_ahead(double position, double total) {
 	}
 	snprintf(asked, sizeof(asked), "%s", next);
 	readahead_file(next);
+}
+
+void device_state_in_order_ahead(double position, double total) {
+	if (!device_state_albums_in_order() || radio_is_active() || total <= 0.0 || position < READAHEAD_SETTLE_SECS ||
+		total - position > READAHEAD_LEAD_SECS || !playlist_at_end()) {
+		return;
+	}
+	char from[512];
+	bool is_album;
+	if (!in_order_from(from, sizeof(from), &is_album) || in_order_held_for(from)) {
+		return;
+	}
+	in_order_held.found = false; // found anew, not read back
+	if (!in_order_pick(from, is_album, true, in_order_held.to, sizeof(in_order_held.to))) {
+		in_order_held.to[0] = '\0';
+	}
+	snprintf(in_order_held.from, sizeof(in_order_held.from), "%s", from);
+	in_order_held.by = in_order_by;
+	in_order_held.desc = in_order_desc;
+	in_order_held.revision = library_revision(LIBRARY_LIST_ALBUMS);
+	in_order_held.found = true;
+
+	// Its first track read ahead, where gapless can use it. Shuffled, which
+	// track it opens on is only dealt as it starts.
+	if (!in_order_held.to[0] || !audio_get_gapless() || device_state_shuffle_inside()) {
+		return;
+	}
+	char first[512] = "";
+	if (is_album) {
+		library_for_each_ordered(LIBRARY_LIST_TRACKS, LIBRARY_FILTER_ALBUM, in_order_held.to, LIBRARY_ORDER_DEFAULT,
+								 in_order_first_cb, first);
+	} else if (!playlist_folder_first(in_order_held.to, first, sizeof(first))) {
+		first[0] = '\0';
+	}
+	if (first[0]) {
+		readahead_file(first);
+	}
 }
 
 // Re-anchors the queue to the track that is actually loaded. If the two ever
@@ -1826,6 +2134,9 @@ bool device_state_next(char *out_path, size_t out_size) {
 			playlist_current_path(out_path, out_size);
 		}
 		return true;
+	}
+	if (playlist_at_end() && in_order_ends_here()) {
+		return false; // none after it: what plays goes on
 	}
 
 	if (!playlist_next(path, sizeof(path)))

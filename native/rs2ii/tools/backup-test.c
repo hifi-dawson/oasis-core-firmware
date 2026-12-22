@@ -58,6 +58,7 @@ int main(void) {
     put(CARD "/.oasis/EQ/Mine.txt", "GraphicEQ: 31 1\n");
     put(CARD "/.oasis/library.db", "the library\n");
     put(CARD "/.oasis/favorites.txt", "fav 1\n");
+    put(CARD "/.oasis/ratings.txt", "5\t/mnt/sd_0/Music/A/01.flac\n");
     put(CARD "/.oasis/pins.txt", "pin=1\n");
     put(CARD "/playlist_data/Chill.m3u", "#EXTM3U\n");
     put(CARD "/.oasis/.local/thumbnails/x", "cache\n"); /* a cache: never in a backup */
@@ -73,6 +74,8 @@ int main(void) {
     assert(holds(path, "[sonix]\n"));
     snprintf(path, sizeof(path), "%s/card/.oasis/library.db", dir);
     assert(holds(path, "the library\n"));
+    snprintf(path, sizeof(path), "%s/card/.oasis/ratings.txt", dir);
+    assert(holds(path, "5\t/mnt/sd_0/Music/A/01.flac\n")); /* the stars, which no scan makes again (D290, D428) */
     snprintf(path, sizeof(path), "%s/card/playlist_data/Chill.m3u", dir);
     assert(holds(path, "#EXTM3U\n"));
     snprintf(path, sizeof(path), "%s/card/.oasis/.local/thumbnails/x", dir);
@@ -82,6 +85,8 @@ int main(void) {
     assert(backup_make(&p, BACKUP_DAILY, false, when + 60, bare, sizeof(bare)));
     snprintf(path, sizeof(path), CARD "/" BACKUP_FOLDER "/%s/card/.oasis/library.db", bare);
     assert(!there(path));
+    snprintf(path, sizeof(path), CARD "/" BACKUP_FOLDER "/%s/card/.oasis/ratings.txt", bare);
+    assert(!there(path)); /* the library's, as favorites are */
     snprintf(path, sizeof(path), CARD "/" BACKUP_FOLDER "/%s/card/.oasis/PEQ/Warm.txt", bare);
     assert(holds(path, "peq warm\n")); /* presets are settings */
     snprintf(path, sizeof(path), CARD "/" BACKUP_FOLDER "/%s/card/.oasis/EQ/Mine.txt", bare);
@@ -96,13 +101,23 @@ int main(void) {
     put(CARD "/.oasis/library.db", "another library\n");
     put(CARD "/.oasis/library.db-journal", "a hot journal\n");
     put(CARD "/playlist_data/New.m3u", "#EXTM3U new\n");
+    unlink(CARD "/.oasis/ratings.txt"); /* as on a new card */
     assert(backup_stage(&p, name, true) && there(PLAYER "/restore.txt"));
     char made[32] = "";
     assert(backup_apply_staged(&p, made, sizeof(made)) && made[0] && !there(PLAYER "/restore.txt"));
     assert(holds(PLAYER "/prefs.txt", "theme=night\n") && holds(CARD "/.oasis/library.db", "the library\n"));
+    assert(holds(CARD "/.oasis/ratings.txt", "5\t/mnt/sd_0/Music/A/01.flac\n"));
     assert(!there(CARD "/.oasis/library.db-journal"));                                   /* not this database's */
     assert(holds(CARD "/playlist_data/New.m3u", "#EXTM3U new\n"));                        /* made since: kept */
     assert(!backup_apply_staged(&p, made, sizeof(made)));                                 /* once */
+    /* From a backup made before ratings were in one: the stars given here stay */
+    snprintf(path, sizeof(path), "%s/card/.oasis/ratings.txt", dir);
+    assert(!unlink(path));
+    put(CARD "/.oasis/ratings.txt", "3\t/mnt/sd_0/Music/B/02.flac\n");
+    put(CARD "/.oasis/favorites.txt", "fav 2\n");
+    assert(backup_stage(&p, name, true) && backup_apply_staged(&p, made, sizeof(made)));
+    assert(holds(CARD "/.oasis/favorites.txt", "fav 1\n") &&
+           holds(CARD "/.oasis/ratings.txt", "3\t/mnt/sd_0/Music/B/02.flac\n"));
     /* Settings only, from a backup with the library: the library stays as it is */
     put(PLAYER "/prefs.txt", "theme=day\n");
     put(CARD "/.oasis/library.db", "another library\n");

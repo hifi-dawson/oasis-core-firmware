@@ -1679,3 +1679,73 @@ If a place changes its daylight saving, an update of Oasis Core brings the new d
 Sleeves slider
 Along the bottom, to move through the albums quickly
 Wi-Fi is off while a phone plays here, as it can make the sound break up. It comes back when you leave this page.
+Removed from Up next
+Show track lengths
+In track lists, on album pages and in Up next
+Show numbers in Up next
+Each track's place in the queue
+Long names
+Remove from Up next
+Undo
+Wrap
+Scroll
+Track opens Now Playing
+Off: the page stays when you tap a track to play it
+Album color behind pages
+In lists and on albums and artists
+Sync details
+SYNCING NOW
+LAST SYNC
+Finishing, step %d of %d
+Copying music
+Taking tracks away
+Writing playlists
+Getting the card ready
+Taking in plays and favorites
+Writing what was played here, for the next sync
+%d s
+%d min %02d s
+%d h %02d min
+About %s
+%s, %s ago
+%s of %s
+The card
+The connection ended first
+No sync yet on this player
+Computer
+Stage
+Now
+Writing
+How far
+Files checked
+Written
+Taken away
+Time left
+Started
+How it ended
+When
+Took
+Synced
+Tracks added
+Tracks taken away
+Play counts taken in
+Favorites taken in
+Places taken in
+The computer sends the music and this player writes it, then takes in the computer's plays and favorites (Finishing). How far is the music's bytes against the computer's plan. Music added shows in the library once the folders that changed are read, after the sync.
+No sync is running. A sync from Oasis Core on a Mac or a PC shows here as it runs, and what it did once it ends.
+Covers
+Columns of covers
+Shuffle
+Artist page header
+A cover, the name, Play and Shuffle at the top
+The page as it was before
+Albums on artist pages
+Show this choice on artist pages
+List, Covers and Sleeves above the albums
+Hide bars while scrolling
+The heading and the player bar, in lists of music
+Covers keep their shape
+One that isn't square is shown whole, not cut square
+Next album in order
+At an album's end the next one, or the next folder in Files
+Show artists as

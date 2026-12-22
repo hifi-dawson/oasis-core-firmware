@@ -13,4 +13,10 @@ bool settings_copy_restore(const char *data_dir);
 void settings_copy_no_card(void);
 /* What has changed since the last time, to the card. Nothing touches the card if nothing has. */
 void settings_copy_keep(const char *data_dir);
+/* Reset all settings (D432): this player's own copy of what the reset takes away, so that the next start does not bring it
+ * back. The folders the library reads stay, as they do on the player. */
+void settings_copy_forget(const char *data_dir);
+/* After settings_copy_restore(): whether this is a new setup (D431), with no settings here before it, none brought back,
+ * and no library of Oasis's on the card. */
+bool settings_copy_new_setup(const char *data_dir);
 #endif

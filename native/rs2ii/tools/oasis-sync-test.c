@@ -40,6 +40,8 @@ typedef struct {
     int count;
     char paths[8][256];
     OasisSyncTrack tracks[8];
+    int all, all_at, noted_first; /* asked to keep it, with how many given; the file noted as taken in by then */
+    char noted[1200];
 } Taken;
 static void take(const OasisSyncTrack *t, void *user) {
     Taken *k = user;
@@ -49,6 +51,13 @@ static void take(const OasisSyncTrack *t, void *user) {
     k->tracks[k->count] = *t;
     k->tracks[k->count].path = k->paths[k->count];
     k->count++;
+}
+
+static void all_given(void *user) {
+    Taken *k = user;
+    k->all++;
+    k->all_at = k->count;
+    k->noted_first |= !access(k->noted, F_OK);
 }
 
 int main(int argc, char **argv) {
@@ -124,7 +133,7 @@ int main(int argc, char **argv) {
 
     /* Nothing from the computer yet. */
     Taken k = {0};
-    check("no to-player.json: -1", oasis_sync_take_in(card, id, take, &k) == -1 && k.count == 0);
+    check("no to-player.json: -1", oasis_sync_take_in(card, id, take, all_given, &k) == -1 && k.count == 0);
 
     /* What the computer has, as Oasis Core for Mac writes it. */
     snprintf(path, sizeof(path), "%s/.oasis-sync", card);
@@ -137,15 +146,18 @@ int main(int argc, char **argv) {
               "      \"plays\" : 0,\n      \"position\" : 1200.25\n    },\n"
               "    {\n      \"favorite\" : false,\n      \"path\" : \"Music\\/Bj\\u00f6rk\\/\\ud83c\\udfb5.flac\",\n      \"plays\" : 3\n    }\n"
               "  ],\n  \"written\" : \"2026-11-12T18:00:00Z\"\n}\n");
-    int n = oasis_sync_take_in(card, id, take, &k);
+    snprintf(k.noted, sizeof(k.noted), "%s/.oasis/sync/%s-took-in.txt", card, id);
+    int n = oasis_sync_take_in(card, id, take, all_given, &k);
     check("taken in: three tracks", n == 3 && k.count == 3);
+    check("what must be kept is asked for once, after them all and before the file is noted (D439)",
+          k.all == 1 && k.all_at == 3 && !k.noted_first);
     check("plays, favorite, rating, last played",
           k.count > 0 && !strcmp(k.paths[0], "Music/Artist A/Album 1/01 One.flac") && k.tracks[0].plays == 12 && k.tracks[0].favorite == 1
               && k.tracks[0].rating == 4 && k.tracks[0].last_played == 1794504715LL && k.tracks[0].position < 0 && k.tracks[0].finished == -1);
     check("a place, finished", k.count > 1 && k.tracks[1].position > 1200.2 && k.tracks[1].position < 1200.3 && k.tracks[1].finished == 1);
     check("\\u escapes, a surrogate pair too", k.count > 2 && !strcmp(k.paths[2], "Music/Bj\xc3\xb6rk/\xf0\x9f\x8e\xb5.flac"));
     Taken again = {0};
-    check("the same file again: nothing", oasis_sync_take_in(card, id, take, &again) == 0 && again.count == 0);
+    check("the same file again: nothing", oasis_sync_take_in(card, id, take, all_given, &again) == 0 && again.count == 0 && again.all == 0);
     snprintf(path, sizeof(path), "%s/.oasis/sync/%s-took-in.txt", card, id);
     snap = slurp(path);
     check("took-in noted", snap && !strcmp(snap, "2026-11-12T18:00:00Z\n"));

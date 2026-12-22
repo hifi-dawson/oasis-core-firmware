@@ -5,6 +5,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "name_order.h"
 #include "src/system/db/sqlite3.h"
 
 /* Whether the table has a column, for an index made before it (D334). */
@@ -25,17 +26,71 @@ bool podcast_index_schema(sqlite3 *db) {
     if (sqlite3_exec(db,
                      "CREATE TABLE IF NOT EXISTS EPISODES(path TEXT PRIMARY KEY, show TEXT, title TEXT, mtime INT,"
                      " size INT, length INT DEFAULT 0, left_at INT DEFAULT 0, played INT DEFAULT 0,"
-                     " touched INT DEFAULT 0, present INT DEFAULT 1, video INT DEFAULT 0, art INT DEFAULT 0)",
+                     " touched INT DEFAULT 0, present INT DEFAULT 1, video INT DEFAULT 0, art INT DEFAULT 0,"
+                     " track INT DEFAULT -1, disc INT DEFAULT 0)",
                      NULL, NULL, NULL) != SQLITE_OK)
         return false;
-    /* An index from before D334 gains the two, at 0: none of its files was a video file, which no pass read then. */
+    /* An index from before D334 gains the two, at 0: none of its files was a video file, which no pass read then. One
+     * from before D427 gains the number and the season, at not read yet, so the next pass reads each file once more. */
     static const char *const added[][2] = {{"video", "ALTER TABLE EPISODES ADD COLUMN video INT DEFAULT 0"},
-                                           {"art", "ALTER TABLE EPISODES ADD COLUMN art INT DEFAULT 0"}};
+                                           {"art", "ALTER TABLE EPISODES ADD COLUMN art INT DEFAULT 0"},
+                                           {"track", "ALTER TABLE EPISODES ADD COLUMN track INT DEFAULT -1"},
+                                           {"disc", "ALTER TABLE EPISODES ADD COLUMN disc INT DEFAULT 0"}};
     for (size_t i = 0; i < sizeof(added) / sizeof(added[0]); i++)
         if (!has_column(db, added[i][0]) && sqlite3_exec(db, added[i][1], NULL, NULL, NULL) != SQLITE_OK &&
             !has_column(db, added[i][0])) /* another connection may have added it meanwhile */
             return false;
     return true;
+}
+
+bool podcast_index_known(sqlite3 *db, const char *path, long long mtime, long long size) {
+    sqlite3_stmt *q = NULL;
+    bool known = false;
+    if (sqlite3_prepare_v2(db, "SELECT 1 FROM EPISODES WHERE path=?1 AND mtime=?2 AND size=?3 AND track>=0", -1, &q, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(q, 1, path, -1, SQLITE_STATIC);
+        sqlite3_bind_int64(q, 2, mtime);
+        sqlite3_bind_int64(q, 3, size);
+        known = sqlite3_step(q) == SQLITE_ROW;
+    }
+    sqlite3_finalize(q);
+    return known;
+}
+
+bool podcast_index_in_order(const PodcastNumber *episodes, int count) {
+    for (int i = 0; i < count; i++)
+        if (episodes[i].track <= 0)
+            return false;
+    return count > 0;
+}
+
+int podcast_index_number_order(const PodcastNumber *a, const PodcastNumber *b) {
+    int x = a->disc > 0 ? a->disc : 1, y = b->disc > 0 ? b->disc : 1;
+    if (x != y)
+        return x < y ? -1 : 1;
+    if (a->track != b->track)
+        return a->track < b->track ? -1 : 1;
+    return name_order(a->name, b->name);
+}
+
+int podcast_index_take(sqlite3 *db, const char *path, int position, int finished) {
+    if (!db || !path || (position < 0 && finished < 0))
+        return 0;
+    bool place_alone = finished == 1 && position > 0; /* finished as an older computer keeps it: where it was heard to */
+    sqlite3_stmt *q = NULL;
+    if (sqlite3_prepare_v2(db,
+                           "UPDATE EPISODES SET left_at = CASE WHEN ?2 >= 0 THEN ?2 WHEN ?3 = 1 THEN 0 ELSE left_at END,"
+                           " played = CASE WHEN ?4 OR ?3 < 0 THEN played ELSE ?3 END WHERE path = ?1",
+                           -1, &q, NULL) != SQLITE_OK) {
+        sqlite3_finalize(q);
+        return -1;
+    }
+    sqlite3_bind_text(q, 1, path, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(q, 2, position);
+    sqlite3_bind_int(q, 3, finished);
+    sqlite3_bind_int(q, 4, place_alone);
+    int changed = sqlite3_step(q) == SQLITE_DONE ? sqlite3_changes(db) : -1;
+    sqlite3_finalize(q);
+    return changed;
 }
 
 bool podcast_index_video_name(const char *name) {

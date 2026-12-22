@@ -5,6 +5,7 @@
  *   Settings, Connections   Wi-Fi sync, its state at the row's right
  *   its page                the switch; what it is doing (waiting, connected, syncing and how far); Sync now; the
  *                           computers paired, each with a page of its own: Disconnect or Reconnect, and Forget
+ *   Sync details            a sync under way row by row, or what the last one did (D445)
  *   a sheet over any page   a computer asking to pair: its name, the six digits, Pair and Don't pair
  *
  * The actions enum is full (A_EXIT), so Wi-Fi sync's actions are A_SERVICE_PAGE's values from WS_ACT on (ui.c). */
@@ -51,6 +52,210 @@ static const char *ws_away_words(const WifiSyncComputer *c) {
            : c->away == WIFI_SYNC_AWAY_PLAYER   ? T("Disconnected here")
                                                 : NULL;
 }
+/* ---- Sync details (D445) ---- */
+
+static uint32_t ws_details_at; /* when its page was last built: its times and counts move once a second */
+/* Where the sync is, in a few words; the steps of Finishing are the player's own. */
+static void ws_stage_words(const WifiSyncProgress *p, char *out, size_t size) {
+    if (p->stage == WIFI_SYNC_FINISHING)
+        snprintf(out, size, T("Finishing, step %d of %d"), p->step + 1, WIFI_SYNC_STEPS);
+    else
+        snprintf(out, size, "%s",
+                 p->stage == WIFI_SYNC_COPYING     ? T("Copying music")
+                 : p->stage == WIFI_SYNC_REMOVING  ? T("Taking tracks away")
+                 : p->stage == WIFI_SYNC_PLAYLISTS ? T("Writing playlists")
+                                                   : T("Getting the card ready"));
+}
+static const char *ws_step_words(int step) {
+    return step == 0 ? T("Taking in plays and favorites") : T("Writing what was played here, for the next sync");
+}
+/* "45 s", "1 min 05 s", "1 h 02 min". */
+static void ws_span(long long s, char *out, size_t size) {
+    if (s < 60)
+        snprintf(out, size, T("%d s"), (int)(s > 0 ? s : 0));
+    else if (s < 3600)
+        snprintf(out, size, T("%d min %02d s"), (int)(s / 60), (int)(s % 60));
+    else
+        snprintf(out, size, T("%d h %02d min"), (int)(s / 3600), (int)(s % 3600 / 60));
+}
+static void ws_time(long long at, char *out, size_t size) {
+    time_t when = (time_t)at;
+    struct tm tm;
+    if (at > 0 && localtime_r(&when, &tm))
+        time_words(tm.tm_hour, tm.tm_min, false, out, size);
+    else
+        out[0] = 0;
+}
+/* The folder being written, from inside the music folder, its parts as Oasis shows an artist and an album:
+ * "Music/Massive Attack/Mezzanine" says "Massive Attack · Mezzanine". */
+static void ws_now_words(const WifiSyncProgress *p, char *out, size_t size) {
+    const char *at = strchr(p->now, '/');
+    const char *from = at && at[1] ? at + 1 : p->now;
+    size_t o = 0;
+    for (; *from && o + 4 < size; from++) {
+        if (*from == '/') {
+            memcpy(out + o, " \xc2\xb7 ", 4);
+            o += 4;
+        } else
+            out[o++] = *from;
+    }
+    out[o] = 0;
+}
+/* How far along, 0 to 100: the music's bytes against the computer's plan, else its files; through Finishing, its
+ * steps. -1 where nothing says. */
+static int ws_percent(const WifiSyncProgress *p) {
+    long long done = p->written + p->replaced, of = p->plan_files;
+    if (p->stage == WIFI_SYNC_FINISHING)
+        done = p->step, of = WIFI_SYNC_STEPS;
+    else if (p->plan_bytes > 0)
+        done = p->music_bytes, of = p->plan_bytes;
+    return of <= 0 ? -1 : done >= of ? 100 : (int)(done * 100 / of);
+}
+#define WS_ROWS 16
+typedef struct {
+    LibDetail row[WS_ROWS];
+    int n;
+} WsRows;
+static void ws_row(WsRows *r, const char *name, const char *value) {
+    if (r->n == WS_ROWS || !value[0])
+        return;
+    snprintf(r->row[r->n].name, sizeof(r->row[0].name), "%s", name);
+    snprintf(r->row[r->n++].value, sizeof(r->row[0].value), "%s", value);
+}
+static void ws_count_row(WsRows *r, const char *name, int n, int of) {
+    char text[48];
+    if (of > 0)
+        snprintf(text, sizeof(text), T("%d of %d"), n < of ? n : of, of);
+    else
+        snprintf(text, sizeof(text), "%d", n);
+    ws_row(r, name, text);
+}
+static void ws_running_rows(const WifiSyncState *s, WsRows *r) {
+    const WifiSyncProgress *p = &s->progress;
+    char text[200], got[32], of[32];
+    bool finishing = p->stage == WIFI_SYNC_FINISHING;
+    ws_row(r, "Computer", s->computer);
+    ws_row(r, "Syncing", T("The card"));
+    ws_stage_words(p, text, sizeof(text));
+    ws_row(r, "Stage", text);
+    if (finishing)
+        ws_row(r, "Now", ws_step_words(p->step));
+    else if (p->stage == WIFI_SYNC_COPYING || p->stage == WIFI_SYNC_PLAYLISTS) {
+        ws_now_words(p, text, sizeof(text));
+        ws_row(r, "Writing", text);
+    }
+    if (ws_percent(p) >= 0) {
+        snprintf(text, sizeof(text), "%d %%", ws_percent(p));
+        ws_row(r, "How far", text);
+    }
+    if (p->checked > 0)
+        ws_count_row(r, "Files checked", p->checked, 0);
+    ws_count_row(r, "Tracks", p->written + p->replaced, p->plan_files);
+    if (p->plan_bytes > 0) {
+        card_size_words(p->music_bytes < p->plan_bytes ? p->music_bytes : p->plan_bytes, got, sizeof(got));
+        card_size_words(p->plan_bytes, of, sizeof(of));
+        snprintf(text, sizeof(text), T("%s of %s"), got, of);
+        ws_row(r, "Music", text);
+    }
+    card_size_words(p->bytes, text, sizeof(text));
+    ws_row(r, "Written", text);
+    if (p->removed > 0 || p->plan_removing > 0)
+        ws_count_row(r, "Taken away", p->removed, p->plan_removing);
+    if (p->rate > 0 && p->stage == WIFI_SYNC_COPYING) {
+        if (p->rate >= 1000000)
+            snprintf(text, sizeof(text), "%lld.%lld MB/s", p->rate / 1000000, p->rate % 1000000 / 100000);
+        else
+            snprintf(text, sizeof(text), "%lld KB/s", p->rate / 1000);
+        ws_row(r, "Speed", text);
+        if (p->plan_bytes > p->music_bytes) {
+            char left[48];
+            ws_span((p->plan_bytes - p->music_bytes) / p->rate, left, sizeof(left));
+            snprintf(text, sizeof(text), T("About %s"), left);
+            ws_row(r, "Time left", text);
+        }
+    }
+    if (p->started > 0) {
+        char at[32], ago[48];
+        ws_time(p->started, at, sizeof(at));
+        ws_span(p->seconds, ago, sizeof(ago));
+        snprintf(text, sizeof(text), T("%s, %s ago"), at, ago);
+        ws_row(r, "Started", text);
+    }
+}
+static void ws_last_rows(const WifiSyncLast *l, WsRows *r) {
+    char text[200], day[24], at[32];
+    ws_row(r, "Computer", l->computer);
+    ws_row(r, "How it ended",
+           l->outcome == WIFI_SYNC_STOPPED  ? T("The connection ended first")
+           : l->outcome == WIFI_SYNC_BYE    ? T("Disconnected on the computer")
+           : l->outcome == WIFI_SYNC_PAUSED ? T("Disconnected here")
+                                            : T("Finished"));
+    ws_day(l->ended, day, sizeof(day));
+    ws_time(l->ended, at, sizeof(at));
+    snprintf(text, sizeof(text), "%s%s%s", day, day[0] ? ", " : "", at);
+    ws_row(r, "When", text);
+    ws_span(l->seconds, text, sizeof(text));
+    ws_row(r, "Took", text);
+    ws_row(r, "Synced", T("The card"));
+    if (l->tracks > 0) {
+        card_size_words(l->bytes, at, sizeof(at));
+        snprintf(text, sizeof(text), "%d, %s", l->tracks, at);
+    } else
+        snprintf(text, sizeof(text), "%s", T("None"));
+    ws_row(r, "Tracks added", text);
+    if (l->removed > 0)
+        ws_count_row(r, "Tracks taken away", l->removed, 0);
+    else
+        ws_row(r, "Tracks taken away", T("None"));
+    if (l->outcome == WIFI_SYNC_DONE) {
+        ws_count_row(r, "Play counts taken in", l->took.plays, 0);
+        ws_count_row(r, "Favorites taken in", l->took.favorites, 0);
+        if (l->took.places > 0)
+            ws_count_row(r, "Places taken in", l->took.places, 0);
+    }
+}
+static void wifisync_details_page(void) {
+    static WsRows rows_of; /* 5 KB of words, built and drawn on the interface thread alone */
+    WifiSyncState s;
+    WifiSyncLast l;
+    oasis_wifisync->state(&s);
+    ws_shown = s;
+    ws_details_at = lv_tick_get();
+    rows_of.n = 0;
+    if (s.syncing) {
+        section(body, T("SYNCING NOW"), 0);
+        int y = 28, percent = ws_percent(&s.progress);
+        if (percent >= 0) {
+            lv_obj_t *way = box(body, 0, y + 4, (432 - WD), 8, raised);
+            lv_obj_set_style_radius(way, 4, 0);
+            lv_obj_set_clickable(way, false);
+            int w = (432 - WD) * percent / 100;
+            if (w >= 8) {
+                lv_obj_t *done = box(way, 0, 0, w, 8, accent);
+                lv_obj_set_style_radius(done, 4, 0);
+                lv_obj_set_clickable(done, false);
+            }
+            y += 26;
+        }
+        ws_running_rows(&s, &rows_of);
+        y = detail_card(rows_of.row, rows_of.n, y) + 16;
+        note(T("The computer sends the music and this player writes it, then takes in the computer's plays and favorites "
+               "(Finishing). How far is the music's bytes against the computer's plan. Music added shows in the library once "
+               "the folders that changed are read, after the sync."), y);
+        return;
+    }
+    section(body, T("LAST SYNC"), 0);
+    int y;
+    if (oasis_wifisync->last(&l)) {
+        ws_last_rows(&l, &rows_of);
+        y = detail_card(rows_of.row, rows_of.n, 28) + 16;
+    } else {
+        Group g = group(body, 28);
+        grow(&g, NO_ICON, T("No sync yet on this player"), NULL, END_NONE, false, NULL, 0, 0);
+        y = group_end(&g);
+    }
+    note(T("No sync is running. A sync from Oasis Core on a Mac or a PC shows here as it runs, and what it did once it ends."), y);
+}
 /* The card at the page's top: what the service is doing. */
 static int wifisync_card(const WifiSyncState *s, int y) {
     char problem[160] = "", title[160], line1[200] = "", line2[200] = "", name[96];
@@ -75,20 +280,11 @@ static int wifisync_card(const WifiSyncState *s, int y) {
             snprintf(line1, sizeof(line1), "%s", T("Nothing to copy"));
         else
             say(line1, sizeof(line1), T("%d tracks so far"), done);
+        if (s->progress.stage == WIFI_SYNC_FINISHING) /* what holds the player now (D445) */
+            snprintf(line1, sizeof(line1), "%s", ws_step_words(s->progress.step));
         line1_color = accent;
-        /* The folder being written, from inside the music folder, its parts as Oasis shows an artist and an album:
-         * "Music/Massive Attack/Mezzanine" says "Massive Attack · Mezzanine". */
-        const char *at = strchr(s->progress.now, '/');
-        const char *from = at && at[1] ? at + 1 : s->progress.now;
-        size_t o = 0;
-        for (const char *p = from; *p && o + 4 < sizeof(line2); p++) {
-            if (*p == '/') {
-                memcpy(line2 + o, " \xc2\xb7 ", 4);
-                o += 4;
-            } else
-                line2[o++] = *p;
-        }
-        line2[o] = 0;
+        if (s->progress.stage != WIFI_SYNC_FINISHING)
+            ws_now_words(&s->progress, line2, sizeof(line2));
     } else if (s->connected) {
         snprintf(title, sizeof(title), T("Connected to %s"), s->computer);
         snprintf(line1, sizeof(line1), "%s", T("It reads the card, and copies when it syncs."));
@@ -149,6 +345,20 @@ static void wifisync_page(void) {
         if (s.want[0])
             lv_obj_add_state(now, LV_STATE_DISABLED);
         y += 72;
+    }
+    {
+        WifiSyncLast l;
+        char sub[200] = "";
+        if (s.syncing)
+            ws_stage_words(&s.progress, sub, sizeof(sub));
+        else if (oasis_wifisync->last(&l)) {
+            char day[24];
+            ws_day(l.ended, day, sizeof(day));
+            snprintf(sub, sizeof(sub), "%s%s%s", l.computer, day[0] ? ", " : "", day);
+        }
+        g = group(body, y);
+        grow(&g, IC_INFO, T("Sync details"), sub[0] ? sub : NULL, END_CHEVRON, false, NULL, A_SERVICE_PAGE, WS_DETAILS); /* D445 */
+        y = group_end(&g);
     }
     section(body, T("COMPUTERS"), y);
     g = group(body, y + 28);
@@ -216,6 +426,9 @@ static void wifisync_action(int v) {
     case WS_OPEN:
         navigate(WIFI_SYNC_PAGE, 0);
         break;
+    case WS_DETAILS:
+        navigate(WIFI_SYNC_DETAILS, 0);
+        break;
     case WS_SWITCH:
         if (!wifisync_on() && !wifi_joined()) {
             tell(T("Join a Wi-Fi network first"));
@@ -276,6 +489,14 @@ static void wifisync_poll(void) {
     }
     if ((route.page == WIFI_SYNC_PAGE || route.page == WIFI_SYNC_COMPUTER) && s.serial != ws_shown.serial) {
         ws_shown = s;
+        pending = true;
+    }
+    /* Its details once a second, its times moving; at once for another stage, a sync begun or one over. */
+    if (route.page == WIFI_SYNC_DETAILS &&
+        (s.syncing != ws_shown.syncing || s.progress.stage != ws_shown.progress.stage || s.progress.step != ws_shown.progress.step ||
+         (s.syncing && lv_tick_get() - ws_details_at >= 1000))) {
+        ws_shown = s;
+        ws_details_at = lv_tick_get();
         pending = true;
     }
     if (route.page == SETTINGS && s.serial != ws_shown.serial) {

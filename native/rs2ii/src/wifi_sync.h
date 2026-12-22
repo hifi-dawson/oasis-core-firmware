@@ -54,14 +54,38 @@ typedef struct {
     void (*computer_unpaired)(const char *computer);
 } WifiSyncSetup;
 
-/* A sync as it goes, for the screen and the notice at its end. */
+/* A sync as it goes, for the screen and the notice at its end. Where it is, as its requests show it (the computer
+ * doesn't say); finishing is this player's own work once the computer says done, in WIFI_SYNC_STEPS steps (D445). */
+enum { WIFI_SYNC_STARTING, WIFI_SYNC_COPYING, WIFI_SYNC_REMOVING, WIFI_SYNC_PLAYLISTS, WIFI_SYNC_FINISHING };
+#define WIFI_SYNC_STEPS 2 /* its plays and favorites taken in; the snapshot for its next sync written */
 typedef struct {
     int plan_files, plan_removing; /* what the computer's plan said, -1 before it says */
     long long plan_bytes;
     int written, replaced, removed, playlists; /* music files new, music files over others, music files taken away */
     long long bytes;                           /* written, all files */
     char now[160];                             /* the folder being written, from the card's root */
+    int stage, step;                           /* above; the step from 0 */
+    int checked;                               /* files the computer has looked at since it connected */
+    long long music_bytes;                     /* written to music files: what plan_bytes counts */
+    long long started;                         /* seconds since the epoch, 0 with no sync */
+    int seconds;                               /* since it started */
+    long long rate;                            /* bytes of music a second over the copying so far, 0 before three seconds of it */
 } WifiSyncProgress;
+/* What came from the computer and was new here. */
+typedef struct {
+    int plays, favorites, places;
+} WifiSyncTook;
+/* The last sync, kept in home/sync-last.json so a restart leaves it (D445). */
+enum { WIFI_SYNC_DONE, WIFI_SYNC_STOPPED, WIFI_SYNC_BYE, WIFI_SYNC_PAUSED }; /* its done; the connection gone first; Disconnect there; and here */
+typedef struct {
+    char computer[WIFI_SYNC_NAME];
+    int outcome;
+    long long ended; /* seconds since the epoch */
+    int seconds;     /* it took */
+    int tracks, removed;
+    long long bytes; /* written, all files */
+    WifiSyncTook took;
+} WifiSyncLast;
 
 typedef struct {
     bool running;                 /* listening */
@@ -91,8 +115,9 @@ typedef struct {
     /* A hello: device.json and the listening snapshot written, so the computer reads what is current. */
     void (*snapshot)(void *user);
     /* A done: to-player.json taken in, the changed folders read again (n of them; -1: the whole card), the snapshot
-     * written again, and what came of the sync told. */
-    void (*done)(void *user, const char *computer, char (*changed)[256], int n, const WifiSyncProgress *what);
+     * written again, and what came of the sync told. In WIFI_SYNC_STEPS calls, step from 0, with time between for a
+     * frame that says which: true while there is another. took is filled with what was new. */
+    bool (*done)(void *user, const char *computer, char (*changed)[256], int n, const WifiSyncProgress *what, int step, WifiSyncTook *took);
     void *user;
 } WifiSyncMain;
 
@@ -104,6 +129,8 @@ void wifi_sync_stop(void);
 /* Each pass of the interface thread: what a connection waits for is done through m. */
 void wifi_sync_main(const WifiSyncMain *m);
 void wifi_sync_state(WifiSyncState *out);
+/* The last sync; false when there has been none. */
+bool wifi_sync_last(WifiSyncLast *out);
 /* Why the card may not be changed now ("Music is playing from the card"); NULL or "" when it may. */
 void wifi_sync_set_busy(const char *why);
 /* A sync under way, or a request in the last 30 seconds: standby waits. */

@@ -101,6 +101,12 @@ bool playlist_is_custom(void);
 // mode gets a chance to wrap back to the top.
 bool playlist_at_end(void);
 
+// The track the queue of `folder` would open on (playlist_load_folder), without
+// touching the queue there is: what is read ahead before the folder follows
+// (Oasis Core's Next album in order). A cue sheet in the folder is not looked
+// into. False when the folder holds nothing that plays.
+bool playlist_folder_first(const char *folder, char *out, size_t out_size);
+
 // Whether a file name is one this player can play, by extension. The queue's
 // own test, exposed because a playlist has to apply the same rule: an entry
 // naming something unplayable is a row that does nothing.

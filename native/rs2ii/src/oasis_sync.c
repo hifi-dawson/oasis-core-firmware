@@ -527,7 +527,7 @@ bool oasis_sync_write(const char *card, const OasisSyncPlayer *who, const OasisS
     return finish(f, path);
 }
 
-int oasis_sync_take_in(const char *card, const char *player_id, oasis_sync_take_cb take, void *user) {
+int oasis_sync_take_in(const char *card, const char *player_id, oasis_sync_take_cb take, void (*all)(void *user), void *user) {
     char path[1100];
     snprintf(path, sizeof(path), "%s/.oasis-sync/to-player.json", card);
     JDoc d;
@@ -572,6 +572,8 @@ int oasis_sync_take_in(const char *card, const char *player_id, oasis_sync_take_
             take(&e, user);
         given++;
     }
+    if (all)
+        all(user);
     /* Noted as taken in, under .oasis. */
     char dir[1024];
     snprintf(dir, sizeof(dir), "%s/.oasis/sync", card);

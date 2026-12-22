@@ -90,6 +90,8 @@ static WifiSyncState state;
 static char busy_why[160];
 static uint32_t last_request_ms;
 static long long pair_tries[PAIR_TRIES];
+static long long sync_at_ms, copying_at_ms; /* the sync's start and its first music's, by the clock that never jumps */
+static WifiSyncLast last;
 static int pair_answer; /* -1 waiting, 0 no, 1 yes */
 static unsigned pair_seq;
 static char music_folder[256] = "Music", playlist_folder[256] = "Playlist";
@@ -101,6 +103,11 @@ static uint32_t now_ms(void) {
     return (uint32_t)((uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000);
 }
 static void changed_locked(void) { state.serial++; }
+static long long steady_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
 
 /* ---- The player's own files: home/key, home/computers.txt, home/connect.txt, home/writing.txt ---- */
 
@@ -193,6 +200,79 @@ static void load_computers_locked(void) {
             connect_at[strcspn(connect_at, "\r\n")] = 0;
         fclose(f);
     }
+}
+
+/* ---- The last sync (D445) ---- */
+
+static void last_save_locked(void) {
+    Buf b = {0};
+    JW w = {.b = &b};
+    jw_begin(&w, '{');
+    jw_key(&w, "computer");
+    jw_str(&w, last.computer);
+    const struct {
+        const char *key;
+        long long v;
+    } N[] = {{"outcome", last.outcome}, {"ended", last.ended},           {"seconds", last.seconds},
+             {"tracks", last.tracks},   {"removed", last.removed},       {"bytes", last.bytes},
+             {"plays", last.took.plays}, {"favorites", last.took.favorites}, {"places", last.took.places}};
+    for (size_t i = 0; i < sizeof(N) / sizeof(N[0]); i++) {
+        jw_key(&w, N[i].key);
+        jw_int(&w, N[i].v);
+    }
+    jw_end(&w, '}');
+    char path[PATH_MAX];
+    home_path(path, sizeof(path), "sync-last.json");
+    if (!write_whole(path, b.p ? (const void *)b.p : "", b.n, 0600))
+        printf("OASIS_WIFI_SYNC the last sync not kept: %s\n", strerror(errno));
+    buf_free(&b);
+}
+static void last_load_locked(void) {
+    char path[PATH_MAX], text[2048];
+    last = (WifiSyncLast){0};
+    home_path(path, sizeof(path), "sync-last.json");
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    size_t n = fread(text, 1, sizeof(text), f);
+    fclose(f);
+    Doc d = {0};
+    int r = j_parse(&d, text, n);
+    const char *computer = r >= 0 ? j_str(&d, r, "computer") : NULL;
+    if (computer && computer[0]) {
+        snprintf(last.computer, sizeof(last.computer), "%s", computer);
+        last.outcome = (int)j_long(&d, r, "outcome", WIFI_SYNC_DONE);
+        last.ended = j_long(&d, r, "ended", 0);
+        last.seconds = (int)j_long(&d, r, "seconds", 0);
+        last.tracks = (int)j_long(&d, r, "tracks", 0);
+        last.removed = (int)j_long(&d, r, "removed", 0);
+        last.bytes = j_long(&d, r, "bytes", 0);
+        last.took = (WifiSyncTook){(int)j_long(&d, r, "plays", 0), (int)j_long(&d, r, "favorites", 0), (int)j_long(&d, r, "places", 0)};
+    }
+    j_free(&d);
+}
+static void sync_begins_locked(const char *computer) {
+    state.syncing = true;
+    sync_at_ms = steady_ms();
+    copying_at_ms = 0;
+    state.progress.started = (long long)time(NULL);
+    snprintf(state.computer, sizeof(state.computer), "%s", computer);
+}
+/* The sync under way over, however it ended: what it did kept, and the screen's counts begun again. */
+static void sync_ends_locked(int outcome, const WifiSyncTook *took) {
+    if (!state.syncing)
+        return;
+    last = (WifiSyncLast){.outcome = outcome,
+                          .ended = (long long)time(NULL),
+                          .seconds = (int)((steady_ms() - sync_at_ms) / 1000),
+                          .tracks = state.progress.written + state.progress.replaced,
+                          .removed = state.progress.removed,
+                          .bytes = state.progress.bytes,
+                          .took = took ? *took : (WifiSyncTook){0}};
+    snprintf(last.computer, sizeof(last.computer), "%s", state.computer);
+    last_save_locked();
+    state.syncing = false;
+    state.progress = (WifiSyncProgress){.plan_files = -1, .plan_removing = -1};
 }
 
 static Computer *computer_locked(const char *id) {
@@ -301,7 +381,11 @@ static struct {
     char changed[WIFI_SYNC_CHANGED][256];
     int n;
     WifiSyncProgress what;
+    int step;
+    long long due_ms; /* a step waits until then: the frame that says it first */
+    WifiSyncTook took;
 } job;
+#define STEP_SEEN_MS 60
 static unsigned job_seq;
 
 static void deadline(struct timespec *t, int seconds) {
@@ -310,7 +394,8 @@ static void deadline(struct timespec *t, int seconds) {
 }
 
 /* Posted and waited for: false when it was given up (the service stopping, or the interface thread not there). */
-static bool run_on_main(int kind, const char *computer, char (*changed)[256], int n, const WifiSyncProgress *what, int wait_s) {
+static bool run_on_main(int kind, const char *computer, char (*changed)[256], int n, const WifiSyncProgress *what, WifiSyncTook *took,
+                        int wait_s) {
     struct timespec until;
     deadline(&until, wait_s);
     pthread_mutex_lock(&mu);
@@ -330,10 +415,15 @@ static bool run_on_main(int kind, const char *computer, char (*changed)[256], in
     for (int i = 0; i < n && i < WIFI_SYNC_CHANGED; i++)
         snprintf(job.changed[i], sizeof(job.changed[i]), "%s", changed[i]);
     job.what = what ? *what : (WifiSyncProgress){0};
+    job.step = 0;
+    job.due_ms = kind == JOB_DONE ? steady_ms() + STEP_SEEN_MS : 0;
+    job.took = (WifiSyncTook){0};
     while (!job.finished && !stopping)
         if (pthread_cond_timedwait(&cv, &mu, &until) == ETIMEDOUT)
             break;
     bool done = job.finished && job.seq == seq;
+    if (done && took)
+        *took = job.took;
     if (job.seq == seq) {
         if (job.taken && !job.finished)
             job.orphan = true; /* the interface thread clears it once it is through */
@@ -347,12 +437,14 @@ static bool run_on_main(int kind, const char *computer, char (*changed)[256], in
 
 void wifi_sync_main(const WifiSyncMain *m) {
     pthread_mutex_lock(&mu);
-    if (job.kind == JOB_NONE || job.taken) {
+    if (job.kind == JOB_NONE || job.finished || steady_ms() < job.due_ms) {
         pthread_mutex_unlock(&mu);
         return;
     }
     job.taken = true;
-    int kind = job.kind, n = job.n;
+    int kind = job.kind, n = job.n, step = job.step;
+    bool more = false;
+    WifiSyncTook took = job.took;
     char computer[WIFI_SYNC_NAME];
     static char changed[WIFI_SYNC_CHANGED][256];
     snprintf(computer, sizeof(computer), "%s", job.computer);
@@ -363,8 +455,18 @@ void wifi_sync_main(const WifiSyncMain *m) {
     if (kind == JOB_SNAPSHOT && m && m->snapshot)
         m->snapshot(m->user);
     else if (kind == JOB_DONE && m && m->done)
-        m->done(m->user, computer, changed, n, &what);
+        more = m->done(m->user, computer, changed, n, &what, step, &took);
     pthread_mutex_lock(&mu);
+    job.took = took;
+    if (more) { /* the next once a frame has said it */
+        job.step++;
+        job.due_ms = steady_ms() + STEP_SEEN_MS;
+        if (state.syncing)
+            state.progress.step = job.step;
+        changed_locked();
+        pthread_mutex_unlock(&mu);
+        return;
+    }
     job.finished = true;
     if (job.orphan)
         job.kind = JOB_NONE;
@@ -802,16 +904,48 @@ static void space_fields(JW *w) {
     }
 }
 
+/* A write to a music file, or to its copy under way (".Name.flac.oasis-partial"). */
+static bool is_music_write(const char *path) {
+    char name[NAME_MAX + 1];
+    const char *slash = strrchr(path, '/');
+    snprintf(name, sizeof(name), "%s", slash ? slash + 1 : path);
+    if (name[0] == '.') {
+        static const char *const ENDS[] = {".oasis-partial", ".oasis-tmp"};
+        for (int i = 0; i < 2; i++) {
+            size_t n = strlen(name), e = strlen(ENDS[i]);
+            if (n > e && !strcmp(name + n - e, ENDS[i]))
+                name[n - e] = 0;
+        }
+    }
+    return is_audio(name);
+}
+/* Files the computer looks at, counted for the screen: no change to draw a page again for. */
+static void looked(int files) {
+    pthread_mutex_lock(&mu);
+    state.progress.checked += files;
+    pthread_mutex_unlock(&mu);
+}
 /* What the computer is changing, for the screen: a sync shows once something outside its own folder changes. */
 static void changing(Conn *c, const char *path, long long bytes) {
     pthread_mutex_lock(&mu);
     state.progress.bytes += bytes;
+    if (bytes > 0 && is_music_write(path)) {
+        if (!copying_at_ms)
+            copying_at_ms = steady_ms();
+        state.progress.music_bytes += bytes;
+    }
     if (!under(path, ".oasis-sync") || under(path, ".oasis-sync/removed")) {
         if (!state.syncing) {
-            state.syncing = true;
+            sync_begins_locked(c->computer);
             printf("OASIS_WIFI_SYNC %s: syncing\n", c->computer);
         }
         snprintf(state.computer, sizeof(state.computer), "%s", c->computer);
+        if (under(path, ".oasis-sync/removed"))
+            state.progress.stage = WIFI_SYNC_REMOVING;
+        else if (is_music_write(path))
+            state.progress.stage = WIFI_SYNC_COPYING;
+        else if (under(path, playlist_folder))
+            state.progress.stage = WIFI_SYNC_PLAYLISTS;
         char folder[160];
         snprintf(folder, sizeof(folder), "%s", path);
         char *slash = strrchr(folder, '/');
@@ -1106,6 +1240,7 @@ static void handle(Conn *c, const char *op, const Doc *d, int r, const uint8_t *
         jw_key(w, "type");
         jw_str(w, S_ISDIR(st.st_mode) ? "folder" : "file");
         if (S_ISREG(st.st_mode)) {
+            looked(1);
             jw_key(w, "size");
             jw_int(w, (long long)st.st_size);
             jw_key(w, "modified");
@@ -1153,6 +1288,7 @@ static void handle(Conn *c, const char *op, const Doc *d, int r, const uint8_t *
         long long got = read_into(full, j_long(d, r, "offset", 0), (size_t)count, DATA_AT);
         if (got < 0)
             return say(a, "failed", "It couldn't be read");
+        looked(j_long(d, r, "offset", 0) == 0);
         *odn = (size_t)got;
     } else if (!strcmp(op, "heads")) {
         int paths = j_get(d, r, "paths");
@@ -1166,7 +1302,8 @@ static void handle(Conn *c, const char *op, const Doc *d, int r, const uint8_t *
         jw_key(w, "sizes");
         jw_begin(w, '[');
         size_t at = 0;
-        for (int p = d->nodes[paths].first; p >= 0; p = d->nodes[p].next) {
+        int asked = 0;
+        for (int p = d->nodes[paths].first; p >= 0; p = d->nodes[p].next, asked++) {
             long long got = -1;
             if (d->nodes[p].type == J_STR && !d->nodes[p].nul && at + (size_t)count <= REPLY_DATA_MOST &&
                 full_path(d->nodes[p].str, full, sizeof(full)))
@@ -1176,6 +1313,7 @@ static void handle(Conn *c, const char *op, const Doc *d, int r, const uint8_t *
                 at += (size_t)got;
         }
         jw_end(w, ']');
+        looked(asked);
         *odn = at;
     } else if (!strcmp(op, "write")) {
         op_write(c, d, r, data, dn, a);
@@ -1195,9 +1333,9 @@ static void handle(Conn *c, const char *op, const Doc *d, int r, const uint8_t *
     } else if (!strcmp(op, "plan")) {
         pthread_mutex_lock(&mu);
         state.progress = (WifiSyncProgress){.plan_files = (int)j_long(d, r, "files", 0), .plan_bytes = j_long(d, r, "bytes", 0),
-                                            .plan_removing = (int)j_long(d, r, "removing", 0)};
-        state.syncing = true;
-        snprintf(state.computer, sizeof(state.computer), "%s", c->computer);
+                                            .plan_removing = (int)j_long(d, r, "removing", 0),
+                                            .stage = WIFI_SYNC_COPYING, .checked = state.progress.checked};
+        sync_begins_locked(c->computer);
         changed_locked();
         printf("OASIS_WIFI_SYNC %s: a plan of %d files, %lld MB, %d to take away\n", c->computer, state.progress.plan_files,
                state.progress.plan_bytes / 1000000, state.progress.plan_removing);
@@ -1215,14 +1353,18 @@ static void handle(Conn *c, const char *op, const Doc *d, int r, const uint8_t *
         }
         pthread_mutex_lock(&mu);
         WifiSyncProgress what = state.progress;
+        WifiSyncTook took = {0};
+        state.progress.stage = WIFI_SYNC_FINISHING;
+        state.progress.step = 0;
+        changed_locked();
         pthread_mutex_unlock(&mu);
         printf("OASIS_WIFI_SYNC %s: done, %d folders changed (%d new, %d replaced, %d removed, %d playlists)\n", c->computer, n,
                what.written, what.replaced, what.removed, what.playlists);
-        if (!run_on_main(JOB_DONE, c->computer, changed, n, &what, DONE_WAIT_S))
+        if (!run_on_main(JOB_DONE, c->computer, changed, n, &what, &took, DONE_WAIT_S))
             printf("OASIS_WIFI_SYNC %s: what came wasn't taken in now; at the next start\n", c->computer);
         pthread_mutex_lock(&mu);
-        state.syncing = false;
-        state.progress = (WifiSyncProgress){.plan_files = -1, .plan_removing = -1};
+        sync_ends_locked(WIFI_SYNC_DONE, &took);
+        state.progress = (WifiSyncProgress){.plan_files = -1, .plan_removing = -1}; /* with no sync to end too: an exchange of plays */
         changed_locked();
         pthread_mutex_unlock(&mu);
     } else if (!strcmp(op, "bye")) {
@@ -1505,7 +1647,7 @@ static void session(Conn *c, const Doc *d, int r) {
             shutdown(conns[i].fd, SHUT_RDWR);
     pthread_mutex_unlock(&mu);
     /* What is current, before the computer reads it: on the interface thread, as the library is its. */
-    run_on_main(JOB_SNAPSHOT, c->computer, NULL, 0, NULL, SNAPSHOT_WAIT_S);
+    run_on_main(JOB_SNAPSHOT, c->computer, NULL, 0, NULL, NULL, SNAPSHOT_WAIT_S);
     WsKey *mine_eph = ws_key_new();
     uint8_t np[WS_NONCE_LEN];
     if (!mine_eph || !ws_random(np, sizeof(np)) ||
@@ -1624,7 +1766,8 @@ static void session(Conn *c, const Doc *d, int r) {
         }
     }
     if (state.syncing && !state.connected) { /* the computer went before its done: the sync stopped part-way */
-        state.syncing = false;
+        const Computer *k3 = computer_locked(c->computer_id);
+        sync_ends_locked(bye ? WIFI_SYNC_BYE : k3 && k3->away == WIFI_SYNC_AWAY_PLAYER ? WIFI_SYNC_PAUSED : WIFI_SYNC_STOPPED, NULL);
         printf("OASIS_WIFI_SYNC %s: the connection ended before the sync was done\n", c->computer);
     }
     changed_locked();
@@ -1740,6 +1883,7 @@ bool wifi_sync_init(const char *where, char *why, size_t size) {
     me = NULL;
     if (ok) {
         load_computers_locked();
+    last_load_locked();
         ok = load_key(why, size);
     }
     inited = ok;
@@ -1855,7 +1999,7 @@ void wifi_sync_stop(void) {
     running = false;
     state.running = false;
     state.pairing = false;
-    state.syncing = false;
+    sync_ends_locked(WIFI_SYNC_STOPPED, NULL); /* one whose connection has not ended by now */
     state.port = 0;
     state.address[0] = 0;
     changed_locked();
@@ -1873,7 +2017,19 @@ void wifi_sync_state(WifiSyncState *o) {
         changed_locked();
     }
     *o = state;
+    if (state.syncing) {
+        long long now = steady_ms(), copying = copying_at_ms ? now - copying_at_ms : 0;
+        o->progress.seconds = (int)((now - sync_at_ms) / 1000);
+        o->progress.rate = copying >= 3000 ? state.progress.music_bytes * 1000 / copying : 0;
+    }
     pthread_mutex_unlock(&mu);
+}
+
+bool wifi_sync_last(WifiSyncLast *o) {
+    pthread_mutex_lock(&mu);
+    *o = last;
+    pthread_mutex_unlock(&mu);
+    return o->computer[0] != 0;
 }
 
 void wifi_sync_set_busy(const char *why) {

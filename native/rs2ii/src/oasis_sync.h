@@ -53,11 +53,12 @@ bool oasis_sync_write(const char *card, const OasisSyncPlayer *who, const OasisS
                       const OasisSyncPlayed *history, int history_count, long long now);
 
 /* Reads to-player.json, unless it is the one taken in last time (<id>-took-in.txt), calling take for each track
- * (path, plays, last_played, favorite, rating, position, finished; -1 for what it doesn't say). Then notes it as
- * taken in. Returns how many tracks were given; 0 when it was taken in before; -1 when there is none or it can't be
+ * (path, plays, last_played, favorite, rating, position, finished; -1 for what it doesn't say). Then calls all, once,
+ * for what has to be kept before the file counts as taken in (the ratings, D439: a player that loses power there takes
+ * the file in again), and notes it as taken in. Either may be NULL. Returns how many tracks were given; 0 when it was taken in before; -1 when there is none or it can't be
  * read. */
 typedef void (*oasis_sync_take_cb)(const OasisSyncTrack *t, void *user);
-int oasis_sync_take_in(const char *card, const char *player_id, oasis_sync_take_cb take, void *user);
+int oasis_sync_take_in(const char *card, const char *player_id, oasis_sync_take_cb take, void (*all)(void *user), void *user);
 
 /* The folders the computer's last sync changed (sync.json "changed"), and when it synced (seconds since the epoch,
  * 0 when not said). Returns how many were put in out, -1 when there is no record. */

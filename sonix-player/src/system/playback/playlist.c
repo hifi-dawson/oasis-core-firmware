@@ -538,6 +538,55 @@ static size_t load_folder_cues(const char *folder, char claimed[][512], size_t c
 	return claims;
 }
 
+bool playlist_folder_first(const char *folder, char *out, size_t out_size) {
+	DIR *dir = opendir(folder);
+	if (!dir) {
+		return false;
+	}
+	char **names = NULL;
+	size_t count = 0, capacity = 0;
+	struct dirent *de;
+	while ((de = readdir(dir)) != NULL) {
+		if (!playlist_is_playable_file(de->d_name)) {
+			continue;
+		}
+		if (count == capacity) {
+			size_t want = capacity ? capacity * 2 : 32;
+			char **grown = realloc(names, want * sizeof(*grown));
+			if (!grown) {
+				break;
+			}
+			names = grown;
+			capacity = want;
+		}
+		if (!(names[count] = strdup(de->d_name))) {
+			break;
+		}
+		count++;
+	}
+	closedir(dir);
+
+	folder_place_t *places = count ? calloc(count, sizeof(*places)) : NULL;
+	bool found = places != NULL;
+	if (found) {
+		folderorder_places(folder, (const char *const *)names, count, false, places);
+		size_t first = 0;
+		for (size_t i = 1; i < count; i++) {
+			placed_path_t a = {.path = names[i], .place = places[i]}, b = {.path = names[first], .place = places[first]};
+			if (placed_path_cmp(&a, &b) < 0) {
+				first = i;
+			}
+		}
+		found = snprintf(out, out_size, "%s/%s", folder, names[first]) < (int)out_size;
+	}
+	free(places);
+	for (size_t i = 0; i < count; i++) {
+		free(names[i]);
+	}
+	free(names);
+	return found;
+}
+
 void playlist_load_folder(const char *folder, const char *selected_filename) {
 	playlist_clear();
 

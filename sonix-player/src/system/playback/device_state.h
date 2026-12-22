@@ -174,6 +174,32 @@ void device_state_set_shuffle_inside(bool on);
 // without them.
 #define DEVICE_STATE_HAS_SHUFFLE_ALBUMS 1
 
+// Next album in order (Oasis Core): when a record ends, or Next is pressed on
+// its last track, the next one of all the records in the order set below; when
+// a folder ends, the next folder that holds a track of the library, folder by
+// folder by name, a folder before the folders in it. Back from the first track
+// is the one before, on its last track. Past the last one the music stops,
+// repeat-all or not. With the shuffle mode on, the record or folder opens on a
+// random track, as with shuffle albums. Never on together with shuffle albums:
+// setting either on sets the other off.
+bool device_state_albums_in_order(void);
+void device_state_set_albums_in_order(bool on);
+
+// The order of the records that "the next one" is taken from, as given to
+// library_index_open(). Kept in memory only; by name until told.
+void device_state_set_albums_order(library_order_t order, bool desc);
+
+// Whether going back from here goes to the record or folder before in that
+// order: on, on the queue's first track, and with one before it.
+bool device_state_in_order_back_ready(void);
+
+// Called with the playing track's position and length, as
+// device_state_read_ahead() is: in the last seconds of a record or folder, the
+// one that follows is found, and with gapless on its first track read ahead, so
+// that nothing but opening it is left for the moment this one ends.
+void device_state_in_order_ahead(double position, double total);
+#define DEVICE_STATE_HAS_ALBUMS_IN_ORDER 1
+
 // User-initiated skip to the next/previous track in the folder queue. Start
 // the new track and return true (optionally copying its path into out_path);
 // return false if the queue is empty.

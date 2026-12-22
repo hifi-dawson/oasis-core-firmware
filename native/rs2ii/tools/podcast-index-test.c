@@ -78,6 +78,19 @@ static int place(sqlite3 *db, const char *rel, long long *mtime) {
     return left;
 }
 
+static void state_of(sqlite3 *db, const char *rel, int *left, int *played) {
+    sqlite3_stmt *q = NULL;
+    *left = *played = -1;
+    if (sqlite3_prepare_v2(db, "SELECT left_at, played FROM EPISODES WHERE path = ?1", -1, &q, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(q, 1, at(rel), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(q) == SQLITE_ROW) {
+            *left = sqlite3_column_int(q, 0);
+            *played = sqlite3_column_int(q, 1);
+        }
+    }
+    sqlite3_finalize(q);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: %s <empty folder>\n", argv[0]);
@@ -197,7 +210,57 @@ int main(int argc, char **argv) {
     }
     sqlite3_finalize(q);
     check("its rows neither video files nor with covers of their own", video == 0 && art == 0);
+    /* Told in order (D427): the number and the season of each, which an index from before them has yet to read. */
+    check("an index from before the numbers has none yet, so its files are read again though none has changed",
+          !podcast_index_known(old, at("Podcast/Loose one.mp3"), 1700000000, 1));
+    sqlite3_exec(old, "UPDATE EPISODES SET track = 0", NULL, NULL, NULL);
+    check("read, and with no number: known, and not read again", podcast_index_known(old, at("Podcast/Loose one.mp3"), 1700000000, 1) &&
+                                                                     place(old, "Podcast/Loose one.mp3", NULL) == 30);
+    check("but a file changed since, or one never seen, is", !podcast_index_known(old, at("Podcast/Loose one.mp3"), 1700000001, 1) &&
+                                                                 !podcast_index_known(old, at("Podcast/Loose one.mp3"), 1700000000, 2) &&
+                                                                 !podcast_index_known(old, at("Podcast/Another.mp3"), 1700000000, 1));
     sqlite3_close(old);
+    static const PodcastNumber one = {0, 1, "Z.mp3"}, two = {1, 2, "Y.mp3"}, ten = {0, 10, "X.mp3"}, second = {2, 1, "A.mp3"},
+                               two_b = {1, 2, "Y2.mp3"}, two_c = {1, 2, "Y10.mp3"}, none = {0, 0, "B.mp3"}, unread = {0, -1, "C.mp3"};
+    check("by number, as numbers, whatever the files are called", podcast_index_number_order(&one, &two) < 0 &&
+                                                                      podcast_index_number_order(&ten, &two) > 0);
+    check("a season after the one before, and no season is the first", podcast_index_number_order(&second, &ten) > 0 &&
+                                                                           podcast_index_number_order(&one, &second) < 0);
+    check("two with one number by their names, the numbers in them as numbers", podcast_index_number_order(&two_b, &two_c) < 0 &&
+                                                                                    podcast_index_number_order(&two, &two) == 0);
+    const PodcastNumber all[] = {ten, one, two, second}, some[] = {ten, none, two}, before[] = {ten, unread};
+    check("a show is told in order when every episode has a number", podcast_index_in_order(all, 4) && podcast_index_in_order(all, 1));
+    check("and not with one that has none, or is not read yet, or no episodes",
+          !podcast_index_in_order(some, 3) && !podcast_index_in_order(before, 2) && !podcast_index_in_order(all, 0));
+    /* A place from a computer (D436). Every Oasis app saves a finished episode at 0, so one finished with a place past 0
+     * is a computer from before rule 8's "heard again" telling where it was heard to: the place alone. Otherwise its
+     * finished is taken as it comes, both ways, with its place. */
+    sqlite3 *k = NULL;
+    char k_path[700];
+    snprintf(k_path, sizeof(k_path), "%s/podcasts-take.db", card);
+    unlink(k_path);
+    check("an index for the take-in", sqlite3_open(k_path, &k) == SQLITE_OK && podcast_index_schema(k));
+    row(k, "Podcast/A.mp3", "S", 0);
+    sqlite3_exec(k, "UPDATE EPISODES SET played = 1", NULL, NULL, NULL); /* heard here */
+    row(k, "Podcast/B.mp3", "S", 600);                                   /* part way here */
+    row(k, "Podcast/C.mp3", "S", 0);
+    int left = -1, played = -1;
+#define STATE(rel) (state_of(k, rel, &left, &played), 1)
+    check("a new computer: heard again there, so new again here, at its place",
+          podcast_index_take(k, at("Podcast/A.mp3"), 1200, 0) == 1 && STATE("Podcast/A.mp3") && left == 1200 && !played);
+    check("an older computer, which keeps finished: its place alone, not marked played",
+          podcast_index_take(k, at("Podcast/B.mp3"), 900, 1) == 1 && STATE("Podcast/B.mp3") && left == 900 && !played);
+    check("finished there at 0: played here, its place cleared",
+          podcast_index_take(k, at("Podcast/C.mp3"), 0, 1) == 1 && STATE("Podcast/C.mp3") && left == 0 && played == 1);
+    check("finished false with no place: new again, its place as it was",
+          podcast_index_take(k, at("Podcast/C.mp3"), -1, 0) == 1 && STATE("Podcast/C.mp3") && left == 0 && !played);
+    check("a place alone, finished not said: the place, played as it was",
+          podcast_index_take(k, at("Podcast/A.mp3"), 300, -1) == 1 && STATE("Podcast/A.mp3") && left == 300 && !played);
+    check("nothing said, or no such episode: nothing changes",
+          podcast_index_take(k, at("Podcast/A.mp3"), -1, -1) == 0 && podcast_index_take(k, at("Podcast/none.mp3"), 10, 0) == 0 &&
+              STATE("Podcast/A.mp3") && left == 300);
+#undef STATE
+    sqlite3_close(k);
     printf(failures ? "podcast index: %d failed\n" : "podcast index: all good\n", failures);
     return failures ? 1 : 0;
 }

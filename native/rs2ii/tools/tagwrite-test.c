@@ -1,5 +1,5 @@
-/* tagwrite.c on its own (D149), on FLAC and MP3 files it makes: in place, written again whole, and
- * the layouts it must leave alone. Built and run by tools/asan-check.sh. */
+/* tagwrite.c on its own (D149, D423), on FLAC and MP3 files it makes: MQA told by its tags, in place, written
+ * again whole, and the layouts it must leave alone. Built and run by tools/asan-check.sh. */
 #include "../src/tagwrite.h"
 #include <stdio.h>
 #include <stdlib.h>

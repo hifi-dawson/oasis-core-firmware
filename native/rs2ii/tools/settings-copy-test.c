@@ -170,6 +170,51 @@ int main(void) {
     assert(!strcmp(folder_name, FOLDER));
     settings_copy_folder(NULL);
 
+    /* Reset all settings (D432): this player's own copy goes, whichever folder it is in (D172), or the next start would
+     * bring the old settings back. What the library reads stays, and so does another player's copy. */
+    assert(!system("rm -rf " CARD " " SETTINGS_ROOT " && mkdir -p " SETTINGS_ROOT "/oasis " CARD "/settings"));
+    put(CARD "/settings/prefs.txt", "version=13\nday=1\n"); /* the RS2 II's, on the same card */
+    settings_copy_folder("settings-r1");
+    put(PREFS, "version=13\nday=0\n");
+    put(CONFIG, "[player]\nvolume = 34\n");
+    put(SCAN, "Music\n");
+    put(SETTINGS_ROOT "/oasis/artist_exceptions.txt", "Me & You\n");
+    fresh_memory();
+    settings_copy_keep(CARD);
+    assert(holds(CARD "/settings-r1/prefs.txt", "version=13\nday=0\n"));
+    settings_copy_forget(CARD);
+    assert(gone(CARD "/settings-r1/prefs.txt") && gone(CARD "/settings-r1/config.ini") && gone(CARD "/settings-r1/artist_exceptions.txt"));
+    assert(holds(CARD "/settings-r1/scan_folders.txt", "Music\n") && holds(CARD "/settings/prefs.txt", "version=13\nday=1\n"));
+    remove(PREFS); /* as the reset leaves them: no prefs, and a config with the volume and the time */
+    remove(SETTINGS_ROOT "/oasis/artist_exceptions.txt");
+    assert(!settings_copy_restore(CARD) && gone(PREFS));
+
+    /* A new setup, and a player in use (D431): new only with no settings here or on the card, and no library of Oasis's on
+     * the card either. Anything less plain than that is a player in use. */
+    const char *const WIPE = "rm -rf " CARD " " SETTINGS_ROOT " && mkdir -p " SETTINGS_ROOT "/oasis " CARD;
+    assert(!system(WIPE));
+    assert(!settings_copy_restore(CARD) && settings_copy_new_setup(CARD));
+    put(SONIX, "[player]\nvolume = 12\n"); /* SonixOS's are not Oasis's */
+    assert(!settings_copy_restore(CARD) && settings_copy_new_setup(CARD));
+    put(CARD "/library.db", "filed as it is\n");
+    assert(!settings_copy_restore(CARD) && !settings_copy_new_setup(CARD));
+    remove(CARD "/library.db");
+    put(CONFIG, "[player]\nvolume = 34\n"); /* nothing changed yet but the volume: in use */
+    assert(!settings_copy_restore(CARD) && !settings_copy_new_setup(CARD));
+    remove(CONFIG);
+    put(PREFS, "version=13\n");
+    assert(!settings_copy_restore(CARD) && !settings_copy_new_setup(CARD));
+    fresh_memory();
+    settings_copy_keep(CARD);
+    remove(PREFS); /* erased, and back from the card: in use */
+    assert(settings_copy_restore(CARD) && !settings_copy_new_setup(CARD));
+    /* First started with no card: its defaults are there by the time the card comes, and it is new all the same. */
+    assert(!system(WIPE));
+    settings_copy_no_card();
+    put(CONFIG, "[player]\nvolume = 9\n");
+    assert(!settings_copy_restore(CARD) && settings_copy_new_setup(CARD));
+    assert(!settings_copy_restore(CARD) && !settings_copy_new_setup(CARD)); /* and not at the start after */
+
     puts("settings copy: all as they should be");
     return 0;
 }

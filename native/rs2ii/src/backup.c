@@ -48,6 +48,7 @@ static const Item ITEMS[] = {
     {AT_CARD, ".oasis/podcasts.db", true, false, true},
     {AT_CARD, ".oasis/replaygain.txt", true, false, false},
     {AT_CARD, ".oasis/favorites.txt", true, false, false},
+    {AT_CARD, ".oasis/ratings.txt", true, false, false}, /* the stars (D290), which no scan makes again (D428) */
     {AT_CARD, ".oasis/playlists.txt", true, false, false},
     {AT_CARD, ".oasis/playlist-info.txt", true, false, false},
     {AT_CARD, ".oasis/playlist-covers.txt", true, false, false}, /* what each shows, and the pictures chosen (D267) */

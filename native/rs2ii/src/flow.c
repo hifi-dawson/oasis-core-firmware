@@ -29,9 +29,24 @@ static inline int up(float v) {
 typedef struct {
     int index;
     float d, xc, zc, ca, sa, cw, ch;
+    float wide, tall; /* the share of that size a cover in its own shape stands in: on its foot, in the middle (D449) */
     int cy;
     bool reflect;
 } Placed;
+
+void flow_shares(int w, int h, float *wide, float *tall) {
+    int longest = w > h ? w : h;
+    *wide = *tall = 1;
+    if (w <= 0 || h <= 0 || (float)abs(w - h) <= (float)longest * 0.015f)
+        return;
+    *wide = (float)w / (float)longest;
+    *tall = (float)h / (float)longest;
+}
+void flow_stretch(const uint16_t *pixels, int w, int h, int stride, uint16_t out[FLOW_PACK_SIDE * FLOW_PACK_SIDE]) {
+    for (int y = 0; y < FLOW_PACK_SIDE; y++)
+        for (int x = 0; x < FLOW_PACK_SIDE; x++)
+            out[y * FLOW_PACK_SIDE + x] = pixels[((2 * y + 1) * h / (2 * FLOW_PACK_SIDE)) * stride + (2 * x + 1) * w / (2 * FLOW_PACK_SIDE)];
+}
 
 void flow_tune(FlowShape *s, float angle_degrees, float near_scale, float step_share, float camera_share) {
     float S = (float)s->cover;
@@ -65,7 +80,7 @@ void flow_shape(FlowShape *s, int width, int height, int cover, int cy) {
     }
     s->reflect = 0.42f;
     s->reflect_inverse = 1.0f / s->reflect;
-    s->fade = 92;
+    s->fade = 116; /* a quarter up on the 92 it was before D440 */
     s->shade_near = 18;
     s->shade_far = 74;
     s->floor = 0;
@@ -102,6 +117,7 @@ static void place(const FlowShape *s, int index, float pos, float flip, Placed *
     p->index = index;
     p->d = d;
     p->cw = p->ch = (float)s->cover;
+    p->wide = p->tall = 1;
     p->cy = s->cy;
     p->reflect = true;
     if (ad < 1) { /* on its way between the middle and the first place at the side */
@@ -131,7 +147,7 @@ static float along(const FlowShape *s, const Placed *p, float sx) {
 static bool columns(const FlowShape *s, const Placed *p, int *from, int *to) {
     if (p->ca < 0.01f)
         return false;
-    float half = 0.5f * p->cw;
+    float half = 0.5f * p->cw * p->wide;
     float left = screen_x(s, p, -half) + (float)s->cx, right = screen_x(s, p, half) + (float)s->cx;
     *from = (int)ceilf(left - 0.5f);
     *to = (int)floorf(right - 0.5f);
@@ -141,6 +157,25 @@ bool flow_span(const FlowShape *s, float pos, int index, int *left, int *right) 
     Placed p;
     place(s, index, pos, 0, &p);
     return columns(s, &p, left, right) && *right >= 0 && *left < s->width;
+}
+
+const FlowThrow FLOW_THROW_NOW = {0.6f, 2, 0.2f, 1.6f};
+const FlowThrow FLOW_THROW_BEFORE = {0.45f, 3, 0.25f, 2.0f};
+static float in_row(float p, float last) {
+    return p < 0 ? 0 : p > last ? last : p;
+}
+int flow_throw_plan(const FlowThrow *feel, float pos, float speed, int count, float *to, uint32_t *ms) {
+    float last = count > 1 ? (float)(count - 1) : 0;
+    speed = speed > FLOW_SPEED_MAX ? FLOW_SPEED_MAX : speed < -FLOW_SPEED_MAX ? -FLOW_SPEED_MAX : speed;
+    *to = in_row(roundf(in_row(pos + speed * feel->carry, last)), last);
+    *ms = 300;
+    float way = *to - pos;
+    if (fabsf(speed) <= 0.5f || way * speed <= 0)
+        return 3;
+    float seconds = (float)feel->power * fabsf(way) / fabsf(speed);
+    seconds = seconds < feel->least ? feel->least : seconds > feel->most ? feel->most : seconds;
+    *ms = (uint32_t)(seconds * 1000);
+    return feel->power;
 }
 
 /* A blend of two RGB565 colours at f/32 of the first: a cover's edge row, part covered. */
@@ -368,7 +403,7 @@ static void rows_to_scratch(const FlowShape *s, const uint16_t *src, int y0, int
 
 /* Columns `from` to `to` of one placed cover, with its reflection, into the scratch: rows y0 .. y0 + n - 1. */
 static long draw_cover(const FlowShape *s, const Placed *p, const FlowCover *c, int from, int to, int y0, int n) {
-    const float F = s->camera, CW = p->cw, CH = p->ch, half = 0.5f * CW;
+    const float F = s->camera, CW = p->cw * p->wide, CH = p->ch, half = 0.5f * CW, square = 0.5f * p->cw;
     const bool packed = !c->pixels && c->packed, blank = !c->pixels && !packed;
     const int cw = blank ? 1 : c->w, chh = blank ? 1 : c->h, stride = blank ? 0 : packed ? 1 : c->stride;
     uint16_t unpacked[FLOW_PACK_SIDE]; /* the packed picture's column sx_now */
@@ -387,8 +422,10 @@ static long draw_cover(const FlowShape *s, const Placed *p, const FlowCover *c, 
         float u = along(s, p, (float)x + 0.5f - (float)s->cx);
         u = u < -half ? -half : u > half ? half : u;
         float depth = F + p->zc + u * p->sa, h = CH * F / depth, top = (float)p->cy - 0.5f * h, bot = top + h;
+        if (p->tall < 1)
+            top = bot - h * p->tall;
         /* Darker towards the edge turned away. */
-        float far = p->sa >= 0 ? (u + half) / CW : (half - u) / CW;
+        float far = p->sa >= 0 ? (u + square) / p->cw : (square - u) / p->cw;
         int dark = (int)(turn * ((float)s->shade_near + (float)(s->shade_far - s->shade_near) * far));
         uint32_t light = (uint32_t)(256 - dark + 4) >> 3; /* of 32 */
         light = light > 32 ? 32 : light;
@@ -399,7 +436,7 @@ static long draw_cover(const FlowShape *s, const Placed *p, const FlowCover *c, 
             sx_now = sx;
         }
         const uint16_t *col = blank ? &blank_px : packed ? unpacked : c->pixels + sx;
-        float per_row = (float)chh * 65536.0f * depth / (CH * F); /* the picture's rows a screen row */
+        float per_row = (float)chh * 65536.0f * depth / (CH * p->tall * F); /* the picture's rows a screen row */
         int first = up(top), last = down(bot) - 1;
         uint32_t dv = blank ? 0 : (uint32_t)per_row;
         uint32_t v0 = blank ? 0 : (uint32_t)(((float)first + 0.5f - top) * per_row);
@@ -431,7 +468,7 @@ static long draw_cover(const FlowShape *s, const Placed *p, const FlowCover *c, 
             column[foot - y0] = mix32(light >= 32 ? px : dim32(px, light), column[foot - y0], (uint32_t)(below * 32.0f));
             written++;
         }
-        /* The reflection: the cover upside down under its foot, fading into the floor. */
+        /* The reflection: the cover upside down under its foot, fading into the floor, and no longer than it is tall. */
         if (!p->reflect || s->fade <= 0)
             continue;
         float length = h * s->reflect;
@@ -462,8 +499,10 @@ typedef struct {
     int a, b;
 } Todo;
 
-static void todo_add(const FlowShape *s, Todo *list, int *count, const Placed *p, int a, int b, FlowGet get, void *user) {
-    Todo *t = &list[(*count)++];
+/* The cover at p, in its own shape if it has one, in columns a to b of the picture. True where it hides all behind it: a
+ * square one. Past the others those behind show, above and beside them. */
+static bool todo_add(const FlowShape *s, Todo *list, int *count, const Placed *p, int a, int b, FlowGet get, void *user) {
+    Todo *t = &list[*count];
     t->p = *p;
     t->a = a;
     t->b = b;
@@ -471,8 +510,22 @@ static void todo_add(const FlowShape *s, Todo *list, int *count, const Placed *p
     if (!get(p->index, &t->c, user) || t->c.w <= 0 || t->c.h <= 0) {
         t->c.pixels = NULL;
         t->c.packed = NULL;
+        t->c.wide = t->c.tall = 0;
     }
-    (void)s;
+    bool own = t->c.wide > 0 && t->c.tall > 0 && (t->c.wide < 1 || t->c.tall < 1);
+    if (own) {
+        int from, to;
+        t->p.wide = t->c.wide;
+        t->p.tall = t->c.tall;
+        if (!columns(s, &t->p, &from, &to))
+            return false;
+        t->a = a > from ? a : from;
+        t->b = b < to ? b : to;
+        if (t->a > t->b)
+            return false;
+    }
+    (*count)++;
+    return !own;
 }
 static void scratch_floor(const FlowShape *s, int pixels) {
     if (!s->floor)
@@ -505,11 +558,11 @@ long flow_draw(const FlowShape *s, uint16_t *dst, float pos, int count, float fl
         if (!columns(s, &p, &from, &to))
             continue;
         int a = from < 0 ? 0 : from, b = to > limit ? limit : to;
-        if (a <= b)
-            todo_add(s, todo, &todos, &p, a, b, get, user);
-        if (from - 1 < limit)
+        bool hides = a > b || todo_add(s, todo, &todos, &p, a, b, get, user);
+        if (hides && from - 1 < limit)
             limit = from - 1;
     }
+    int lefts = todos;
     limit = 0;
     for (int i = (int)ceilf(pos + 1.0f - 1e-4f), k = 0; i < count && k < SIDE_MAX && limit < W; i++, k++) {
         if (i < 0)
@@ -518,11 +571,17 @@ long flow_draw(const FlowShape *s, uint16_t *dst, float pos, int count, float fl
         if (!columns(s, &p, &from, &to))
             continue;
         int a = from < limit ? limit : from, b = to >= W ? W - 1 : to;
-        if (a <= b)
-            todo_add(s, todo, &todos, &p, a, b, get, user);
-        if (to + 1 > limit)
+        bool hides = a > b || todo_add(s, todo, &todos, &p, a, b, get, user);
+        if (hides && to + 1 > limit)
             limit = to + 1;
     }
+    /* Drawn from the furthest in: where one doesn't hide all behind it (D449) they overlap. */
+    for (int k = 0; k < 2; k++)
+        for (int i = k ? lefts : 0, j = (k ? todos : lefts) - 1; i < j; i++, j--) {
+            Todo t = todo[i];
+            todo[i] = todo[j];
+            todo[j] = t;
+        }
     /* Then the one or two on their way to or from the middle, the one further out first. */
     int lo = (int)floorf(pos), order[2] = {lo, lo + 1};
     if (fabsf((float)order[0] - pos) < fabsf((float)order[1] - pos)) {
@@ -557,7 +616,7 @@ long flow_draw(const FlowShape *s, uint16_t *dst, float pos, int count, float fl
 }
 
 long flow_draw_card(const FlowShape *s, uint16_t *dst, const FlowCover *card, int mid_y, float turn, float scale) {
-    Placed p = {.index = -1, .cw = (float)card->w * scale, .ch = (float)card->h * scale, .cy = mid_y};
+    Placed p = {.index = -1, .cw = (float)card->w * scale, .ch = (float)card->h * scale, .wide = 1, .tall = 1, .cy = mid_y};
     float a = -(turn < 0 ? 0 : turn > 1 ? 1 : turn) * HALF_PI;
     p.ca = cosf(a);
     p.sa = sinf(a);

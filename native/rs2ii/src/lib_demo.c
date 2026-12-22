@@ -22,6 +22,7 @@ LibImported lib_imported;
 volatile uint32_t lib_list_moved_ms;
 volatile uint32_t lib_list_fast_ms;
 volatile uint32_t lib_flow_moved_ms;
+volatile bool lib_flow_own;
 
 /* Albums in the chosen order, optionally one artist's. */
 static int order = ORDER_YEAR_UP;
@@ -161,7 +162,7 @@ static bool holds(const char *name) {
  * playlists, which are the person's own, keep what they hold. */
 static bool demo_empty;
 /* Podcasts (D68): three shows' folders on the pretend card, covers borrowed
- * from the albums. Newest first in each. */
+ * from the albums. Newest first in each but the one told in order (D427). */
 bool demo_no_podcasts;
 /* Playback refused, as a player in DAC mode refuses it (D56, D400). */
 bool demo_refuses_play;
@@ -171,7 +172,8 @@ static bool episode_here(int e) { return e >= 0 && e < EPISODE_COUNT && !demo_ep
 static const struct {
     const char *title;
     int cover;
-} shows[SHOW_COUNT] = {{"Field Notes", 0}, {"Small Rooms", 2}, {"The Long Wave", 5}};
+    bool in_order; /* D427: its episodes numbered, the oldest the first */
+} shows[SHOW_COUNT] = {{"Field Notes", 0, false}, {"Small Rooms", 2, true}, {"The Long Wave", 5, false}};
 static const struct {
     const char *title;
     int show, seconds;
@@ -256,6 +258,11 @@ static int list(ListKind kind, int owner, int *ids) {
         for (; n < library[owner].count; n++)
             ids[n] = library[owner].first + n;
         return n;
+    case LIST_ARTIST_TRACKS:
+        for (int i = 0; i < TRACK_COUNT; i++)
+            if (library[tracks[i].album].artist == owner)
+                ids[n++] = i;
+        return n;
     case LIST_FAVORITES:
         return favorites(ids);
     case LIST_PLAYLISTS:
@@ -318,6 +325,7 @@ static int podcast_list(ListKind kind, int owner, int *ids) {
         for (int j = i; j > 0; j--) {
             int x = ids[j - 1], y = ids[j];
             bool swap = kind == LIST_EPISODES_STARTED ? episode_state[x].heard < episode_state[y].heard
+                        : kind == LIST_EPISODES && shows[owner].in_order ? episodes[x].date > episodes[y].date
                                                       : episodes[x].date < episodes[y].date;
             if (!swap)
                 break;
@@ -337,7 +345,9 @@ static int count(ListKind kind, int owner) {
     int ids[TRACK_COUNT + ALBUM_COUNT];
     return list_any(kind, owner, ids);
 }
+unsigned lib_demo_album_reads;
 static int at(ListKind kind, int owner, int position) {
+    lib_demo_album_reads += kind == LIST_ALBUMS && owner < 0;
     int ids[TRACK_COUNT + ALBUM_COUNT];
     int n = list_any(kind, owner, ids);
     return position >= 0 && position < n ? ids[position] : -1;
@@ -370,11 +380,12 @@ static int item_from_key(ItemType type, const char *key) {
     long id = strtol(key, &end, 10);
     return !*end && item_valid((Item){type, (int)id}) ? (int)id : -1;
 }
+static const char *title(Item i);
 static void subtitle(Item i, char *buf, size_t n) {
     if (!item_valid(i))
         snprintf(buf, n, "%s", "");
     else if (i.type == ITEM_ALBUM)
-        snprintf(buf, n, "%s", artist_names[library[i.id].artist]);
+        snprintf(buf, n, "%s", title((Item){ITEM_ARTIST, library[i.id].artist}));
     else if (i.type == ITEM_ARTIST) {
         int count = 0;
         for (int j = 0; j < ALBUM_COUNT; j++)
@@ -526,7 +537,16 @@ static const char *darwin_filter_name(int i) {
         "Darwin 10: Darwin Ultra"};
     return i >= 0 && i < DARWIN_FILTERS ? names[i] : "";
 }
+int demo_named_track = -1; /* the checks': a track by a longer name (D429) */
+const char *demo_named;
+Item demo_named_item[2] = {{ITEM_ALBUM, -1}, {ITEM_ALBUM, -1}}; /* and any two others (D442) */
+const char *demo_named_is[2];
 static const char *title(Item i) {
+    if (i.type == ITEM_TRACK && i.id >= 0 && i.id == demo_named_track)
+        return demo_named;
+    for (int k = 0; k < 2; k++)
+        if (i.id >= 0 && i.type == demo_named_item[k].type && i.id == demo_named_item[k].id)
+            return demo_named_is[k];
     static const char *const GENRES[3] = {"Ambient", "Jazz", "Rock"};
     if (i.type == ITEM_GENRE)
         return i.id >= 0 && i.id < 3 ? GENRES[i.id] : "Unknown";
@@ -669,7 +689,34 @@ static const lv_image_dsc_t *cover_large(int album, int size) {
                               .data = (const uint8_t *)to};
     return image;
 }
+/* In its own shape (D449): two albums are not square, if a check names them, their pictures cut from the fixture's. */
+int lib_demo_wide_album = -1, lib_demo_tall_album = -1;
+static const lv_image_dsc_t *cover_own(int album, int size) {
+    static lv_image_dsc_t made[2][2];
+    const lv_image_dsc_t *from = cover(album, size);
+    bool wide = album == lib_demo_wide_album;
+    if (!from || (!wide && album != lib_demo_tall_album))
+        return from;
+    lv_image_dsc_t *image = &made[wide][size == 256];
+    int w = wide ? size : size * 2 / 3, h = wide ? size * 9 / 16 : size;
+    uint16_t *to = (uint16_t *)image->data;
+    if (!to)
+        to = malloc((size_t)w * h * 2);
+    assert(to && (size == 164 || size == 256));
+    for (int y = 0; y < h; y++)
+        memcpy(to + y * w, (const uint16_t *)from->data + (y + (size - h) / 2) * size + (size - w) / 2, (size_t)w * 2);
+    *image = (lv_image_dsc_t){.header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = w, .h = h, .stride = w * 2},
+                              .data_size = (size_t)w * h * 2, .data = (const uint8_t *)to};
+    return image;
+}
+bool lib_demo_covers_busy;
+int lib_demo_large_refs[ALBUM_COUNT];
+static bool covers_quiet(void) { return !lib_demo_covers_busy; }
 static const lv_image_dsc_t *cover(int album, int size) {
+    if (size > 480 && size < LIB_COVER_SOON && album >= 0 && album < ALBUM_COUNT)
+        lib_demo_large_refs[album]++;
+    if (size < 0)
+        return cover_own(album, -size);
     if (LIB_ART_IS_PLAYLIST(album)) /* a playlist's chosen picture (D267) */
         album = (album - LIB_ART_PLAYLIST) % ALBUM_COUNT;
     bool fixture = false;
@@ -709,7 +756,11 @@ static const lv_image_dsc_t *cover(int album, int size) {
     return image;
 }
 static void cover_release(int album, int size) {
-    (void)album, (void)size; /* the fixture's art stays loaded */
+    /* The fixture's art stays loaded; the large ones' holds are counted for the checks. */
+    if (size > 480 && size < LIB_COVER_SOON && album >= 0 && album < ALBUM_COUNT) {
+        lib_demo_large_refs[album]--;
+        assert(lib_demo_large_refs[album] >= 0);
+    }
 }
 static bool cover_none(int album, int size) {
     (void)size;
@@ -722,14 +773,34 @@ static bool flow_ready(int here) {
     (void)here;
     return true;
 }
+bool lib_demo_flow_unread;
 static int flow_album(int position, int count) {
-    return count == ALBUM_COUNT ? at(LIST_ALBUMS, -1, position) : -1;
+    if (lib_demo_flow_unread || count != ALBUM_COUNT)
+        return -1;
+    lib_demo_album_reads--; /* from memory, as Sonix's is */
+    return at(LIST_ALBUMS, -1, position);
 }
-static const uint8_t *cover_packed(int album) {
+static const uint8_t *cover_packed(int album, int *w, int *h) {
     static uint8_t packed[ALBUM_COUNT][FLOW_PACK_BYTES];
     static bool made[ALBUM_COUNT];
     if (!lib_demo_flow_small || album < 0 || album >= ALBUM_COUNT)
         return NULL;
+    if (w)
+        *w = *h = FLOW_PACK_SIDE;
+    if (lib_flow_own && (album == lib_demo_wide_album || album == lib_demo_tall_album)) {
+        static uint8_t own[FLOW_PACK_BYTES * 2];
+        static uint16_t whole[FLOW_PACK_SIDE * FLOW_PACK_SIDE];
+        bool late = lib_demo_flow_late;
+        lib_demo_flow_late = false;
+        const lv_image_dsc_t *from = cover(album, -FLOW_PACK_SIDE);
+        lib_demo_flow_late = late;
+        uint8_t *to = own + (album == lib_demo_wide_album ? 0 : FLOW_PACK_BYTES);
+        flow_stretch((const uint16_t *)from->data, (int)from->header.w, (int)from->header.h, (int)from->header.stride / 2, whole);
+        flow_pack(whole, FLOW_PACK_SIDE, to);
+        if (w)
+            *w = (int)from->header.w, *h = (int)from->header.h;
+        return to;
+    }
     if (!made[album]) {
         bool late = lib_demo_flow_late;
         lib_demo_flow_late = false;
@@ -748,7 +819,25 @@ static void packed_coming(const int *albums, int n) {
 /* From the card's cache alone (D406): the fixture is all cached but the album the checks say is not. */
 int lib_demo_uncached_album = -1;
 static const lv_image_dsc_t *cover_cached(int album, int size) {
-    return album == lib_demo_uncached_album ? NULL : cover(album, size);
+    if (album == lib_demo_uncached_album)
+        return NULL;
+    if (size < LIB_COVER_SOON)
+        return cover(album, size);
+    static lv_image_dsc_t soon[ALBUM_COUNT]; /* D453: from the smallest, so that it can be told from the large one */
+    size -= LIB_COVER_SOON;
+    lv_image_dsc_t *image = &soon[album];
+    if (image->data && (int)image->header.w == size)
+        return image;
+    free((void *)image->data);
+    const uint16_t *from = (const uint16_t *)cover(album, 64)->data;
+    uint16_t *to = malloc((size_t)size * size * 2);
+    assert(to);
+    for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+            to[y * size + x] = from[(y * 64 / size) * 64 + x * 64 / size];
+    *image = (lv_image_dsc_t){.header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = size, .h = size, .stride = size * 2},
+                              .data_size = (size_t)size * size * 2, .data = (const uint8_t *)to};
+    return image;
 }
 
 /* ---- Audiobooks (D67): five on the pretend card. Three by one author, two
@@ -928,6 +1017,15 @@ static bool show_counts(int show, int *all, int *fresh) {
         }
     return true;
 }
+static int podcast_list(ListKind kind, int owner, int *ids);
+static int show_from(int show, bool *in_order) {
+    int ids[EPISODE_COUNT], n = show >= 0 && show < SHOW_COUNT ? podcast_list(LIST_EPISODES, show, ids) : 0;
+    *in_order = n && shows[show].in_order;
+    for (int i = 0; i < n && *in_order; i++)
+        if (!episode_state[ids[i]].played)
+            return ids[i];
+    return n ? ids[0] : -1;
+}
 static bool episode_play(int e) {
     if (demo_refuses_play || e < 0 || e >= EPISODE_COUNT)
         return false;
@@ -1071,7 +1169,10 @@ static int duration(void) {
     int t = now_track();
     return t >= 0 ? tracks[t].seconds : 0;
 }
-static void format(char *out, size_t size) { snprintf(out, size, "%s", ""); }
+const char *demo_format = "";
+bool demo_mqa;
+static void format(char *out, size_t size) { snprintf(out, size, "%s", demo_format); }
+static bool now_mqa(void) { return demo_mqa; }
 /* The fixture's queue says where it came from by what it holds. */
 static void playing_from(char *kind, size_t kind_size, char *title, size_t title_size) {
     int album = oasis.queue_count ? tracks[oasis.queue[0].track].album : -1;
@@ -1169,6 +1270,8 @@ static void play_setting_set(int which, int value) {
     int block = demo_play_settings[PLAY_LINEOUT_BLOCK]; /* refused, as the engine refuses it: with no jack to drive */
     if (which == PLAY_LINEOUT && value && block && block != 3)
         return;
+    if (value && (which == PLAY_SHUFFLE_ALBUMS || which == PLAY_NEXT_IN_ORDER)) /* never both (D450) */
+        demo_play_settings[which == PLAY_SHUFFLE_ALBUMS ? PLAY_NEXT_IN_ORDER : PLAY_SHUFFLE_ALBUMS] = 0;
     if (which >= 0 && which < PLAY_SETTINGS)
         demo_play_settings[which] = value;
 }
@@ -1270,10 +1373,15 @@ static bool toggle(void) {
         return false;
     return true;
 }
+static bool previous_again(void) { return episode_loaded < 0 && book_loaded < 0 && oasis.queue_count && oasis.elapsed > 3; }
 static void step(int direction) {
     if (episode_loaded >= 0)
         return; /* the keys skip in it */
-    if (book_loaded < 0) {
+    if (direction < 0 && previous_again()) { /* the track again (D426) */
+        oasis.elapsed = 0;
+        if (!oasis.skip_stays_paused)
+            oasis.playing = true;
+    } else if (book_loaded < 0) {
         int album = queue_album();
         if (direction > 0 && demo_play_settings[PLAY_SHUFFLE_ALBUMS] && album >= 0 && oasis.current == oasis.queue_count - 1) {
             bool was = oasis.playing; /* Next on an album's last track: another at random (D407) */
@@ -1281,6 +1389,22 @@ static void step(int direction) {
             if (oasis.skip_stays_paused)
                 oasis.playing = was;
             return;
+        }
+        if (demo_play_settings[PLAY_NEXT_IN_ORDER] && album >= 0 && /* the one beside it in the Album order (D450) */
+            oasis.current == (direction > 0 ? oasis.queue_count - 1 : 0)) {
+            bool was = oasis.playing;
+            int here = 0, n = count(LIST_ALBUMS, -1);
+            while (here < n && at(LIST_ALBUMS, -1, here) != album)
+                here++;
+            here += direction;
+            if (here >= 0 && here < n) {
+                play((Item){ITEM_ALBUM, at(LIST_ALBUMS, -1, here)}, direction > 0 ? 0 : count(LIST_ALBUM_TRACKS, at(LIST_ALBUMS, -1, here)) - 1);
+                if (oasis.skip_stays_paused)
+                    oasis.playing = was;
+                return;
+            }
+            if (direction > 0)
+                return; /* the last: what plays goes on */
         }
         advance(&oasis, direction);
         if (!oasis.skip_stays_paused) /* as a skip starts the music on the player */
@@ -1333,6 +1457,10 @@ static bool queue_select(int v) {
 }
 static void move(int from, int to) { queue_move(&oasis, from, to); }
 static void remove_entry(int index) { queue_remove(&oasis, index); }
+static void insert_entry(int track, int index) { queue_insert(&oasis, track, index); }
+int demo_long_track = -1; /* the checks': a track of over an hour */
+static int track_seconds(int t) { return t < 0 || t >= TRACK_COUNT ? 0 : t == demo_long_track ? 3727 : tracks[t].seconds; }
+static bool lengths_came(void) { return false; }
 static int clear_upcoming(void) {
     int n = oasis.queue_count - oasis.current - 1;
     if (n <= 0)
@@ -1822,6 +1950,7 @@ const LibBackend lib_demo = {
     .episode_count = episode_count,
     .episode_info = episode_info,
     .show_counts = show_counts,
+    .show_from = show_from,
     .episode_play = episode_play,
     .episode_mark = episode_mark,
     .episode_restart = episode_restart,
@@ -1893,6 +2022,7 @@ const LibBackend lib_demo = {
     .cover_release = cover_release,
     .cover_none = cover_none,
     .cover_cached = cover_cached,
+    .covers_quiet = covers_quiet,
     .flow_ready = flow_ready,
     .flow_album = flow_album,
     .cover_packed = cover_packed,
@@ -1905,6 +2035,7 @@ const LibBackend lib_demo = {
     .elapsed = elapsed,
     .duration = duration,
     .format = format,
+    .now_mqa = now_mqa,
     .playing_from = playing_from,
     .modes = modes,
     .set_modes = set_modes,
@@ -1913,6 +2044,7 @@ const LibBackend lib_demo = {
     .play_random_album = play_random_album,
     .toggle = toggle,
     .step = step,
+    .previous_again = previous_again,
     .seek = seek,
     .enqueue = add,
     .play_items = play_items,
@@ -1920,6 +2052,9 @@ const LibBackend lib_demo = {
     .queue_select = queue_select,
     .queue_move = move,
     .queue_remove = remove_entry,
+    .queue_insert = insert_entry,
+    .track_seconds = track_seconds,
+    .lengths_came = lengths_came,
     .queue_clear_upcoming = clear_upcoming,
     .poll = poll,
     .scan = scan,

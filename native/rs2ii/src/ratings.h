@@ -14,6 +14,15 @@ int ratings_get(const char *path);
 /* Sets it (0 to 5) and saves the file, to a ".part" then renamed. False when stars is out of range or it can't be
  * kept in memory; a failed save still keeps it, for the next one. */
 bool ratings_set(const char *path, int stars);
+/* A sync's take-in (D439): what it says of many tracks, each path from root, stars 0 to 5 and anything else passed over;
+ * a 0 for a track never rated here adds no line. All of it is one write of the file, or none where nothing differs, so
+ * thousands are as quick as one, and a player that loses power has the file from before or the whole of it. Returns how
+ * many tracks changed. */
+typedef struct {
+    const char *path;
+    int stars;
+} RatingTaken;
+int ratings_take(const char *root, const RatingTaken *given, int n);
 /* How many tracks have a line, and each in turn (sorted by path), for the sync's snapshot. */
 int ratings_count(void);
 bool ratings_at(int i, char *path, unsigned size, int *stars); /* path copied: false past the end */

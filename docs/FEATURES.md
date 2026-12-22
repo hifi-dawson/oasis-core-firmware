@@ -26,9 +26,14 @@ How to read it:
 - **Numbers in names count as numbers** in every list by name ("Now 9" before "Now 10"): albums, artists, tracks, genres, playlists, books, shows, presets and Files (D412; PC only). A library from before has its order written again once, by itself, at the first start.
 - **An album's page**: the cover, its facts and Play album at the top, the tracks open below (D98, D105); year and genre from the library (D44); albums of several discs as one list with disc headings, or a disc at a time (D46, D47).
 - **Artists** (album artists, with album counts, or everyone named on the tracks, by Music settings, Artists page: D269; tried on the RS2 II), **All artists** (everyone credited, guests too), **Genres**, **Most played**, **History**, **Recently added** (every album, the newest on the card first by its earliest track; hidden until added in Music settings, or to Home with Home's pencil, Customize Home: D323, D415; PC only), **Favorites**, **All tracks** (D43, D113), and **Shuffle all**, a place that plays every track shuffled (D286; PC only). Track details: tags, format, bitrate, replay gain tags, size and file (D113).
+- **Artists and albums as covers** (D446): Artists, All artists, Albums and Recently added each as a list, as at first, or as covers side by side, by a button in their heading or in Music settings (**Show artists as** for artists, D452); two, three or four to a line (four not at 240 px wide). A genre's albums and search stay lists.
+- **An artist's page** (D447) begins with one of their covers, their name, how many albums and tracks, and Play and Shuffle, a switch in Music settings, on; their albums as a list, covers or Sleeves, for every artist.
+- **Hide bars while scrolling** (D448), in Settings, Display: the heading and the player bar fold away as a list is scrolled down and come back on the way up. On for a new setup, off on a player in use.
+- **Track opens Now Playing** (D443): a tapped track opens Now Playing, or with the switch off plays while the page stays.
 - What is playing is lit across its row wherever a list has it (D105).
 - **Select**: rows ticked together in most lists, then Play, Play next, Add to queue, To playlist, Favorite and more for all of them (D155).
 - **Library scan**: look for changes, scan chosen folders at any depth, or the whole card; covers made ahead; progress as "Scanning, n of m" (D60, D61, D90). The covers made after a scan say how far they have got, "Making covers, n of m", on the scan's page, in Settings and on the Library tile or row, and nothing once done (D281; built and tested on the PC, not yet tried on a player). Clear library, with or without a new scan (D61). Library folders chosen on a page of their own (D111); music is read from the card's Music folder until folders are chosen there, and with none the library says to make one (D321; built and tested on the PC, not yet tried on a player). Organize: use track artist, split artists and genres, join albums, ignore articles (D116). Empty and in-between states say so, with Scan the card (D62).
+- **Organize** (D116): artists and genres split at the marks chosen, names not to split, albums joined. A new setup splits artists and genres, as the apps do (D431; PC only); a player in use stays as it is.
 - **Statistics and Duplicates** (D291; PC only), in Settings › Library › Tools: the library's tracks, albums, files and size, its formats, sample rates and word lengths, and any file no longer on the card; and the tracks that are there more than once (the same title, artist and length), each copy to play or hold for its menu.
 
 ## Sleeves
@@ -37,17 +42,21 @@ How to read it:
 - The letter or decade it is at shows in a pill while it moves, following the album order (D191). Covers 256 px, four showing each side; Music settings' Sleeves section has the artist pages' switch and Immersive Sleeves, covers only (D192).
 - **Sleeves slider** (D413): a line along the bottom with the place in the whole row, to press or drag, for rows of 8 albums or more. A switch in Music settings, off unless changed; with Immersive Sleeves on as well, the covers and the slider.
 - **Covers in a fast slide of Sleeves** (D418): each is drawn from a packed copy on the card, as sharp as the moving row has it, until its own is read, in place of a grey card.
+- **Names under the middle cover** follow Long names (D442), **reflections** are a step brighter (D440), and **a throw** carries further and settles sooner (D441). **Covers keep their shape** (D449), a switch, off: a cover that isn't square shown whole, standing on the row's foot. All PC only.
 - Measured on the RS2 II: 55 to 58 frames a second while moving. On the narrower screens its stage is the screen's width (D214). On the M1 Plus, 58.2 frames a second after D232.
 - On the AP80 Pro Max: not yet in its build.
 
 ## Now Playing
 
 - The art first, then the title, the artist, the album and its year (D414; the year PC only), the seek bar with the stream's format between the times, and five controls (D22, D38). The page and the bottom bar take the album's color, a switch in Display (D96). Covers and colors held across a skip until the next cover is ready (D129). The next track's cover made while one plays, and a cover larger than the 256 px made ahead kept on the card once made (D313; on the PC).
-- Swipe the art left or right to skip (D128). A held skip key seeks (D42). Next and Previous leave a paused track paused, and Play album turns shuffle off, each a setting (D128).
-- **Shuffle albums** (D407; PC only): a switch in Music settings, Playback, and a tile for the pull-down. When an album, or a folder played from Files, ends (or Next on its last track), another starts at random from its first track, each once before any comes round again; with shuffle on too, it plays shuffled. Previous in the first 3 s of its first track goes back to the one before. **Play a random album** in an artist's menu. The engine's code is the randomseasons R1 firmware's ([Shuffle albums](ALBUM-SHUFFLE.md)).
+- The format pill between the times has its words in its middle, the times level with them (D437).
+- Swipe the art left or right to skip (D128). A held skip key seeks (D42). Next and Previous leave a paused track paused, and Play album turns shuffle off, each a setting (D128). Previous more than 3 seconds into a track starts it again, however it is asked for (D426; PC only).
+- **Shuffle albums** (D407; PC only): a switch in Music settings, Playback, and a tile for the pull-down. When an album, or a folder played from Files, ends (or Next on its last track), another starts at random from its first track, each once before any comes round again; with shuffle on too, it plays shuffled. Previous in the first 3 s of its first track goes back to the one before. A podcast show ends where it ends (D451). **Play a random album** in an artist's menu. The engine's code is the randomseasons R1 firmware's ([Shuffle albums](ALBUM-SHUFFLE.md)).
+- **Next album in order** (D450): a switch in Music settings, Playback, off, never on with Shuffle albums. When an album ends, the next in the Album order in use; when a folder played from Files ends, the next folder that holds music. It stops after the last.
 - **Immersive** (D174): art, words, the seek bar with the place in the queue, and the five controls only. A tap on the art opens the lyrics, a hold the track's menu. A switch in Music settings, off unless changed.
 - **Larger controls** (D145): bigger buttons, seek bar and bottom bar; on at first on every player but the M1 Plus.
 - The **volume bar**: a slim bar up the screen's edge on the wheel's side, which a finger can move too (D132, D158). Under 640 tall it is as long as the art (D231).
+- **MQA** (D423; seen on the RS2 II): a FLAC whose tags say it is MQA has MQA in the codec's place between the times, and "FLAC · MQA" on the signal path. It does not say the MQA is unfolded.
 - **Signal path** (D289; PC only): a tap on the format opens what happens to the sound: the file, replay gain, the equalizers, balance, crossfade and speed as they are on, the output (jack, line level, USB DAC, Bluetooth and its codec, DSD as PCM or DoP) and the converter with its settings, each a tap from its own page.
 - **Sleep timer** in the menu of what is playing (D114): 15 to 60 minutes, or the end of the track (D283; PC only).
 - Under 640 tall Now Playing has no card at its foot, and below 360 wide the bottom bar has no Up next button, which stays on Now Playing (D201).
@@ -55,7 +64,8 @@ How to read it:
 ## Up next
 
 - One tap away from Now Playing, the bottom player and the pull-down, even with both optional players hidden (D05, D24). A swipe in from the right edge of Now Playing opens it, following the finger (D24, D133).
-- Add, remove, move and play next, keeping each entry's identity, duplicates included.
+- Each row has a grip to drag it by, in its ...'s place; a hold on a row opens the track's whole menu, with Move earlier, Move later and Remove from Up next at its top; a swipe to the left takes a row out; a notice offers Undo for 5 seconds (D429, D435). Each row can say its place in the queue and its length, two switches off at first (D435).
+- Add, remove, move and play next, keeping each entry's identity, duplicates included. Add to queue goes to the end, and Play next straight after what plays, an album in its order (D422; tried on the RS2 II), each after those added that way still to come, in the order pressed (D434; PC only).
 - The queue and position come back at the next start, paused (D28).
 - **Save as playlist** makes a new playlist of the whole queue, in its order (D285; PC only).
 
@@ -66,7 +76,7 @@ How to read it:
 - **The stock player's `playlist_data` read too**, one way, with that setting (D351): a file new or changed there is read in at the next look; Oasis never writes or deletes anything in it.
 - **Playlist cover**, in each playlist's menu: no cover, the first track's album cover (the default), or a JPEG or PNG chosen through Files and cut to its centre square; shown in the Playlists list and on a pin on Home (D267; tried on the RS2 II).
 - Playlists, favourites, plays, history and star ratings follow a song or folder moved with Files (D229, D290).
-- **Star ratings** (D290; PC only): five stars in a track's menu, kept by Oasis and carried both ways by DAP sync.
+- **Star ratings** (D290; PC only): five stars in a track's menu, kept by Oasis and carried both ways by DAP sync, a sync's taken in as one write (D439).
 
 ## Search
 
@@ -76,9 +86,10 @@ How to read it:
 ## Audiobooks and podcasts
 
 - **Audiobooks** (D67): the book to continue, all books, authors, series, finished; a book's place, parts and chapters; speed 0.75x to 2x; a sleep timer to the chapter's end.
-- **Podcasts from the card** (D68): a computer fills a `Podcast` folder, a folder to a show; new episodes counted; an episode's place kept. Nothing is fetched over a network.
+- **Podcasts from the card** (D68): a computer fills a `Podcast` folder, a folder to a show; new episodes counted; an episode's place kept. An episode heard again on a computer is new again here after a sync, and one an older computer calls finished keeps the place it was heard to (D436; PC only). Nothing is fetched over a network. A show whose every episode has a track number runs first to last, by season and number, and Play starts the first not heard (D427; seen on the RS2 II); any other is newest first.
 - **Delete an episode** from its sheet (D280): asked first, as Files asks; Files' own delete takes the file off the card, and the episode leaves its show, the lists, Home's pins and the queue. Built and tested on the PC, not yet tried on a player.
 - **Video podcast episodes** (D334): an `.mp4`, `.m4v` or `.mov` in the Podcast folder is an episode whose sound plays, with the episode's own cover (else the show's) and no picture; its rows have a small video mark. PC only.
+- **Rewind after a pause**: off, or 3, 5 or 10 seconds, for books and for podcasts apart (D430; PC only).
 - Oasis keeps its own places for both. The EPUB reader SonixOS had was let go by the user (2026-11-02).
 
 ## Lyrics
@@ -90,6 +101,7 @@ How to read it:
 - The card as folders, from Home (D82): audio plays with its folder queued; text and pictures open.
 - **Delete and move** files and folders, several at once: a hold on a row ticks it and shows a tick box on every row, a tap ticks more, and the bar at the foot moves or deletes those ticked (D358; in a folder below the card's top too since D366, where a tap had opened the row instead). From D229: Delete always asks first, saying what goes; Move walks the same pages to the folder it goes to. Oasis's own folders, its backups among them, are never offered, nor listed unless Music settings says so (D371). Afterwards the library reads only what changed, quietly. Tried on the RS2 II. Since D280 a delete also takes its files out of the queue, and a change in the Podcast folder goes to the episodes' own index rather than a music scan (built and tested on the PC, not yet tried on a player). Move to Music, Audiobooks or Podcasts puts a file or folder in the card's own folder for it in one step, making it if needed (D321; built and tested on the PC, not yet tried on a player).
 - **Album covers** on Files' rows: a song the library knows shows its album's cover in its icon's place, and a folder that is one album shows that album's; from the covers the library made ahead, never a picture decoded for a row, and looked up only while the list is still (D406; tried on the AP80 Pro Max).
+- **Rows as a track list's**: as tall, the cover at a track list's size, the name in bold cut as Long names cuts a track's, the file's size under it (D438).
 - **Lyrics and pictures in Files** (Music settings, Browsing): on unless changed; off, `.lrc` files and pictures are left out of Files, except while a playlist's picture is chosen (D406; tried on the AP80 Pro Max).
 
 ## Settings, the pull-down and the look
@@ -98,7 +110,7 @@ How to read it:
 - **The pull-down** from the status line: brightness, gain, and shortcut tiles chosen by the user; a tile is a switch (on is tinted and ringed in the accent) or a way somewhere (D11 to D14, D167, D173). Its head has Home and the x; over Home the x alone (D374). Quick controls has a switch that puts them at its foot instead, as wide buttons away from the gain (D391).
 - **Notices** stay by what there is to read: 5 s at the shortest, 10 s at the most, a sync's counts 7 s or more (D373; tried on the R3 Pro II), and show over the pull-down too (D383).
 - **The status line**: the volume at the left, the time in the middle with the pull-down's handle under it, then tags (USB DAC, Line out) and the radios; the time can be hidden (D146, D169).
-- **Themes**: Day, Oasis Core and Night (true black), with contrast measured for each (D65, D94, D95). Larger text (D37). Reduced motion (D10). **Automatic**: Day from 7:00 to 19:00 by the clock, Oasis Core outside (D282; PC only).
+- **Themes**: Day, Oasis Core and Night (true black), with contrast measured for each (D65, D94, D95). Larger text (D37). Reduced motion (D10). **Automatic**: Day from 7:00 to 19:00 by the clock, Oasis Core outside (D282; PC only). **Album color behind pages** (D444), a switch, off: the playing album's color behind the lists for finding music.
 - **Screensaver**: off, album art or pictures from a folder on the card; **boot logo** from a picture on the card (D118), or the Oasis Core boot screen built in, on the RS2 II, R1 and R3 Pro II (D270; tried on the RS2 II, and chosen on the R1 and R3 Pro II). New images for the R1, R3 Pro II and AP80 Pro Max carry it (D270, none flashed). While a phone plays over Bluetooth, or a device through DAC mode, it shows that instead, with a mark in the cover's place (D409; tried on the AP80 Pro Max).
 - **12 languages**: English, Chinese, Czech, German, Spanish, French, Italian, Japanese, Dutch, Polish, Brazilian Portuguese and Russian (D119). All written by Claude and not yet read by a native speaker. Counts grouped as each language writes them, "11,120", "11.120" or "11 120" (D314).
 - **Second card** (the RS2 II): read with the first as one library, its songs out of the lists while it is out and back with it; a row of its own in Files; shared with a computer by itself (D411).
@@ -128,7 +140,7 @@ How to read it:
 - **Equalizer, parametric EQ and MSEB** on Sonix's engines, with presets kept by Oasis; parametric presets in Equalizer APO's format, so AutoEq's files load as they are (D78, D79, D84). Every band and value (the Equalizer's and MSEB's bands, the parametric frequency, gain, Q and pre-gain) is typed on a keypad, with no slider (D353 to D355). The user's parametric and graphic presets travel with DAP sync, and a parametric preset of more than ten filters says "Uses 10 of N filters" on the Presets page (D362). The Equalizer's presets are GraphicEQ files in `/.oasis/EQ`: one copied there is an import, each saved one a file to copy off, an AutoEq curve sampled at the ten bands, a half-dB file saying "Rounded to whole dB" (D363). AutoEq's online search is left out.
 - **Channel balance** and a **volume limit** for each output (D114), in force on the one in use, as is its own saved volume (D389).
 - **Headphone remote**: the buttons on the headphones' cable, a switch in Controls, on unless turned off; only where the player can read them (D390).
-- **Playback**: gapless, crossfade 1 to 12 s, resume where you left off, volume at start (D168).
+- **Playback**: gapless (on unless turned off, D425), crossfade 1 to 12 s, resume where you left off, volume at start (D168).
 
 ## USB
 
@@ -164,7 +176,7 @@ Not on the RS2 II, which has no radio. Sonix's own code, compiled in unchanged; 
 - **Firmware update** from the player's image on the card, checked against the player first (D109).
 - **Settings kept on the card** too, each player in its own folder, and brought back after an erase (D108, D172).
 - **Check card**: the card read through for damage with no computer, exFAT by exfatprogs and FAT32 by fsck.fat, built into Oasis; a repair only when you say so, after a warning to copy the music off first, and offered too when the card turns read-only (D402). Tried on the R1 with a spare card: a look, the read-only offer and a repair.
-- **Backup and restore**: a folder in Oasis Backups on the card, by hand or every day (keep 7), and before an update (keep 3); settings always, the library if chosen; offered at a fresh start (D153).
+- **Backup and restore**: a folder in Oasis Backups on the card, by hand or every day (keep 7), and before an update (keep 3); settings always, the library if chosen, star ratings with it (D428); offered at a fresh start (D153).
 - Brightness and volume kept across starts (D86, D89). A crash leaves its place in the log (D80).
 
 ## Power, screen and battery

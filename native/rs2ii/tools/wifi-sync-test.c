@@ -544,13 +544,20 @@ static void main_snapshot(void *u) {
     (void)u;
     snapshots++;
 }
-static void main_done(void *u, const char *computer, char (*changed)[256], int n, const WifiSyncProgress *what) {
+static WifiSyncState at_step[WIFI_SYNC_STEPS]; /* what the screen would have said as each step ran */
+static bool main_done(void *u, const char *computer, char (*changed)[256], int n, const WifiSyncProgress *what, int step, WifiSyncTook *took) {
     (void)u;
+    wifi_sync_state(&at_step[step]);
+    if (step == 0) {
+        *took = (WifiSyncTook){7, 2, 1};
+        return true;
+    }
     dones++;
     done_n = n;
     snprintf(done_first, sizeof(done_first), "%s", n > 0 ? changed[0] : "");
     snprintf(done_computer, sizeof(done_computer), "%s", computer);
     done_what = *what;
+    return false;
 }
 /* Standing in for the listener: pairing again for sync at another key counts as forgetting that computer, and only
  * a pairing that completes does (WIFI.md, "Ending it"). */
@@ -802,15 +809,21 @@ static void service(const char *root) {
     uint8_t *big = malloc(big_n);
     for (size_t i = 0; i < big_n; i++)
         big[i] = (uint8_t)(i * 7 + i / 4093);
+    check("a file looked at", ask_ok(&l, "{\"op\":\"stat\",\"id\":9,\"path\":\"Music/Artist/Album/01 One.flac\"}"));
     a = ask(&l, "{\"op\":\"plan\",\"id\":10,\"files\":2,\"bytes\":%zu,\"removing\":1}", big_n);
     wifi_sync_state(&state);
     check("plan: answered, and a sync shows", a && strstr(a, "\"ok\":true") && state.syncing && state.progress.plan_files == 2 &&
                                                   !strcmp(state.computer, "Test PC"));
     free(a);
     check("a sync holds standby off", wifi_sync_holds());
+    WifiSyncLast was;
+    check("the sync's start, and the files looked at before it", state.progress.started > 1700000000 && state.progress.checked > 0 &&
+                                                                     state.progress.stage == WIFI_SYNC_COPYING);
     a = write_file(&l, "Music/.big.bin.oasis-partial", big, big_n, 4u << 20, NULL);
     check("a write in two chunks", a && strstr(a, "\"ok\":true"));
     free(a);
+    wifi_sync_state(&state);
+    check("music's bytes, counted as it is written beside its place", state.progress.music_bytes == 0 && state.progress.bytes == (long long)big_n);
     check("moved into place", ask_ok(&l, "{\"op\":\"move\",\"id\":11,\"from\":\"Music/.big.bin.oasis-partial\",\"to\":\"Music/Artist/Album/02 Two.flac\"}"));
     snprintf(path, sizeof(path), "%s/Music/Artist/Album/02 Two.flac", card);
     check("it is there, whole", size_of(path) == (long long)big_n);
@@ -846,8 +859,13 @@ static void service(const char *root) {
     snprintf(path, sizeof(path), "%s/Music/Artist/Album/01 One.flac", card);
     check("a write over a file there", a && strstr(a, "\"ok\":true") && size_of(path) == 4);
     free(a);
+    wifi_sync_state(&state);
+    check("copying, and music's bytes apart from the rest", state.progress.stage == WIFI_SYNC_COPYING && state.progress.music_bytes >= 4 &&
+                                                                state.progress.music_bytes < state.progress.bytes);
     a = write_file(&l, "Playlist/Road.m3u", (const uint8_t *)"#EXTM3U\r\n", 9, 9, NULL);
     check("a playlist written", a && strstr(a, "\"ok\":true"));
+    wifi_sync_state(&state);
+    check("and said to be", state.progress.stage == WIFI_SYNC_PLAYLISTS);
     free(a);
     check("a write over a folder refused", !strcmp(error_of(&l, "{\"op\":\"write\",\"id\":16,\"path\":\"Music/Artist\",\"offset\":0,\"end\":true,\"size\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}"), "refused"));
     check("mkdir, its folders made", ask_ok(&l, "{\"op\":\"mkdir\",\"id\":17,\"path\":\"Music/New/Deeper\"}"));
@@ -895,6 +913,11 @@ static void service(const char *root) {
                                                               !strcmp(done_first, "Music/Artist/Album") && !strcmp(done_computer, "Test PC") &&
                                                               done_what.written == 1);
     check("and the sync over", !state.syncing);
+    check("its steps said while each ran", at_step[0].syncing && at_step[0].progress.stage == WIFI_SYNC_FINISHING && at_step[0].progress.step == 0 &&
+                                               at_step[1].syncing && at_step[1].progress.step == 1 && at_step[1].serial != at_step[0].serial);
+    check("the last sync kept", wifi_sync_last(&was) && !strcmp(was.computer, "Test PC") && was.outcome == WIFI_SYNC_DONE && was.tracks == 2 &&
+                                    was.removed == 1 && was.bytes >= (long long)big_n && was.took.plays == 7 && was.took.favorites == 2 &&
+                                    was.took.places == 1 && was.ended > 1700000000);
     free(a);
     /* A changed frame: the connection closes, unanswered */
     uint8_t tampered[60] = {0, 0, 0, 40};
@@ -916,6 +939,7 @@ static void service(const char *root) {
     /* bye: disconnected by choice, and in again when it comes back */
     a = ask(&l2, "{\"op\":\"bye\",\"id\":2}");
     check("bye answered", a && strstr(a, "\"ok\":true"));
+    check("a goodbye with no sync leaves the last one", wifi_sync_last(&was) && was.outcome == WIFI_SYNC_DONE && was.tracks == 2);
     free(a);
     close(l1.fd);
     close(l2.fd);
@@ -924,9 +948,16 @@ static void service(const char *root) {
     check("bye: away by the computer's choice", list[0].away == WIFI_SYNC_AWAY_COMPUTER);
     l = hello(port, &pc, why, sizeof(why));
     check("its Connect: in again", l.fd >= 0);
+    a = ask(&l, "{\"op\":\"plan\",\"id\":1,\"files\":5,\"bytes\":100,\"removing\":0}");
+    free(a);
     if (l.fd >= 0)
         close(l.fd);
-    usleep(50000);
+    usleep(100000);
+    check("a connection gone part-way: the last sync says so", wifi_sync_last(&was) && was.outcome == WIFI_SYNC_STOPPED && !was.tracks);
+    wifi_sync_state(&state);
+    check("and none is under way", !state.syncing && state.progress.plan_files == -1 && !state.progress.started);
+    check("kept for the next start", wifi_sync_init(home, why, sizeof(why)) && wifi_sync_last(&was) && was.outcome == WIFI_SYNC_STOPPED &&
+                                         !strcmp(was.computer, "Test PC"));
     wifi_sync_computers(list, 4);
     check("and not away", list[0].away == WIFI_SYNC_HERE);
     /* Disconnect here: refused with paused until Reconnect */
@@ -1032,11 +1063,15 @@ static void service(const char *root) {
 
 /* ---- The stand-in ---- */
 
-static void stand_done(void *u, const char *computer, char (*changed)[256], int n, const WifiSyncProgress *what) {
+static bool stand_done(void *u, const char *computer, char (*changed)[256], int n, const WifiSyncProgress *what, int step, WifiSyncTook *took) {
     (void)u;
+    (void)took;
+    if (step + 1 < WIFI_SYNC_STEPS)
+        return true;
     printf("STANDIN done from %s: %d changed (%s), %d new, %d replaced, %d removed, %d playlists\n", computer, n, n > 0 ? changed[0] : "",
            what->written, what->replaced, what->removed, what->playlists);
     fflush(stdout);
+    return false;
 }
 static void stand_snapshot(void *u) {
     (void)u;

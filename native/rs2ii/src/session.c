@@ -20,6 +20,7 @@
 #include "update_online_sonix.h"
 #include "version.h"
 #include "settings_copy.h"
+#include "organize_start.h"
 #include "firmware_file.h"
 #include "screenshot_file.h"
 #include "backup.h"
@@ -1563,18 +1564,15 @@ void oasis_reset_settings(void) {
                   {"clock", "automatic"}, {"clock", "utc_offset_minutes"}, {"clock", "dst"}, {"clock", "last_seen"},
                   {"clock", "zone"}, {"clock", "zone_rule"}, {"clock", "place"}, {"clock", "place_name"}, {"clock", "configured"}}; /* or the time goes unsaid until it is set again (D393) */
     enum { KEEP_COUNT = sizeof(KEEPS) / sizeof(KEEPS[0]) };
-    char card_files[3][160];
-    snprintf(card_files[0], sizeof(card_files[0]), "%s/settings/prefs.txt", DATA);
-    snprintf(card_files[1], sizeof(card_files[1]), "%s/settings/config.ini", DATA);
-    snprintf(card_files[2], sizeof(card_files[2]), "%s/settings/artist_exceptions.txt", DATA);
-    const char *const FILES[] = {ALONE_HOME "/prefs.txt", ALONE_HOME "/config.ini", ALONE_HOME "/artist_exceptions.txt",
-                                 card_files[0], card_files[1], card_files[2]};
+    const char *const FILES[] = {ALONE_HOME "/prefs.txt", ALONE_HOME "/config.ini", ALONE_HOME "/artist_exceptions.txt"};
     char kept[KEEP_COUNT][64]; /* a zone's rule is over 32 */
     config_init(ALONE_HOME "/config.ini");
     for (int i = 0; i < KEEP_COUNT; i++)
         snprintf(kept[i], sizeof(kept[i]), "%s", config_get(KEEPS[i].section, KEEPS[i].key, ""));
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++)
         unlink(FILES[i]);
+    settings_copy_folder(oasis_device()->settings_dir); /* this player's own copy (D172, D432) */
+    settings_copy_forget(DATA);
     FILE *settings = fopen(ALONE_HOME "/config.ini", "w");
     if (settings) {
         const char *section = "";
@@ -1587,6 +1585,8 @@ void oasis_reset_settings(void) {
         }
         fclose(settings);
     }
+    config_init(ALONE_HOME "/config.ini"); /* as a new setup files the library (D431) */
+    organize_start();
     unlink(BOOT_TRIES); /* ended on purpose */
     puts("OASIS_RESET settings gone: starting again");
     fflush(NULL);
@@ -2718,9 +2718,18 @@ static void ws_snapshot(void *user) {
     lib_sonix_sync_snapshot(CARD);
 }
 static void pk_after_sync(void); /* below: music picked on the player */
-static void ws_done(void *user, const char *computer, char (*changed)[256], int n, const WifiSyncProgress *what) {
+/* In two steps, each said on the screen before it runs (D445): the computer's plays, favorites, ratings and places taken
+ * in, whose writing holds this thread; then what is to be read again, and the snapshot. */
+static bool ws_done(void *user, const char *computer, char (*changed)[256], int n, const WifiSyncProgress *what, int step, WifiSyncTook *took) {
     (void)user;
-    int taken = lib_sonix_sync_take_in(CARD);
+    static int taken;
+    if (step == 0) {
+        uint32_t from = now_ms();
+        taken = lib_sonix_sync_take_in(CARD);
+        *took = (WifiSyncTook){lib_sonix_sync_took.plays, lib_sonix_sync_took.favorites, lib_sonix_sync_took.places};
+        printf("OASIS_WIFI_SYNC took in what %s sent in %u ms\n", computer, now_ms() - from);
+        return true;
+    }
     bool books = false;
     int plan = n < 0 || n > SYNC_FOLDERS_MAX ? -1 : n;
     for (int i = 0; i < plan; i++)
@@ -2753,6 +2762,7 @@ static void ws_done(void *user, const char *computer, char (*changed)[256], int 
         oasis_sync_done(computer, a.copied, a.replaced, a.removed, a.playlists, a.plays_in, a.favorites_in);
     else if (what->written + what->replaced + what->removed + what->playlists > 0 || taken > 0)
         oasis_sync_done(computer, what->written, what->replaced, what->removed, what->playlists, 0, 0);
+    return false;
 }
 static bool ws_sync_now(void) {
     char written[64] = "";
@@ -2783,7 +2793,8 @@ static void ws_forget(const char *id) {
 }
 static const OasisWifiSyncOps session_wifisync = {wifi_sync_state,     wifi_sync_computers, wifi_sync_pair_answer,
                                                   ws_forget,           wifi_sync_disconnect, wifi_sync_reconnect,
-                                                  ws_sync_now,         ws_problem,          ws_name_of};
+                                                  ws_sync_now,         ws_problem,          ws_name_of,
+                                                  wifi_sync_last};
 static void ws_start(void) {
     if (!ws_inited && !ws_init_failed) {
         ws_inited = wifi_sync_init(WIFI_SYNC_HOME, ws_why, sizeof(ws_why));
@@ -3101,6 +3112,8 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
             /* nothing came back: a backup is offered, this player's newest, never another's (D172) */
             backup_offer_due = !had_settings && !restored_from[0] && access(ALONE_HOME "/prefs.txt", F_OK) &&
                                backup_newest_here(&places, &newest) == 1;
+            /* D431: with a backup of this player's on the card it has been in use, whatever was lost since */
+            lib_sonix_new_setup = !restored_from[0] && settings_copy_new_setup(DATA) && backup_newest_here(&places, &newest) != 1;
         } else
             settings_copy_no_card();
         if (oasis_no_card) {

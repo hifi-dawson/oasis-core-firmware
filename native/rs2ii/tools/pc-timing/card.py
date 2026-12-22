@@ -70,6 +70,8 @@ for i, (artist, album, year, genre) in enumerate(albums):
         x, y = rng.randrange(1000), rng.randrange(1000)
         d.ellipse((x - 160, y - 160, x + 160, y + 160), fill=tuple(rng.randrange(256) for _ in range(3)))
     d.text((60, 900), album, fill=(255, 255, 255))
+    if i % 97 in (5, 6):  # a few that aren't square, for Covers keep their shape's check (D449)
+        img = img.crop((0, 0, 1000, 562) if i % 97 == 5 else (0, 0, 667, 1000))
     img.save(os.path.join(folder, "cover.jpg"), quality=90)
 playlists = os.path.join(card, "Playlist")
 os.makedirs(playlists, exist_ok=True)

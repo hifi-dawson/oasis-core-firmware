@@ -1,9 +1,98 @@
-/* ratings.c on its own (D290): kept, read back, taken away, junk passed over. tools/asan-check.sh runs it.
+/* ratings.c on its own (D290): kept, read back, taken away, junk passed over; and a sync's take-in written once however
+ * many it changes (D439). tools/asan-check.sh runs it, linked with --wrap=fsync,--wrap=rename.
  *   ratings-test DIR */
 #include "ratings.h"
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+static int syncs, renames, power_gone;
+int __real_fsync(int fd);
+int __wrap_fsync(int fd) {
+    syncs++;
+    return __real_fsync(fd);
+}
+int __real_rename(const char *from, const char *to);
+int __wrap_rename(const char *from, const char *to) {
+    renames++;
+    if (power_gone) { /* the .part whole, the power gone before it took the file's place */
+        errno = EIO;
+        return -1;
+    }
+    return __real_rename(from, to);
+}
+static double now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec * 1000 + (double)t.tv_nsec / 1e6;
+}
+
+/* A first sync's take-in: thousands of ratings, out of order, in one write. */
+#define MANY 5000
+static void take_in(const char *file) {
+    static char names[MANY][64];
+    static RatingTaken given[MANY + 4];
+    char path[128];
+    for (int i = 0; i < MANY; i++) {
+        snprintf(names[i], sizeof(names[i]), "Music/Artist %02d/%04d.flac", i * 7919 % 97, i);
+        given[i] = (RatingTaken){names[i], 1 + i % 5};
+    }
+    /* What it was: each saved by itself, as one set by hand is. A tenth of them, as the whole takes minutes. */
+    remove(file);
+    ratings_load(file);
+    syncs = 0;
+    double at = now();
+    for (int i = 0; i < MANY / 10; i++) {
+        snprintf(path, sizeof(path), "/card/%s", names[i]);
+        assert(ratings_set(path, given[i].stars));
+        assert(syncs == i + 1); /* by hand: saved at once, every time */
+    }
+    double by_hand = now() - at;
+
+    remove(file);
+    ratings_load(file);
+    assert(ratings_set("/card/Music/kept.flac", 2) && ratings_set("/card/Music/changed.flac", 2));
+    given[MANY] = (RatingTaken){"Music/changed.flac", 5};
+    given[MANY + 1] = (RatingTaken){"Music/never rated.flac", 0};  /* adds no line */
+    given[MANY + 2] = (RatingTaken){"Music/kept.flac", -1};        /* not said */
+    given[MANY + 3] = (RatingTaken){"Music/Artist 00/0000.flac", 4}; /* said twice: the last stands, one line */
+    syncs = renames = 0;
+    at = now();
+    int changed = ratings_take("/card", given, MANY + 4);
+    double at_once = now() - at;
+    printf("ratings: a take-in of %d written %d time(s) in %.1f ms; %d set one at a time, %d times in %.1f ms\n", MANY, syncs,
+           at_once, MANY / 10, MANY / 10, by_hand);
+    fflush(stdout);
+    assert(syncs == 1 && renames == 1);
+    assert(changed == MANY + 1);
+    for (int pass = 0; pass < 2; pass++) { /* as held, then as read back from the file */
+        assert(ratings_count() == MANY + 2);
+        assert(ratings_get("/card/Music/kept.flac") == 2 && ratings_get("/card/Music/changed.flac") == 5);
+        assert(ratings_get("/card/Music/never rated.flac") == -1 && ratings_get("/card/Music/Artist 00/0000.flac") == 4);
+        for (int i = 1; i < MANY; i++) {
+            snprintf(path, sizeof(path), "/card/%s", names[i]);
+            assert(ratings_get(path) == given[i].stars);
+        }
+        ratings_clear();
+        ratings_load(file);
+    }
+    /* Nothing new in it: nothing written */
+    syncs = 0;
+    assert(ratings_take("/card", given + 1, MANY - 1) == 0 && syncs == 0);
+    /* The power gone while it was being written: the file as it was, whole */
+    given[0].stars = 1;
+    power_gone = 1;
+    ratings_take("/card", given, 1);
+    power_gone = 0;
+    assert(ratings_get("/card/Music/Artist 00/0000.flac") == 1); /* kept in memory, and owed to the file */
+    ratings_clear();
+    ratings_load(file);
+    assert(ratings_count() == MANY + 2 && ratings_get("/card/Music/Artist 00/0000.flac") == 4);
+    ratings_clear();
+}
 
 int main(int argc, char **argv) {
     assert(argc == 2);
@@ -53,6 +142,7 @@ int main(int argc, char **argv) {
     snprintf(part, sizeof(part), "%s.part", file);
     assert(!fopen(part, "r"));
     ratings_clear();
+    take_in(file);
     printf("ratings: all as they should be\n");
     return 0;
 }

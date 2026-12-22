@@ -26,6 +26,9 @@ bool tag_writable(const char *path);
 int tag_write_gains(const char *path, const TagGains *g, bool *copied);
 /* What the file's own tags hold, read as this writes them: for the checks. */
 bool tag_read_gains(const char *path, TagGains *out);
+/* Whether a FLAC's own tags say it is MQA (D423): MQAENCODER, or ENCODER naming MQAEncode, in any case.
+ * It only reads, a few short pieces, and never the audio. MQA in a file with no such tag is not found. */
+bool tag_mqa(const char *path);
 /* 0 when every case below gives what it should, on files made in dir. */
 int tagwrite_self_test(const char *dir);
 #endif

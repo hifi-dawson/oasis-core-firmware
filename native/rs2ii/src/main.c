@@ -175,6 +175,7 @@ static int loop(rs2ii_preview_surface_t *s, int pipe, void *ctx) {
         if (oasis_dirty && rs2ii_preview_present(s, pixels)) {
             oasis_dirty = false;
             frames++;
+            oasis_frames_shown++;
         }
         unsigned elapsed = tick() - now;
         work_ms += elapsed;
@@ -381,7 +382,7 @@ int main(int argc, char **argv) {
         }
     }
     if (!session) /* the backend check reads the card's library and scans it (D60): longer */
-        alarm(backend ? 170 : 210); /* the offscreen pages: 150 s until the RS2 II ran past it with D403 and D404 */
+        alarm(backend ? 170 : 360); /* the offscreen pages: 150 s until D403 and D404, 210 s until D429 (the RS2 II took about 213), 270 s until D450 (the R1, its 711 captures written to a slow FAT32 card) */
     lv_init();
     lv_display_t *d = lv_display_create(SCREEN_W, SCREEN_H);
     rs2ii_display_lease_set_geometry(SCREEN_W, SCREEN_H, oasis_device()->fb_width, oasis_device()->fb_x, oasis_fb_bpp());
@@ -427,11 +428,40 @@ int main(int argc, char **argv) {
             oasis_slide_check(gui_post_service);
             return 0;
         }
+        if (getenv("OASIS_CHECK_SHAPES")) { /* D449: Sleeves' covers whole and square on the made-up card, and nothing else */
+            bool shapes = lib_sonix_shapes_selftest(gui_post_service);
+            printf("OASIS_SHAPES_OK %d\n", shapes);
+            return !shapes;
+        }
         oasis_backend_test(capture, gui_post_service);
         if (getenv("OASIS_CHECK_SHUFFLE")) { /* D407: the PC's made-up card alone, as it moves the queue (tools/pc-timing) */
             bool shuffle = lib_sonix_shuffle_selftest();
             printf("OASIS_SHUFFLE_OK %d\n", shuffle);
             if (!shuffle)
+                return 1;
+        }
+        if (getenv("OASIS_CHECK_IN_ORDER")) { /* D450: the same, for Next album in order */
+            bool in_order = lib_sonix_in_order_selftest();
+            printf("OASIS_IN_ORDER_OK %d\n", in_order);
+            if (!in_order)
+                return 1;
+        }
+        if (getenv("OASIS_CHECK_QUEUE")) { /* D422: the same, for Play next and Add to queue */
+            bool enqueue = lib_sonix_enqueue_selftest();
+            printf("OASIS_ENQUEUE_OK %d\n", enqueue);
+            if (!enqueue)
+                return 1;
+        }
+        if (getenv("OASIS_CHECK_LENGTHS")) { /* D429: each track's length, as it writes its store on the card */
+            bool lengths = lib_sonix_lengths_selftest(data);
+            printf("OASIS_LENGTHS_OK %d\n", lengths);
+            if (!lengths)
+                return 1;
+        }
+        if (getenv("OASIS_CHECK_PREVIOUS")) { /* D426: the same card alone, as it moves the queue */
+            bool previous = lib_sonix_previous_selftest();
+            printf("OASIS_PREVIOUS_OK %d\n", previous);
+            if (!previous)
                 return 1;
         }
         bool books = lib_sonix_books_selftest(data);

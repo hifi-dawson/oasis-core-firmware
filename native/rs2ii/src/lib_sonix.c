@@ -25,14 +25,19 @@
 #include "card_layout.h"
 #include "volume_output.h"
 #include "remote_default.h"
+#include "gapless_default.h"
+#include "organize_start.h"
 #include "version.h"
 #include "ui.h"
 #include "second_card.h"
+#include "track_lengths.h"
+#include "tagwrite.h"
 #include "flow.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -58,6 +63,7 @@
 #include "src/system/core/lang.h"
 #include "src/system/device/sysinfo.h"
 #include "src/system/library/audiobookdb.h"
+#include "src/system/library/cue.h"
 #include "src/system/streaming/podcastdl.h"
 #include "src/system/library/library.h"
 #include "src/system/library/lyrics.h"
@@ -520,6 +526,23 @@ static void playlist_touched(const char *name, bool made) {
     infos_save();
 }
 static int albums_order = ORDER_YEAR_UP;
+/* An album order as Sonix has it: which of its own, and read from which end (open_index). */
+static library_order_t sonix_order(int o, bool *backwards) {
+    *backwards = ORDER_BACKWARDS(o) || o == ORDER_ADDED;
+    return o == ORDER_YEAR_UP     ? LIBRARY_ORDER_YEAR
+           : o == ORDER_YEAR_DOWN ? LIBRARY_ORDER_YEAR_DESC
+           : o == ORDER_ADDED     ? LIBRARY_ORDER_ADDED
+           : o == ORDER_ARTIST_AZ || o == ORDER_ARTIST_ZA ? LIBRARY_ORDER_ARTIST
+                                                          : LIBRARY_ORDER_DEFAULT;
+}
+/* The Album order told to the engine, which takes the next album in order from it (D450). */
+static void in_order_tell(void) {
+#ifdef DEVICE_STATE_HAS_ALBUMS_IN_ORDER
+    bool backwards;
+    library_order_t order = sonix_order(albums_order, &backwards);
+    device_state_set_albums_order(order, backwards);
+#endif
+}
 static library_index_t *open_index(ListKind kind, int owner) {
     Row *r;
     switch (kind) {
@@ -534,12 +557,8 @@ static library_index_t *open_index(ListKind kind, int owner) {
          * its other end for the newest first. One artist's records have no such order there: by year, newest first. */
         if (owner >= 0 && o == ORDER_ADDED)
             o = ORDER_YEAR_DOWN;
-        library_order_t order = o == ORDER_YEAR_UP     ? LIBRARY_ORDER_YEAR
-                                : o == ORDER_YEAR_DOWN ? LIBRARY_ORDER_YEAR_DESC
-                                : o == ORDER_ADDED     ? LIBRARY_ORDER_ADDED
-                                : o == ORDER_ARTIST_AZ || o == ORDER_ARTIST_ZA ? LIBRARY_ORDER_ARTIST
-                                                                               : LIBRARY_ORDER_DEFAULT;
-        bool backwards = ORDER_BACKWARDS(o) || o == ORDER_ADDED;
+        bool backwards;
+        library_order_t order = sonix_order(o, &backwards);
         if (owner >= 0 && !(r = row(&artists_table, owner)))
             return NULL;
         library_filter_t filter = owner < 0 ? LIBRARY_FILTER_NONE : LIBRARY_FILTER_ALBUM_ARTIST;
@@ -580,6 +599,16 @@ static library_index_t *open_index(ListKind kind, int owner) {
         return library_index_open(LIBRARY_LIST_MOST_PLAYED, LIBRARY_FILTER_NONE, NULL, LIBRARY_ORDER_DEFAULT, false);
     case LIST_TRACKS:
         return library_index_open(LIBRARY_LIST_TRACKS, LIBRARY_FILTER_NONE, NULL, LIBRARY_ORDER_DEFAULT, false);
+    case LIST_ARTIST_TRACKS: { /* each record in turn; a guest on others' records has the tracks they are on, as above */
+        if (!(r = row(&artists_table, owner)))
+            return NULL;
+        library_index_t *ix = library_index_open(LIBRARY_LIST_TRACKS, LIBRARY_FILTER_ALBUM_ARTIST, r->key, LIBRARY_ORDER_ALBUM, false);
+        if (ix && library_index_count(ix) > 0)
+            return ix;
+        if (ix)
+            library_index_close(ix);
+        return library_index_open(LIBRARY_LIST_TRACKS, LIBRARY_FILTER_ARTIST, r->key, LIBRARY_ORDER_ALBUM, false);
+    }
     case LIST_ALBUM_TRACKS:
         return (r = row(&albums_table, owner)) ? library_index_open(LIBRARY_LIST_TRACKS, LIBRARY_FILTER_ALBUM, r->key,
                                                               LIBRARY_ORDER_DEFAULT, false)
@@ -843,6 +872,7 @@ static void album_order(int order) {
     if (order == albums_order)
         return;
     albums_order = order;
+    in_order_tell();
     for (int i = 0; i < LISTS; i++) /* the open album lists are in the old order */
         if (lists[i].open && lists[i].kind == LIST_ALBUMS) {
             if (lists[i].ix)
@@ -1242,6 +1272,12 @@ static int play_setting(int which) {
 #else
         return -1;
 #endif
+    case PLAY_NEXT_IN_ORDER: /* D450: likewise, player.albums_in_order */
+#ifdef DEVICE_STATE_HAS_ALBUMS_IN_ORDER
+        return device_state_albums_in_order();
+#else
+        return -1;
+#endif
     default:
         return 0;
     }
@@ -1285,6 +1321,11 @@ static void play_setting_set(int which, int value) {
     case PLAY_SHUFFLE_ALBUMS: /* D407: kept at once; what plays and what is queued are left as they are */
 #ifdef DEVICE_STATE_HAS_SHUFFLE_ALBUMS
         device_state_set_shuffle_albums(value != 0);
+#endif
+        return;
+    case PLAY_NEXT_IN_ORDER: /* D450: the same; the engine turns either off as the other goes on */
+#ifdef DEVICE_STATE_HAS_ALBUMS_IN_ORDER
+        device_state_set_albums_in_order(value != 0);
 #endif
         return;
     default:
@@ -2605,7 +2646,7 @@ bool lib_sonix_playlist_selftest(void) {
  * the UI holds them and recycled least recently used after that. ---- */
 
 #define COVERS 96
-#define COVER_BUDGET (3 * 1024 * 1024)
+#define COVER_BUDGET (4 * 1024 * 1024) /* 3 until D453: the wall's next large one, 0.9 MB, is held beside this one's */
 typedef struct {
     bool used, ready, failed, queued;
     bool decode; /* not in the card's cache: waits for the list to stop (D49, D303) */
@@ -2684,8 +2725,22 @@ static bool made_ahead(int size) {
  * milliseconds where a decode is about 200, so a page's sizes that are not made ahead (Home's wall, the rows of the
  * compact players) come at once too. False where the cache has neither. A size made ahead is looked up once only:
  * an album has all of those or none, and each look in a cache of hundreds of megabytes is a read on the card. */
+static bool cover_square(const cover_image_t *c) { /* as flow_shares has it */
+    int w = (int)c->dsc.header.w, h = (int)c->dsc.header.h;
+    return (float)abs(w - h) <= (float)(w > h ? w : h) * 0.015f;
+}
 static bool cover_from_cache(const char *path, int size, cover_image_t *out) {
     memset(out, 0, sizeof(*out));
+    if (size >= LIB_COVER_SOON) { /* a large one's stand-in (D453): the largest every album has, stretched */
+        cover_image_t small;
+        if (!cover_thumb_cached(path, THUMB_MAX, &small))
+            return false;
+        bool stretched = cover_scaled_copy(&small, size - LIB_COVER_SOON, out);
+        cover_free(&small);
+        return stretched;
+    }
+    bool own = size < 0; /* in its own shape (D449): as the cache has it, whole */
+    size = abs(size);
     if (size > THUMB_MAX)
         return false;
     if (!cover_thumb_cached(path, size, out)) {
@@ -2698,6 +2753,8 @@ static bool cover_from_cache(const char *path, int size, cover_image_t *out) {
         if (!from || !cover_thumb_cached(path, from, out))
             return false;
     }
+    if (own && !cover_square(out))
+        return true;
     if ((int)out->dsc.header.w == size && (int)out->dsc.header.h == size)
         return true;
     cover_image_t made;
@@ -2718,12 +2775,16 @@ static bool cover_from_cache(const char *path, int size, cover_image_t *out) {
  * so each time after is a read and a decode of that at its own size, where the
  * music file's picture was decoded again at every track change. */
 static bool load_cover(const char *path, int size, cover_image_t *out) {
-    if (size > THUMB_MAX)
-        return cover_load_shared(path, size, size, size, out);
-    if (!made_ahead(size) && cover_from_cache(path, size, out)) /* D303; a size made ahead goes as it always did */
+    bool own = size < 0; /* D449 */
+    if (abs(size) > THUMB_MAX)
+        return cover_load_shared(path, abs(size), abs(size), abs(size), out);
+    if (!made_ahead(abs(size)) && cover_from_cache(path, size, out)) /* D303; a size made ahead goes as it always did */
         return true;
+    size = abs(size);
     if (!cover_thumb_load(path, false, size, out))
         return false; /* no picture, as the cache remembers */
+    if (own && !cover_square(out))
+        return true;
     if ((int)out->dsc.header.w == size && (int)out->dsc.header.h == size)
         return true;
     cover_image_t filled;
@@ -2748,7 +2809,7 @@ static void *cover_thread(void *arg) {
         Cover *next = NULL;
         for (int i = 0; i < COVERS; i++) {
             Cover *c = &covers[i];
-            if (!c->used || !c->queued)
+            if (!c->used || !c->queued || c->size >= LIB_COVER_SOON) /* a stand-in is soon_thread's */
                 continue;
             if (!c->refs) { /* scrolled past before its turn */
                 c->queued = false;
@@ -2822,6 +2883,49 @@ static void *cover_thread(void *arg) {
     }
     return NULL;
 }
+/* The stand-ins (D453), on a thread of their own: one wanted is wanted because the thread above is at a decode, which
+ * may take seconds and cannot be left. A read and a stretch, never a decode; before that thread, after the screen. */
+static void *soon_thread(void *arg) {
+    (void)arg;
+    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
+    pthread_mutex_lock(&cover_lock);
+    for (;;) {
+        Cover *next = NULL;
+        for (int i = 0; i < COVERS; i++) {
+            Cover *c = &covers[i];
+            if (!c->used || !c->queued || c->size < LIB_COVER_SOON)
+                continue;
+            if (!c->refs) /* no longer waited for */
+                c->queued = false;
+            else if (!next || c->last > next->last)
+                next = c;
+        }
+        if (!next) {
+            pthread_cond_wait(&cover_wanted, &cover_lock);
+            continue;
+        }
+        char path[700];
+        snprintf(path, sizeof(path), "%s", next->path);
+        int size = next->size;
+        bool own_picture = LIB_ART_IS_PLAYLIST(next->album);
+        pthread_mutex_unlock(&cover_lock);
+        cover_image_t image;
+        bool ok = !own_picture && cover_from_cache(path, size, &image);
+        pthread_mutex_lock(&cover_lock);
+        next->queued = false; /* its slot was kept while it was */
+        if (!ok) {
+            next->missed = true;
+            continue;
+        }
+        next->image = image;
+        next->ready = true;
+        cover_bytes += image_bytes(&image);
+        lib_covers_changed = true;
+        if (!__sync_lock_test_and_set(&wake_pending, 1) && !gui_post(covers_ready, NULL))
+            __sync_lock_release(&wake_pending);
+    }
+    return NULL;
+}
 /* cached: Files' (D406), from the card's cache alone. A slot nobody else holds takes what this request is; one held
  * as a cover to be made stays that, and a cover to be made asked for a slot held cache-only makes it one. */
 static const lv_image_dsc_t *cover_ask(int album, int size, bool cached) {
@@ -2853,14 +2957,14 @@ static const lv_image_dsc_t *cover_ask(int album, int size, bool cached) {
         if (path) {
             c->path = copy(path);
             c->queued = true;
-            pthread_cond_signal(&cover_wanted);
+            pthread_cond_broadcast(&cover_wanted); /* two threads wait on it (D453) */
         } else
             c->failed = true;
     } else if (c && !c->ready && !c->failed && !c->queued && c->path) {
         /* Let go before its turn, as a page drawn out of sight lets go of its covers at once; and wanted now.
          * Left as it was, it would never be made, and its tile would keep the letter until the player restarted. */
         c->queued = true;
-        pthread_cond_signal(&cover_wanted);
+        pthread_cond_broadcast(&cover_wanted);
     }
     const lv_image_dsc_t *image = NULL;
     if (c) {
@@ -2881,6 +2985,14 @@ static void cover_release(int album, int size) {
             break;
         }
     pthread_mutex_unlock(&cover_lock);
+}
+static bool covers_quiet(void) { /* D453 */
+    bool quiet = true;
+    pthread_mutex_lock(&cover_lock);
+    for (int i = 0; i < COVERS && quiet; i++)
+        quiet = !(covers[i].used && covers[i].queued && covers[i].refs);
+    pthread_mutex_unlock(&cover_lock);
+    return quiet;
 }
 static bool cover_none(int album, int size) {
     bool none = false;
@@ -3781,9 +3893,16 @@ typedef struct {
 static struct {
     int file, index, n, cap; /* the worker's, but for the file, which the UI's thread reads from */
     PackEntry *at;
-} pack = {.file = -1, .index = -1};
-static char pack_file[600], pack_index[600];
-static volatile bool pack_void;       /* Clear covers: begun afresh */
+} pack_of[2] = {{.file = -1, .index = -1}, {.file = -1, .index = -1}};
+/* Two of them: the squares, and with Covers keep their shape (D449) each picture whole, drawn out to a square to be packed.
+ * Such a cover's own shape is in the last two bytes of the name its record begins with. One of the two is in use at a
+ * time; the other changes places with it on the UI's thread, while no worker runs. */
+static volatile int pack_own;
+#define pack pack_of[pack_own]
+#define PACK_NAME(hash) (pack_own ? (hash) & ~(uint64_t)0xffff : (hash))
+static char pack_files[2][600], pack_indexes[2][600];
+static volatile bool pack_voids[2];     /* Clear covers: begun afresh */
+#define pack_void pack_voids[pack_own]
 static volatile unsigned pack_rewrites; /* covers packed again in place: what was read before is let go */
 static volatile bool pack_writing;
 typedef struct {
@@ -3796,7 +3915,7 @@ typedef struct {
     int row;
 } SmallKey;
 typedef struct {
-    int gen, n;
+    int gen, n, own; /* own: which of the two files */
     FlowRows *from;  /* the worker's own copy of the rows, whose names the keys are */
     SmallKey *keys;  /* by name, a cover for each */
     int *place;      /* its place in the file, -1 for none: set by the worker once it is written */
@@ -3810,7 +3929,7 @@ typedef struct {
     int place;
 } PackPlace;
 typedef struct {
-    int n;
+    int n, own; /* which of the two files */
     PackPlace at[];
 } PackMap;
 static PackMap *pack_map;
@@ -3880,8 +3999,8 @@ static bool pack_open(void) {
     if (pack.file >= 0 && !pack_void)
         return true;
     if (pack.file < 0) {
-        pack.index = open(pack_index, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-        int file = pack.index < 0 ? -1 : open(pack_file, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        pack.index = open(pack_indexes[pack_own], O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        int file = pack.index < 0 ? -1 : open(pack_files[pack_own], O_RDWR | O_CREAT | O_CLOEXEC, 0644);
         if (file < 0) {
             if (pack.index >= 0)
                 close(pack.index);
@@ -3925,7 +4044,7 @@ static bool pack_settle(void) {
     return ok;
 }
 /* One cover into its place: at the end for -1. Its place, or -1 if the card will not have it. */
-static int pack_write(int place, uint64_t album, uint64_t version, uint8_t *record) {
+static int pack_write(int place, uint64_t album, uint64_t version, uint64_t name, uint8_t *record) {
     const PackEntry none = {0, 0}, entry = {album, version};
     bool fresh = place < 0;
     if (fresh) {
@@ -3940,7 +4059,7 @@ static int pack_write(int place, uint64_t album, uint64_t version, uint8_t *reco
         place = pack.n;
     }
     off_t at = (off_t)(place + 1) * (off_t)sizeof(entry);
-    memcpy(record, &album, 8);
+    memcpy(record, &name, 8);
     if ((!fresh && pwrite(pack.index, &none, sizeof(none), at) != (ssize_t)sizeof(none)) ||
         pwrite(pack.file, record, PACK_RECORD, (off_t)place * PACK_RECORD) != PACK_RECORD)
         return -1;
@@ -3955,7 +4074,7 @@ static int pack_write(int place, uint64_t album, uint64_t version, uint8_t *reco
 /* Whether the place holds that album's cover, as its record says itself. */
 static bool pack_holds(int place, uint64_t album) {
     uint64_t whose = 0;
-    return pread(pack.file, &whose, 8, (off_t)place * PACK_RECORD) == 8 && whose == album;
+    return pread(pack.file, &whose, 8, (off_t)place * PACK_RECORD) == 8 && PACK_NAME(whose) == PACK_NAME(album);
 }
 static int pack_place_order(const void *a, const void *b) {
     uint64_t x = ((const PackPlace *)a)->album, y = ((const PackPlace *)b)->album;
@@ -3966,6 +4085,7 @@ static PackMap *pack_map_make(void) {
     if (!m)
         return NULL;
     m->n = 0;
+    m->own = pack_own;
     for (int i = 0; i < pack.n; i++)
         if (pack.at[i].album)
             m->at[m->n++] = (PackPlace){pack.at[i].album, i};
@@ -3978,6 +4098,10 @@ static int pack_place(const PackMap *m, const char *album) {
     return p ? p->place : -1;
 }
 static void pack_map_here(void *user) { /* on the UI's thread */
+    if (((PackMap *)user)->own != pack_own) { /* the setting has changed since */
+        free(user);
+        return;
+    }
     free(pack_map);
     pack_map = user;
 }
@@ -3986,6 +4110,7 @@ static SmallCovers *small_make(const FlowRows *f) {
     if (!s)
         return NULL;
     s->gen = f->gen;
+    s->own = pack_own;
     s->from = calloc(1, sizeof(*s->from));
     s->keys = calloc((size_t)f->n, sizeof(*s->keys));
     s->place = malloc((size_t)f->n * sizeof(int));
@@ -4010,7 +4135,9 @@ static void flow_read_done(void *user) { /* on the UI's thread */
     FlowRead *r = user;
     flow_rows_free(flow_rows);
     flow_rows = r->rows;
-    if (r->small) {
+    if (r->small && r->small->own != pack_own) /* the setting has changed since */
+        small_free(r->small);
+    else if (r->small) {
         small_free(flow_small);
         flow_small = r->small;
         if (small_at)
@@ -4043,10 +4170,11 @@ static void small_fill(SmallCovers *s) {
     s->passes = art_passes;
     uint8_t *used = calloc((size_t)pack.n + 1, 1);
     uint8_t *record = malloc(PACK_RECORD);
+    uint16_t *whole = malloc(FLOW_PACK_SIDE * FLOW_PACK_SIDE * 2);
     int *key = malloc((size_t)s->n * sizeof(int)), had = pack.n; /* a row's place among the keys */
     int from = flow_here;
     from = from < 0 || from >= s->n ? 0 : from;
-    if (!used || !record || !key)
+    if (!used || !record || !key || !whole)
         left = 0;
     for (int i = 0; left && i < s->n; i++) {
         key[s->keys[i].row] = i;
@@ -4054,7 +4182,7 @@ static void small_fill(SmallCovers *s) {
             used[s->place[i]] = 1;
     }
     bool full = false;
-    for (; left && !art_closing && !full && !pack_void; left--) {
+    for (; left && !art_closing && !full && !pack_void && lib_flow_own == pack_own; left--) {
         while (flow_small_waits() && !art_closing)
             usleep(20000);
         int i = (from + s->n - left) % s->n;
@@ -4064,13 +4192,20 @@ static void small_fill(SmallCovers *s) {
         if (*place >= 0 && (!version || (pack.at[*place].version == version && pack_holds(*place, album))))
             continue;
         cover_image_t image;
-        if (!version || !cover_from_cache(path, FLOW_PACK_SIDE, &image)) {
+        if (!version || !cover_from_cache(path, pack_own ? -FLOW_PACK_SIDE : FLOW_PACK_SIDE, &image)) {
             none++;
             continue;
         }
         pack_writing = true;
-        int stride = image.dsc.header.stride ? (int)image.dsc.header.stride / 2 : FLOW_PACK_SIDE;
-        flow_pack((const uint16_t *)image.dsc.data, stride, record + 8);
+        int w = (int)image.dsc.header.w, h = (int)image.dsc.header.h;
+        int stride = image.dsc.header.stride ? (int)image.dsc.header.stride / 2 : w;
+        const uint16_t *pixels = (const uint16_t *)image.dsc.data;
+        if (w != FLOW_PACK_SIDE || h != FLOW_PACK_SIDE) {
+            flow_stretch(pixels, w, h, stride, whole);
+            pixels = whole;
+            stride = FLOW_PACK_SIDE;
+        }
+        flow_pack(pixels, stride, record + 8);
         cover_free(&image);
         int to = *place;
         if (to < 0) { /* a place whose album is gone, or a new one */
@@ -4078,7 +4213,7 @@ static void small_fill(SmallCovers *s) {
                 spare++;
             to = spare < had ? spare++ : -1;
         }
-        to = pack_write(to, album, version, record);
+        to = pack_write(to, album, version, pack_own ? PACK_NAME(album) | (uint64_t)(w & 255) << 8 | (uint64_t)(h & 255) : album, record);
         pack_writing = false;
         full = to < 0;
         if (!full) {
@@ -4095,6 +4230,7 @@ static void small_fill(SmallCovers *s) {
     printf("OASIS_FLOW_SMALL albums=%d made=%d without=%d places=%d ms=%u%s\n", s->n, made, none, pack.n,
            (unsigned)((perf_now() - t0) / 1000), art_closing ? " (stopped)" : full ? " (the card will have no more)" : "");
     free(used);
+    free(whole);
     free(record);
     free(key);
 }
@@ -4151,6 +4287,18 @@ static bool flow_ready(int here) {
     flow_here = here;
     if (flow_reading)
         return true;
+    static int tried = -1; /* with no file for the covers, the rows alone, and not asked for again */
+    if (lib_flow_own != pack_own) { /* the other file, and what it has already at once (D449) */
+        small_free(flow_small);
+        flow_small = NULL;
+        free(pack_map);
+        pack_own = lib_flow_own;
+        pack_map = pack.file >= 0 && !pack_void ? pack_map_make() : NULL;
+        if (small_at)
+            memset(small_at, 0, (size_t)small_at_cap * sizeof(int));
+        pack_rewrites++; /* what was read of the other is let go */
+        tried = -1;
+    }
     if (flow_small && flow_small->without && flow_small->gen == lib_gen && flow_small->passes != art_passes && !art_closing) {
         pthread_t again; /* covers have been made since: for those that had none (D418) */
         flow_reading = true;
@@ -4164,7 +4312,6 @@ static bool flow_ready(int here) {
     bool small = !flow_small || flow_small->gen != lib_gen;
     if (!rows && (!small || !flow_rows->n))
         return true;
-    static int tried = -1; /* with no file for the covers, the rows alone, and not asked for again */
     if (!rows && tried == lib_gen)
         return true;
     if (art_closing || library_scan_running())
@@ -4196,6 +4343,8 @@ static int flow_album(int position, int count) {
 }
 /* Where an album's packed cover is in the file, -1 for none; on the UI's thread. */
 static int packed_place(int album, uint64_t *whose) {
+    if (lib_flow_own != pack_own) /* the other file's, until flow_ready() has changed over */
+        return -1;
     SmallCovers *s = flow_small; /* one from before a scan serves until the new one is here */
     Row *r = s || pack_map ? row(&albums_table, album) : NULL;
     if (!r || pack.file < 0)
@@ -4247,8 +4396,16 @@ static void packed_coming(const int *albums, int n) {
                       POSIX_FADV_WILLNEED);
     }
 }
+static void pack_shape(const uint8_t *record, int *w, int *h) {
+    uint64_t name;
+    memcpy(&name, record, 8);
+    if (w && h) {
+        *w = pack_own ? (int)(name >> 8 & 255) : FLOW_PACK_SIDE;
+        *h = pack_own ? (int)(name & 255) : FLOW_PACK_SIDE;
+    }
+}
 /* Read as it is drawn: a frame's covers are kept for the frames after it, the ones longest not drawn let go first. */
-static const uint8_t *cover_packed(int album) {
+static const uint8_t *cover_packed(int album, int *w, int *h) {
     static unsigned now, rewrites;
     uint64_t own = 0, whose = 0;
     int place = packed_place(album, &own);
@@ -4264,6 +4421,7 @@ static const uint8_t *cover_packed(int album) {
     for (int i = 0; i < PACK_CACHE; i++) {
         if (packs_kept[i].drawn && packs_kept[i].place == place) {
             packs_kept[i].drawn = now;
+            pack_shape(packs_kept[i].record, w, h);
             return packs_kept[i].record + 8;
         }
         if (packs_kept[i].drawn < packs_kept[use].drawn)
@@ -4276,18 +4434,25 @@ static const uint8_t *cover_packed(int album) {
     memcpy(&whose, packs_kept[use].record, 8);
     perf.packs++;
     perf.pack_us += perf_now() - t0;
-    packs_kept[use].drawn = ok && whose == own ? now : 0;
+    packs_kept[use].drawn = ok && PACK_NAME(whose) == PACK_NAME(own) ? now : 0;
     packs_kept[use].place = place;
+    pack_shape(packs_kept[use].record, w, h);
     return packs_kept[use].drawn ? packs_kept[use].record + 8 : NULL;
 }
 /* What has the card being written, which standby waits for as Sonix's does
  * (power.c, player_is_busy): the card loses power in a suspend, and a scan or
  * a cover being made has its files and the database open on it (D63). */
+static int track_seconds(int track) {
+    Row *r = row(&tracks_table, track);
+    return r && r->key ? lengths_of(r->key) : 0;
+}
 const char *lib_sonix_busy(void) {
     if (library_scan_running() || audiobookdb_scan_running())
         return "the library is being scanned";
     if (podcast_running)
         return "the Podcast folder is being read";
+    if (lengths_busy()) /* one file's header, or the store (D429) */
+        return "a track's length is being read";
     return art_working || pack_writing ? "covers are being made" : rg_busy() ? "replay gain is being measured" : NULL;
 }
 /* Clearing (D60): Oasis's copy of the library emptied for a scan to fill
@@ -4305,10 +4470,12 @@ static bool clear_library(bool covers, bool playlists) {
     if (covers) {
         pthread_mutex_lock(&decode_lock); /* no cover being made meanwhile */
         unlink(thumbs_file);
-        pack_void = true; /* Sleeves' packed ones with it (D418): the worker begins both files afresh */
-        if (pack.file < 0) {
-            unlink(pack_index);
-            unlink(pack_file);
+        for (int i = 0; i < 2; i++) { /* Sleeves' packed ones with it (D418): the worker begins both files afresh */
+            pack_voids[i] = true;
+            if (pack_of[i].file < 0) {
+                unlink(pack_indexes[i]);
+                unlink(pack_files[i]);
+            }
         }
         cover_cache_reopen_if_replaced();
         pthread_mutex_unlock(&decode_lock);
@@ -4717,6 +4884,7 @@ static void playlists_export(void) { m3u_ask(M3U_EXPORT, NULL); }
 static device_state_t state;
 static uint32_t state_at;
 static char state_file[512];
+static bool state_mqa; /* D423: state_file's own tags say MQA */
 static audio_status_t state_status;
 static int now = -1;
 /* ---- Audiobooks (D67): Sonix's audiobook index and player on Oasis's own
@@ -5142,11 +5310,13 @@ typedef struct {
     int length, left_at;
     bool played;
     bool video, art; /* D334: a picture in the file, which plays its sound; a cover of its own */
+    int track, disc; /* D427: its number and season by its tags; 0 none, track -1 not read yet */
     long long touched;
 } EpisodeRow;
 typedef struct {
     int *ids;
     int count, cap;
+    bool in_order; /* a show's episodes, numbered throughout: first to last (D427) */
 } IdList;
 static char podcast_root[600], podcast_db_path[600];
 static sqlite3 *podcast_db; /* the UI thread's; the pass and the writer have their own */
@@ -5293,6 +5463,23 @@ static int newest_first(const void *a, const void *b) {
         return episode_rows[x].date > episode_rows[y].date ? -1 : 1;
     return name_order(file_name(episodes_table.rows[y].key), file_name(episodes_table.rows[x].key));
 }
+static PodcastNumber episode_number(int e) {
+    return (PodcastNumber){episode_rows[e].disc, episode_rows[e].track, file_name(episodes_table.rows[e].key)};
+}
+static int first_to_last(const void *a, const void *b) {
+    PodcastNumber x = episode_number(*(const int *)a), y = episode_number(*(const int *)b);
+    return podcast_index_number_order(&x, &y);
+}
+/* A show whose every episode has a number is told in order, as on the other Oasis Core products (D427); any other,
+ * newest first. */
+static void show_sort(IdList *l) {
+    PodcastNumber *numbers = malloc((size_t)(l->count ? l->count : 1) * sizeof(*numbers));
+    for (int i = 0; numbers && i < l->count; i++)
+        numbers[i] = episode_number(l->ids[i]);
+    l->in_order = numbers && podcast_index_in_order(numbers, l->count);
+    free(numbers);
+    qsort(l->ids, (size_t)l->count, sizeof(int), l->in_order ? first_to_last : newest_first);
+}
 static int show_order(const void *a, const void *b) {
     const char *x = shows_table.rows[*(const int *)a].key, *y = shows_table.rows[*(const int *)b].key;
     if (!x[0] != !y[0]) /* the loose files after every show */
@@ -5312,7 +5499,7 @@ static void podcast_load(void) {
     started_stale = true;
     sqlite3_stmt *q = NULL;
     if (!podcast_db || sqlite3_prepare_v2(podcast_db,
-                                          "SELECT path,show,title,mtime,length,left_at,played,touched,video,art "
+                                          "SELECT path,show,title,mtime,length,left_at,played,touched,video,art,track,disc "
                                           "FROM EPISODES WHERE present=1",
                                           -1, &q, NULL) != SQLITE_OK)
         return;
@@ -5332,6 +5519,8 @@ static void podcast_load(void) {
                                        .played = sqlite3_column_int(q, 6) != 0,
                                        .video = sqlite3_column_int(q, 8) != 0,
                                        .art = sqlite3_column_int(q, 9) != 0,
+                                       .track = sqlite3_column_int(q, 10),
+                                       .disc = sqlite3_column_int(q, 11),
                                        .touched = sqlite3_column_int64(q, 7)};
         if (episode_rows[e].touched > episode_touch)
             episode_touch = episode_rows[e].touched;
@@ -5343,10 +5532,8 @@ static void podcast_load(void) {
     sqlite3_finalize(q);
     qsort(shows_sorted.ids, (size_t)shows_sorted.count, sizeof(int), show_order);
     qsort(episodes_latest.ids, (size_t)episodes_latest.count, sizeof(int), newest_first);
-    for (int i = 0; i < shows_sorted.count; i++) {
-        IdList *l = &show_episodes[shows_sorted.ids[i]];
-        qsort(l->ids, (size_t)l->count, sizeof(int), newest_first);
-    }
+    for (int i = 0; i < shows_sorted.count; i++)
+        show_sort(&show_episodes[shows_sorted.ids[i]]);
 }
 static int podcast_list(ListKind kind, int owner, int **ids) {
     IdList *l = &episodes_latest;
@@ -5397,15 +5584,7 @@ static void pass_file(sqlite3 *db, const char *path, const char *show, PassSeen 
     struct stat st;
     if (stat(path, &st) || !S_ISREG(st.st_mode))
         return;
-    sqlite3_stmt *q = NULL;
-    bool same = false;
-    if (sqlite3_prepare_v2(db, "SELECT mtime,size FROM EPISODES WHERE path=?1", -1, &q, NULL) == SQLITE_OK) {
-        sqlite3_bind_text(q, 1, path, -1, SQLITE_STATIC);
-        same = sqlite3_step(q) == SQLITE_ROW && sqlite3_column_int64(q, 0) == (long long)st.st_mtime &&
-               sqlite3_column_int64(q, 1) == (long long)st.st_size;
-    }
-    sqlite3_finalize(q);
-    if (same) {
+    if (podcast_index_known(db, path, (long long)st.st_mtime, (long long)st.st_size)) {
         seen_add(seen, path);
         return;
     }
@@ -5434,10 +5613,11 @@ static void pass_file(sqlite3 *db, const char *path, const char *show, PassSeen 
         snprintf(title, sizeof(title), "%s", tags.title);
     else
         name_as_title(path, title, sizeof(title));
-    q = NULL;
+    sqlite3_stmt *q = NULL;
     if (sqlite3_prepare_v2(db,
-                           "INSERT INTO EPISODES(path,show,title,mtime,size,present,video,art) VALUES(?1,?2,?3,?4,?5,1,?6,?7) "
-                           "ON CONFLICT(path) DO UPDATE SET show=?2,title=?3,mtime=?4,size=?5,present=1,video=?6,art=?7",
+                           "INSERT INTO EPISODES(path,show,title,mtime,size,present,video,art,track,disc) "
+                           "VALUES(?1,?2,?3,?4,?5,1,?6,?7,?8,?9) ON CONFLICT(path) DO UPDATE SET "
+                           "show=?2,title=?3,mtime=?4,size=?5,present=1,video=?6,art=?7,track=?8,disc=?9",
                            -1, &q, NULL) == SQLITE_OK) {
         sqlite3_bind_text(q, 1, path, -1, SQLITE_STATIC);
         sqlite3_bind_text(q, 2, show, -1, SQLITE_STATIC);
@@ -5446,6 +5626,8 @@ static void pass_file(sqlite3 *db, const char *path, const char *show, PassSeen 
         sqlite3_bind_int64(q, 5, (long long)st.st_size);
         sqlite3_bind_int(q, 6, video);
         sqlite3_bind_int(q, 7, art);
+        sqlite3_bind_int(q, 8, tags.track_number > 0 ? tags.track_number : 0);
+        sqlite3_bind_int(q, 9, tags.disc_number > 0 ? tags.disc_number : 0);
         if (sqlite3_step(q) == SQLITE_DONE)
             seen->added++;
     }
@@ -5529,9 +5711,11 @@ static void podcast_root_again(void) {
     memcpy(podcast_root, wider, sizeof(podcast_root));
     printf("OASIS_PODCASTS the card has a %s now: read from there\n", CARD_LAYOUT_PODCASTS);
 }
+static bool podcast_load_owed; /* a sync's take-in changed the index while a pass read it (D436) */
 static void podcast_pass_done(void *user) {
     podcast_running = false;
-    if (user && !podcast_cancel) { /* something changed */
+    if ((user || podcast_load_owed) && !podcast_cancel) { /* something changed */
+        podcast_load_owed = false;
         podcast_load();
         lib_library_changed = true;
     }
@@ -5619,6 +5803,14 @@ static bool show_counts(int show, int *all, int *fresh) {
     for (int i = 0; i < l->count; i++)
         *fresh += !episode_rows[l->ids[i]].played && episode_rows[l->ids[i]].left_at <= 10;
     return true;
+}
+static int show_from(int show, bool *in_order) { /* D427 */
+    const IdList *l = show >= 0 && show < show_episodes_cap ? &show_episodes[show] : NULL;
+    *in_order = l && l->count && l->in_order;
+    for (int i = 0; *in_order && i < l->count; i++)
+        if (!episode_rows[l->ids[i]].played)
+            return l->ids[i];
+    return l && l->count ? l->ids[0] : -1;
 }
 /* The place written: the UI thread's connection, at a pause, a seek, the end. */
 static void episode_write(sqlite3 *db, const char *path, const EpisodeRow *x) {
@@ -5737,6 +5929,26 @@ static void episode_note(bool force) {
         episode_save_later(episode_now);
 }
 static bool toggle(void);
+/* A show told in order goes on in that order (D427). The engine has just queued the episode's folder, by the files'
+ * names, which need not run as the numbers do: the same episodes, as the show's page has them. */
+static void show_queue(int e) {
+    int show = episodes_table.rows[e].artist;
+    const IdList *l = show >= 0 && show < show_episodes_cap ? &show_episodes[show] : NULL;
+    if (!l || !l->in_order || l->count < 2)
+        return;
+    const char **paths = malloc((size_t)l->count * sizeof(*paths));
+    int at = -1;
+    for (int i = 0; paths && i < l->count; i++) {
+        paths[i] = episodes_table.rows[l->ids[i]].key;
+        if (l->ids[i] == e)
+            at = i;
+    }
+    if (at >= 0) {
+        playlist_load_paths(paths, l->count, at);
+        device_state_queue_changed();
+    }
+    free(paths);
+}
 static bool episode_play(int e) {
     Row *r = row(&episodes_table, e);
     if (!r || dac_owns_output())
@@ -5751,6 +5963,7 @@ static bool episode_play(int e) {
         device_state_play_file_at(r->key, x->left_at);
     else
         device_state_play_file(r->key);
+    show_queue(e);
     episode_rows[e].touched = ++episode_touch;
     started_stale = true;
     refresh_soon();
@@ -5873,6 +6086,86 @@ static bool podcasts_video_selftest(const char *show) {
     podcast_load();
     return ok && episode_count() == 0;
 }
+/* A show told in order (D427), on the PC's made-up card, whose files have numbers: the backend check with
+ * OASIS_CHECK_NUMBERED set. Three tracks of the first album copied into the check's show, under names that run the
+ * other way: read and listed by their numbers, Play on the first not heard, the queue in that order, an index from
+ * before the numbers read again with its places kept, and newest first again once a file with no number joins them. */
+static bool podcasts_numbered_selftest(const char *show) {
+    if (!getenv("OASIS_CHECK_NUMBERED")) {
+        puts("OASIS_PODCASTS_NUMBERED not tried: no OASIS_CHECK_NUMBERED");
+        return true;
+    }
+    int album = at(LIST_ALBUMS, -1, 0), failed = 0, e[3] = {-1, -1, -1};
+    char made[4][900];
+#define NUMBERED_CHECK(c, what)                                                                                               \
+    do {                                                                                                                       \
+        bool c_ = (c);                                                                                                         \
+        printf("OASIS_PODCASTS_NUMBERED %s %s\n", c_ ? "ok  " : "FAIL", what);                                                 \
+        failed += !c_;                                                                                                         \
+    } while (0)
+    for (int i = 0; i < 3; i++) {
+        int t = at(LIST_ALBUM_TRACKS, album, i);
+        snprintf(made[i], sizeof(made[i]), "%.700s/%c.flac", show, "cba"[i]);
+        if (t < 0 || !copy_file(tracks_table.rows[t].path, made[i]))
+            failed++;
+    }
+    int read = podcast_pass();
+    podcast_load();
+    int s = shows_sorted.count == 1 ? shows_sorted.ids[0] : -1, *ids = NULL, n = podcast_list(LIST_EPISODES, s, &ids);
+    bool in_order = false;
+    for (int i = 0; i < 3 && n == 3; i++)
+        e[i] = ids[i];
+    NUMBERED_CHECK(!failed && read == 3 && n == 3 && !strcmp(episodes_table.rows[e[0]].key, made[0]) &&
+                       !strcmp(episodes_table.rows[e[1]].key, made[1]) && !strcmp(episodes_table.rows[e[2]].key, made[2]),
+                   "by number, not by name");
+    if (n == 3) {
+        NUMBERED_CHECK(show_from(s, &in_order) == e[0] && in_order, "Play starts the first");
+        episode_mark(e[0], true);
+        NUMBERED_CHECK(show_from(s, &in_order) == e[1], "then the first not heard");
+        episode_play(e[1]);
+        char path[512];
+        bool queued = playlist_count() == 3 && playlist_current_index() == 1;
+        for (int i = 0; i < 3 && queued; i++)
+            queued = playlist_path_at(i, path, sizeof(path)) && !strcmp(path, made[i]);
+        NUMBERED_CHECK(queued, "and the queue goes on in the show's order");
+        episode_mark(e[1], true);
+        episode_mark(e[2], true);
+        NUMBERED_CHECK(show_from(s, &in_order) == e[0], "all heard: the first again");
+        episode_rows[e[1]].played = false;
+        episode_rows[e[1]].left_at = 77;
+        episode_save(e[1]);
+        sqlite3_exec(podcast_db, "UPDATE EPISODES SET track=-1, disc=0", NULL, NULL, NULL); /* as one from before gains them */
+        podcast_load();
+        bool as_before = show_from(s, &in_order) >= 0 && !in_order;
+        int again = podcast_pass();
+        podcast_load();
+        NUMBERED_CHECK(as_before && again == 3 && show_from(s, &in_order) == e[1] && in_order && episode_rows[e[1]].left_at == 77 &&
+                           episode_rows[e[0]].played,
+                       "an index from before: newest first, read again once, its places kept");
+        NUMBERED_CHECK(podcast_pass() == 0, "and not a second time");
+        snprintf(made[3], sizeof(made[3]), "%.700s/no number.mp3", show);
+        FILE *f = fopen(made[3], "w");
+        if (f) {
+            fputs("no tags at all", f);
+            fclose(f);
+        }
+        struct timespec later[2] = {{.tv_sec = episode_rows[e[0]].date + 86400}, {.tv_sec = episode_rows[e[0]].date + 86400}};
+        utimensat(AT_FDCWD, made[3], later, 0);
+        podcast_pass();
+        podcast_load();
+        int first = show_from(s, &in_order);
+        NUMBERED_CHECK(!in_order && first >= 0 && !strcmp(episodes_table.rows[first].key, made[3]), "one with no number: newest first, Play the latest");
+        unlink(made[3]);
+    }
+#undef NUMBERED_CHECK
+    playlist_clear();
+    for (int i = 0; i < 3; i++)
+        unlink(made[i]);
+    podcast_pass();
+    podcast_load();
+    printf("OASIS_PODCASTS_NUMBERED_CHECK failed=%d\n", failed);
+    return !failed && episode_count() == 0;
+}
 /* For the device check (D68): a folder of one show of one episode, a copy of
  * the first album's first track, made in Oasis's folder with an index of its
  * own: read, listed, a place kept across a reload, a second pass finding
@@ -5951,7 +6244,7 @@ bool lib_sonix_podcasts_selftest(const char *data_dir) {
            " deleted=%d rows=%d after=%d\n",
            made, shows, episodes, first, kept.left_at, second, gone, back.left_at, heard.played, deleted, rows, after);
     if (ok)
-        ok = podcasts_video_selftest(show);
+        ok = podcasts_video_selftest(show) && podcasts_numbered_selftest(show);
     sqlite3_close(podcast_db);
     podcast_db = NULL;
     unlink(db);
@@ -5982,6 +6275,16 @@ static void track_end(void *user) {
         device_state_advance_auto(NULL, 0);
 }
 static void track_end_hook(void) { gui_post(track_end, NULL); }
+/* A track of a cue sheet is told by the file the sheet names. */
+static bool file_mqa(const char *path) {
+    char sheet[512];
+    if (!cue_split_path(path, sheet, sizeof(sheet)))
+        return tag_mqa(path);
+    cue_sheet_t *s = malloc(sizeof(*s));
+    bool told = s && cue_parse(sheet, s) && tag_mqa(s->audio_path);
+    free(s);
+    return told;
+}
 static bool poll_state(unsigned left) {
     (void)left;
     scan_poll();
@@ -6015,12 +6318,17 @@ static bool poll_state(unsigned left) {
                                                    : 1.0);
         books_serial++;
         snprintf(state_file, sizeof(state_file), "%s", state.current_file);
+        state_mqa = file_mqa(state_file); /* with the title, as the track changes: never the next one's */
         now = state_file[0] ? track_id(state_file, state.metadata.has_tags ? state.metadata.title : NULL,
                                        state.metadata.has_tags ? state.metadata.artist : NULL)
                             : -1;
     }
     episode_note(state.status != state_status && state.status != AUDIO_STATUS_PLAYING); /* D68 */
     state_status = state.status;
+#ifdef DEVICE_STATE_HAS_ALBUMS_IN_ORDER
+    if (!changed && state_status == AUDIO_STATUS_PLAYING) /* D450: the next album found before this one ends, so it follows without a gap */
+        device_state_in_order_ahead(state.progress_current_secs, state.progress_total_secs);
+#endif
     return changed;
 }
 static bool playing(void) { return state_status == AUDIO_STATUS_PLAYING; }
@@ -6043,7 +6351,7 @@ static void format(char *out, size_t size) {
             *c = (char)(*c - 32);
     int dsd = audio_get_dsd_multiple(), bits = audio_get_stream_bits(), rate = state.stream_sample_rate;
     if (dsd > 0) {
-        snprintf(out, size, "DSD%d", dsd * 64);
+        snprintf(out, size, "DSD%d", dsd); /* 64, 128 or 256 as the engine has it, not times 64 again */
         return;
     }
     if (rate <= 0)
@@ -6057,6 +6365,7 @@ static void format(char *out, size_t size) {
         snprintf(speed, sizeof(speed), "%s%d kHz", codec[0] || bits > 0 ? " · " : "", rate / 1000);
     snprintf(out, size, "%s%s%s", codec, depth, speed);
 }
+static bool now_mqa(void) { return state_mqa; }
 static void refresh_soon(void) { state_at = 0; }
 static void playing_from(char *kind, size_t kind_size, char *title, size_t title_size) {
     library_index_spec_t spec;
@@ -6085,6 +6394,70 @@ static void playing_from(char *kind, size_t kind_size, char *title, size_t title
     snprintf(kind, kind_size, "%s", k);
     snprintf(title, title_size, "%s", t);
 }
+/* Play next in the order it is pressed (G50, D434): what is added that way goes after those added that way still to come,
+ * and straight after the track playing when there are none; an album or several rows as one block. Sonix's own chain
+ * (playlist_insert_next) holds only while the same track plays, so Oasis keeps its own: each one added, by its path and
+ * its place, in the order added. Other changes to the queue (Files' delete, an Undo, the engine's own) move them without
+ * saying, so each is found again by its path near where it was; one gone, or now behind the track playing, no longer
+ * counts. A row moved by hand no longer counts (the design's section 6); a new queue and Clear upcoming end it all, and
+ * turning Shuffle on or off keeps only those still straight after the track playing. Not kept over a restart. */
+typedef struct {
+    char *path;
+    int slot;
+} NextAdded;
+static NextAdded *next_added;
+static int next_count, next_cap;
+#define NEXT_REACH 256 /* how far from its place one is looked for */
+static void next_forget(void) {
+    for (int i = 0; i < next_count; i++)
+        free(next_added[i].path);
+    next_count = 0;
+}
+static void next_find(void) {
+    int now = playlist_current_index(), n = playlist_count(), kept = 0;
+    char *taken = n > 0 ? calloc((size_t)n, 1) : NULL;
+    for (int i = 0; i < next_count; i++) {
+        NextAdded *a = &next_added[i];
+        int found = -1;
+        char path[512];
+        for (int d = 0; taken && d <= NEXT_REACH && found < 0; d++)
+            for (int sign = 1; sign >= -1 && found < 0; sign -= 2) {
+                int at = a->slot + sign * d;
+                if ((d || sign > 0) && at > now && at < n && !taken[at] && playlist_path_at(at, path, sizeof(path)) &&
+                    !strcmp(path, a->path))
+                    found = at;
+            }
+        if (found < 0) {
+            free(a->path);
+            continue;
+        }
+        taken[found] = 1;
+        a->slot = found;
+        next_added[kept++] = *a;
+    }
+    next_count = kept;
+    free(taken);
+}
+static void next_note(const char *path, int slot) {
+    for (int i = 0; i < next_count; i++) /* those after it are a place further on */
+        next_added[i].slot += next_added[i].slot >= slot;
+    if (next_count == next_cap) {
+        int cap = next_cap ? next_cap * 2 : 32;
+        NextAdded *grown = realloc(next_added, (size_t)cap * sizeof(*grown));
+        if (!grown)
+            return;
+        next_added = grown;
+        next_cap = cap;
+    }
+    char *copied = copy(path);
+    if (copied)
+        next_added[next_count++] = (NextAdded){copied, slot};
+}
+/* Where the next goes: after the last added still there, or straight after the track playing. */
+static int next_place(void) {
+    next_find();
+    return next_count ? next_added[next_count - 1].slot + 1 : playlist_current_index() + 1;
+}
 /* Sonix keeps shuffle and repeat as one mode. */
 static void modes(bool *shuffle, int *repeat) {
     playback_mode_t m = playlist_get_mode();
@@ -6097,7 +6470,28 @@ static void set_modes(bool shuffle, int repeat) {
     playback_mode_t m = repeat == REPEAT_ONE ? PLAYBACK_MODE_REPEAT_ONE
                         : shuffle            ? (repeat == REPEAT_ALL ? PLAYBACK_MODE_SHUFFLE_REPEAT : PLAYBACK_MODE_SHUFFLE)
                                              : (repeat == REPEAT_ALL ? PLAYBACK_MODE_REPEAT_ALL : PLAYBACK_MODE_NORMAL);
+    bool was_shuffle;
+    int was_repeat;
+    modes(&was_shuffle, &was_repeat);
     playlist_set_mode(m);
+    if (was_shuffle != shuffle) { /* D434: what was added counts only while still straight after the track playing */
+        next_find();
+        int at = playlist_current_index() + 1, kept = 0;
+        for (bool more = true; more;) {
+            more = false;
+            for (int i = kept; i < next_count && !more; i++)
+                if (next_added[i].slot == at) {
+                    NextAdded a = next_added[i];
+                    next_added[i] = next_added[kept];
+                    next_added[kept++] = a;
+                    at++;
+                    more = true;
+                }
+        }
+        for (int i = kept; i < next_count; i++)
+            free(next_added[i].path);
+        next_count = kept;
+    }
     device_state_queue_changed();
 }
 /* In DAC mode the computer is what plays (D56): one output, one writer. */
@@ -6111,6 +6505,7 @@ static bool play(Item item, int index);
 static bool play_list(ListKind kind, int owner, int position) {
     if (dac_owns_output())
         return false;
+    next_forget(); /* a new queue (D434) */
     if (kind == LIST_HISTORY) {
         int track = history_at(position);
         return track >= 0 && play((Item){ITEM_TRACK, track}, 0);
@@ -6136,16 +6531,14 @@ static bool play_list(ListKind kind, int owner, int position) {
 static bool play(Item item, int index) {
     if (dac_owns_output())
         return false;
+    next_forget(); /* a new queue (D434) */
     switch (item.type) {
     case ITEM_ALBUM:
         return play_list(LIST_ALBUM_TRACKS, item.id, index);
     case ITEM_PLAYLIST:
         return play_list(LIST_PLAYLIST_TRACKS, item.id, index);
     case ITEM_ARTIST: {
-        Row *r = row(&artists_table, item.id);
-        library_index_t *ix = r ? library_index_open(LIBRARY_LIST_TRACKS, LIBRARY_FILTER_ALBUM_ARTIST, r->key,
-                                                     LIBRARY_ORDER_ALBUM, false)
-                                : NULL;
+        library_index_t *ix = open_index(LIST_ARTIST_TRACKS, item.id); /* a guest's too (D447) */
         bool ok = ix && device_state_play_index(ix, index);
 #ifdef DEVICE_STATE_HAS_SHUFFLE_ALBUMS
         /* D407: an artist's albums one after another end on the last of them, which Shuffle albums goes on from. */
@@ -6253,18 +6646,25 @@ bool device_state_step_paused(int direction); /* src/device_state_oasis.inc (D12
 bool device_state_shuffle_back_ready(void); /* the same (D407) */
 #endif
 extern Model oasis;
+/* Where the engine is now, not `state`, which is up to 200 ms old and may still be the last track's (D426). */
+static bool previous_again(void) {
+    double at = 0;
+    audio_get_progress(&at, NULL);
+    return at > 3.0;
+}
 static void step(int direction) {
     if (dac_owns_output())
         return;
-#ifdef DEVICE_STATE_HAS_SHUFFLE_ALBUMS
-    /* D407: back to the album or folder before only in the first 3 seconds of this one's first track; later Previous
-     * starts the track again, as on the other Oasis Core players, rather than leaving the album. */
-    if (direction < 0 && state_file[0] && state.progress_current_secs > 3.0 && device_state_shuffle_back_ready()) {
+    /* D426: more than 3 seconds in, Previous starts the track again, as on the other Oasis Core players; within them
+     * it is the track before, or the album or folder before of Shuffle albums' run (D407). Paused it stays so, at the
+     * beginning, or plays from there, as any skip does. */
+    if (direction < 0 && previous_again()) {
         device_state_seek(0);
+        if (!oasis.skip_stays_paused && audio_get_status() == AUDIO_STATUS_PAUSED)
+            device_state_toggle_play_pause();
         refresh_soon();
         return;
     }
-#endif
     bool stay = oasis.skip_stays_paused && state_status == AUDIO_STATUS_PAUSED;
     if (stay && device_state_step_paused(direction)) {
         refresh_soon();
@@ -6335,15 +6735,20 @@ static int enqueue_items(const Item *items, int count, bool next) {
     int n = items_paths(items, count, paths, max), added = 0;
     if (!playlist_count() && n) {
         /* Nothing queued yet: the selection becomes the queue, paused at its start. */
+        next_forget();
         device_state_play_list((const char *const *)paths, n, 0);
         device_state_toggle_play_pause();
         added = n;
     } else if (next) {
-        for (int i = n - 1; i >= 0; i--) /* each goes right after the current track */
-            added += playlist_insert_next(paths[i]);
-    } else
+        int place = next_place(); /* the first there, each of the rest after the one before (D434) */
         for (int i = 0; i < n; i++)
-            added += playlist_enqueue(paths[i]);
+            if (playlist_insert_at(paths[i], place + added)) {
+                next_note(paths[i], place + added);
+                added++;
+            }
+    } else /* not playlist_enqueue, which plays them next unless SonixOS's own setting says the end (D422) */
+        for (int i = 0; i < n; i++)
+            added += playlist_insert_at(paths[i], INT_MAX);
     for (int i = 0; i < n; i++)
         free(paths[i]);
     free(paths);
@@ -6355,6 +6760,7 @@ static int add_to_queue(Item item, bool next) { return enqueue_items(&item, 1, n
 static bool play_items(const Item *items, int count) {
     if (dac_owns_output())
         return false;
+    next_forget(); /* a new queue (D434) */
     char **paths = calloc(PLAYLIST_ADD_MAX, sizeof(char *));
     if (!paths)
         return false;
@@ -6381,10 +6787,26 @@ static bool queue_select(int index) {
     return ok;
 }
 static void move_entry(int from, int to) {
-    if (from >= 0 && to >= 0 && to < playlist_count() && playlist_move(from, to))
-        device_state_queue_changed();
+    if (from < 0 || to < 0 || to >= playlist_count())
+        return;
+    next_find();
+    if (!playlist_move(from, to))
+        return;
+    int kept = 0;
+    for (int i = 0; i < next_count; i++) { /* moved by hand, it no longer counts (D434); the rest follow the move */
+        NextAdded a = next_added[i];
+        if (a.slot == from) {
+            free(a.path);
+            continue;
+        }
+        a.slot += from < to ? -(a.slot > from && a.slot <= to) : (a.slot >= to && a.slot < from);
+        next_added[kept++] = a;
+    }
+    next_count = kept;
+    device_state_queue_changed();
 }
 static int clear_upcoming(void) {
+    next_forget(); /* D434 */
     int count = playlist_count(), current = playlist_current_index(), n = count - current - 1;
     if (current < 0 || n <= 0)
         return 0;
@@ -6402,6 +6824,12 @@ static int clear_upcoming(void) {
 }
 static void remove_entry(int index) {
     if (playlist_remove(&index, 1))
+        device_state_queue_changed();
+    refresh_soon();
+}
+static void insert_entry(int track, int index) {
+    Row *r = row(&tracks_table, track);
+    if (r && r->key && index >= 0 && index <= playlist_count() && playlist_insert_at(r->key, index))
         device_state_queue_changed();
     refresh_soon();
 }
@@ -6782,6 +7210,7 @@ void lib_sonix_close(void) {
     printf("OASIS_SESSION_OUTPUT closed=%d volume=%d\n", !audio_device_is_open(), get_volume_percent());
 }
 const char *lib_sonix_kept_config;
+bool lib_sonix_new_setup;
 /* Where Sonix's own words come from (Wi-Fi transfer's page, its messages): the image's LANG_DIR, or, where the image has
  * none, language/ beside the program. The M1 Plus's image carries no language files and its root is read-only, so there
  * they come from the card with Oasis, as its fonts do; without them the page was in Sonix's Italian (D227). */
@@ -6816,6 +7245,10 @@ static bool open_library(const char *card_root, const char *data_dir) {
     if ((!lib_sonix_kept_config || access(path, R_OK)) && !copy_file(OASIS_DATA_ROOT "/device_config.ini", path))
         fprintf(stderr, "oasis: no Sonix settings to start from; defaults\n");
     config_init(path);
+    if (lib_sonix_new_setup && lib_sonix_kept_config) { /* before anything is scanned, so it is filed once (D431) */
+        organize_start();
+        puts("OASIS_ORGANIZE a new setup: artists and genres split");
+    }
     /* The folders at the card's root a scan reads, beside the settings, where the library looks
      * for them (none there: the whole card). Alone they are Oasis's own, chosen on its Library
      * page, and begin as SonixOS's list if it has one (D111). A guest copies SonixOS's each time. */
@@ -6878,8 +7311,10 @@ static bool open_library(const char *card_root, const char *data_dir) {
 #endif
     snprintf(library_file, sizeof(library_file), "%s", path);
     snprintf(thumbs_file, sizeof(thumbs_file), "%s/.local/thumbnails", data_dir); /* cover.c's THUMB_DB_SUBPATH */
-    snprintf(pack_file, sizeof(pack_file), "%s/.local/sleeves", data_dir); /* D418 */
-    snprintf(pack_index, sizeof(pack_index), "%s/.local/sleeves-index", data_dir);
+    for (int i = 0; i < 2; i++) { /* D418; and in their own shape (D449) */
+        snprintf(pack_files[i], sizeof(pack_files[i]), "%s/.local/sleeves%s", data_dir, i ? "-own" : "");
+        snprintf(pack_indexes[i], sizeof(pack_indexes[i]), "%s/.local/sleeves%s-index", data_dir, i ? "-own" : "");
+    }
     snprintf(favorites_path, sizeof(favorites_path), "%s/favorites.txt", data_dir);
     favorites_restore();
     {
@@ -6903,6 +7338,8 @@ static bool open_library(const char *card_root, const char *data_dir) {
     if (pthread_create(&worker, NULL, cover_thread, NULL))
         return false;
     pthread_detach(worker);
+    if (!pthread_create(&worker, NULL, soon_thread, NULL)) /* without it, no stand-ins */
+        pthread_detach(worker);
     counts_start();
     podcasts_open(card_root, data_dir); /* D68 */
     /* Audiobooks (D67): Oasis's own index of the card's Audiobooks folder. */
@@ -6918,6 +7355,63 @@ static bool open_library(const char *card_root, const char *data_dir) {
 }
 bool lib_sonix_probe(const char *card_root, const char *data_dir) {
     return open_library(card_root, data_dir);
+}
+/* Track lengths (D429): from the file's header, opened and closed without decoding; a WAV's by Oasis, as Sonix plays
+ * one by a path of its own. Only with the screen lit, so that it never keeps the player from its sleep, and never while
+ * the card or the output is someone else's or a scan has the library. The tracks on screen wait for a list to come to
+ * rest; the rest of the library for the covers too. */
+static int length_read(const char *path) {
+    const char *dot = strrchr(path, '.');
+    if (dot && !strcasecmp(dot, ".wav"))
+        return wav_seconds(path);
+    decode_format_t format = decode_detect_format(path);
+    decoder_t *dec = format != DECODE_FORMAT_UNKNOWN ? decoder_open_info(path, format) : NULL;
+    if (!dec) /* a kind Sonix does not play has none; one it plays may open the next time */
+        return format == DECODE_FORMAT_UNKNOWN ? LENGTH_NONE : LENGTH_UNKNOWN;
+    double rate = decoder_sample_rate(dec);
+    uint64_t frames = decoder_total_pcm_frames(dec);
+    decoder_close(dec);
+    return rate > 0 && frames > 0 ? (int)((double)frames / rate + 0.5) : LENGTH_NONE;
+}
+static bool lengths_may(bool asked) {
+    if (!oasis.track_lengths || oasis_screen_dark || oasis_card_lent || usbdac_is_active() || library_scan_running())
+        return false;
+    return asked ? (uint32_t)(perf_now() / 1000) - lib_list_moved_ms >= 250 : !art_waits();
+}
+static bool lengths_always(bool asked) {
+    (void)asked;
+    return true;
+}
+bool lib_sonix_lengths_selftest(const char *data_dir) {
+    LengthsFrom all = {.read = length_read, .may_run = lengths_always, .scans = lib_sonix_scans_ended, .root = oasis_card_root()};
+    if (!lengths_open(data_dir, library_file, &all))
+        return false;
+    uint64_t t0 = perf_now();
+    while (lengths_step())
+        ;
+    uint64_t took = perf_now() - t0;
+    int n = count(LIST_TRACKS, -1), known = 0, none = 0, unknown = 0, differ = 0;
+    for (int i = 0; i < n; i++) {
+        int track = at(LIST_TRACKS, -1, i), s = track_seconds(track);
+        known += s > 0;
+        none += s == 0;
+        unknown += s < 0;
+        if (i % 97 == 0) { /* as Track details has it */
+            LibDetail d[LIB_DETAILS_MAX];
+            char says[16];
+            snprintf(says, sizeof(says), "%d:%02d", s / 60, s % 60);
+            for (int k = 0, m = track_details(track, d, LIB_DETAILS_MAX); k < m; k++)
+                if (!strcmp(d[k].name, "Length"))
+                    differ += strcmp(d[k].value, says) != 0;
+        }
+    }
+    printf("OASIS_LENGTHS tracks=%d known=%d none=%d unknown=%d differ=%d ms=%u\n", n, known, none, unknown, differ, (unsigned)(took / 1000));
+    lengths_close();
+    t0 = perf_now();
+    bool again = lengths_open(data_dir, library_file, &all) && lengths_kept() == known + none;
+    printf("OASIS_LENGTHS opened again kept=%d ms=%u\n", lengths_kept(), (unsigned)((perf_now() - t0) / 1000));
+    lengths_close();
+    return n > 0 && !unknown && !differ && again;
 }
 /* The whole backend for a session; the installed player must be paused. */
 static char files_card[256];
@@ -6950,7 +7444,11 @@ bool lib_sonix_open(const char *card_root, const char *data_dir) {
     if (device_state_folder_chaining())
         device_state_set_folder_chaining(false);
 #endif
+    in_order_tell(); /* D450 */
     rg_start(data_dir); /* D148: measured while charging, beside the library */
+    static LengthsFrom lengths_from = {.read = length_read, .may_run = lengths_may, .scans = lib_sonix_scans_ended};
+    lengths_from.root = oasis_card_root();
+    lengths_start(data_dir, library_file, &lengths_from); /* D429 */
     podcasts_look(); /* what the computer has put there since */
     playlist_set_mode((playback_mode_t)config_get_int("player", "playback_mode", 0));
     eq_init();
@@ -6960,7 +7458,7 @@ bool lib_sonix_open(const char *card_root, const char *data_dir) {
     mseb_presets_set_dir(data_dir);
     peq_presets_set_dir(data_dir);
     snprintf(sound_dir, sizeof(sound_dir), "%s", data_dir);
-    audio_set_gapless(config_get_int("audio", "gapless", 0) != 0);
+    audio_set_gapless(gapless_saved()); /* on at first (D425) */
     audio_set_fade(config_get_bool("audio", "fade", false), (int)config_get_int("audio", "fade_seconds", 3)); /* D168 */
     audio_set_dre(config_get_bool("audio", "dre", true)); /* D170: the converter starts with it on */
     if (lib_sonix_kept_config) /* a guest has SonixOS's settings, as they are */
@@ -7309,6 +7807,7 @@ static int file_album(const char *path) {
 static bool file_play(const char *folder, const char *const *names, int count, int place) {
     if (dac_owns_output() || count <= 0 || place < 0 || place >= count)
         return false;
+    next_forget(); /* a new queue (D434) */
     char **paths = calloc((size_t)count, sizeof(*paths));
     if (!paths)
         return false;
@@ -7679,6 +8178,20 @@ static bool shuffle_play_folder(const char *folder) { /* as Files plays a folder
         free(names[i]);
     return ok;
 }
+/* A show's folder on the made-up card, two episodes in it, neither a track of the library; and away again. */
+static bool check_show_make(char *show, size_t size) {
+    char line[1400], one[512];
+    snprintf(show, size, "%s/Podcasts/A show", oasis_card_root());
+    snprintf(one, sizeof(one), "%s", tracks_table.rows[at(LIST_ALBUM_TRACKS, at(LIST_ALBUMS, -1, 3), 0)].path);
+    snprintf(line, sizeof(line), "mkdir -p '%s' && cp '%s' '%s/1.flac' && cp '%s' '%s/2.flac'", show, one, show, one, show);
+    return !system(line);
+}
+static void check_show_gone(const char *show) {
+    char line[700];
+    snprintf(line, sizeof(line), "rm -r '%s'", show);
+    if (system(line))
+        puts("OASIS_BACKEND the made-up show is still there");
+}
 static bool shuffle_selftest(void) {
     int albums = count(LIST_ALBUMS, -1);
     if (albums < 20) {
@@ -7726,12 +8239,9 @@ static bool shuffle_selftest(void) {
     step(1); /* its last track: Next, another album (C7) */
     int fresh = shuffle_album_now();
     SHUFFLE_CHECK(fresh != seen[6] && fresh != seen[7] && shuffle_on_first(fresh), "Next on the last track: another album (C7)");
-    device_state_get(&state);
-    snprintf(state_file, sizeof(state_file), "%s", state.current_file);
-    state.progress_current_secs = 10;
+    device_state_seek(10);
     step(-1);
     SHUFFLE_CHECK(shuffle_album_now() == fresh && shuffle_on_first(fresh), "Previous after 3 s: the track again (C8)");
-    state.progress_current_secs = 0;
     step(-1);
     SHUFFLE_CHECK(shuffle_album_now() == seen[6], "Previous in the first 3 s: the album before (C8)");
     /* C10: an album started by hand, on, Previous on its first track: as ever, the queue's own last track. */
@@ -7782,6 +8292,34 @@ static bool shuffle_selftest(void) {
     playlist_insert_next(tracks_table.rows[at(LIST_ALBUM_TRACKS, seen[3], 0)].path);
     shuffle_to_end();
     SHUFFLE_CHECK(playlist_is_custom() && !device_state_advance_auto(NULL, 0), "a folder with Play next is hand-made: it stops (C14)");
+    /* D451: a podcast show's folder, played as episode_play() plays one, none of it in the library: it ends where it ends,
+     * whichever way, as with Shuffle albums off, and a run of folders before it is not gone back to from it. */
+    char show[600], episode[620], now_in[512];
+    bool made = check_show_make(show, sizeof(show));
+    shuffle_play_folder(first_folder);
+    shuffle_to_end();
+    made = made && device_state_advance_auto(NULL, 0); /* a run of folders, for Previous */
+    snprintf(episode, sizeof(episode), "%s/2.flac", show);
+    device_state_play_file(episode);
+    made = made && !playlist_is_custom() && playlist_count() == 2 && playlist_current_index() == 1;
+    bool stopped = !device_state_advance_auto(NULL, 0);
+    shuffle_folder_of(now_in, sizeof(now_in));
+    SHUFFLE_CHECK(made && stopped && !strcmp(now_in, show) && playlist_current_index() == 1, "a show's last episode: it ends and stops (D451)");
+    device_state_play_file(episode);
+    step(1);
+    shuffle_folder_of(now_in, sizeof(now_in));
+    SHUFFLE_CHECK(made && !strcmp(now_in, show), "Next on a show's last episode: still the show (D451)");
+    snprintf(episode, sizeof(episode), "%s/1.flac", show);
+    device_state_play_file(episode);
+    step(-1);
+    shuffle_folder_of(now_in, sizeof(now_in));
+    SHUFFLE_CHECK(made && !strcmp(now_in, show), "Previous on a show's first episode: still the show (D451)");
+    check_show_gone(show);
+    shuffle_play_folder(first_folder);
+    shuffle_to_end();
+    went = device_state_advance_auto(NULL, 0);
+    shuffle_folder_of(now_in, sizeof(now_in));
+    SHUFFLE_CHECK(went && strcmp(now_in, first_folder) && strcmp(now_in, show), "a Files folder after it: on to another again (D451)");
     /* C11: Play a random album of one artist's: Shuffle off, and every album after it the artist's. */
     int artist = -1, artist_albums = 0;
     for (int i = 0, n = count(LIST_ARTISTS, -1); i < n && artist < 0; i++) {
@@ -7825,6 +8363,397 @@ static bool shuffle_selftest(void) {
     return !failed;
 }
 #endif
+#ifdef DEVICE_STATE_HAS_ALBUMS_IN_ORDER
+/* Next album in order's check (D450), on the PC's made-up card alone: the backend check with OASIS_CHECK_IN_ORDER set, as
+ * Shuffle albums' above. The folders it should go through are gone over here from the card itself. */
+static int in_order_folder_cmp(const void *a, const void *b) { /* folder by folder, by name, one before those in it */
+    const char *x = *(char *const *)a, *y = *(char *const *)b;
+    for (;;) {
+        size_t n = strcspn(x, "/"), m = strcspn(y, "/");
+        int c = name_order_n(x, n, y, m);
+        if (c)
+            return c;
+        if (!x[n] || !y[m])
+            return !!x[n] - !!y[m];
+        x += n + 1, y += m + 1;
+    }
+}
+static int in_order_folders(const char *dir, char **out, int n, int most) {
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    bool plays = false;
+    char path[600];
+    while (d && (e = readdir(d))) {
+        struct stat st;
+        snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+        if (e->d_name[0] == '.' || stat(path, &st))
+            continue;
+        if (S_ISDIR(st.st_mode))
+            n = in_order_folders(path, out, n, most);
+        else
+            plays = plays || playlist_is_playable_file(e->d_name);
+    }
+    if (d)
+        closedir(d);
+    if (plays && n < most)
+        out[n++] = copy(dir);
+    return n;
+}
+static bool in_order_goes(int from, int to, int count_) { /* that album's end, and on to the first track of the one it should be */
+    shuffle_to_end();
+    return device_state_advance_auto(NULL, 0) && to < count_ && shuffle_album_now() == at(LIST_ALBUMS, -1, to) &&
+           shuffle_on_first(at(LIST_ALBUMS, -1, to)) && from != to;
+}
+static bool in_order_selftest(void) {
+    int albums = count(LIST_ALBUMS, -1);
+    if (albums < 20) {
+        printf("OASIS_IN_ORDER skipped: %d albums\n", albums);
+        return true;
+    }
+    int failed = 0, kept_repeat, kept_order = albums_order, kept_shuffles = play_setting(PLAY_SHUFFLE_ALBUMS), kept_in = play_setting(PLAY_NEXT_IN_ORDER);
+    bool kept_shuffle;
+    modes(&kept_shuffle, &kept_repeat);
+#define ORDER_CHECK(c, what)                                                                                                  \
+    do {                                                                                                                       \
+        bool c_ = (c);                                                                                                         \
+        printf("OASIS_IN_ORDER %s %s\n", c_ ? "ok  " : "FAIL", what);                                                          \
+        failed += !c_;                                                                                                         \
+    } while (0)
+    set_modes(false, REPEAT_OFF);
+    ORDER_CHECK(!kept_in, "off at first");
+    int a = at(LIST_ALBUMS, -1, 3);
+    play((Item){ITEM_ALBUM, a}, 1);
+    play_setting_set(PLAY_SHUFFLE_ALBUMS, 1);
+    play_setting_set(PLAY_NEXT_IN_ORDER, 1);
+    ORDER_CHECK(play_setting(PLAY_NEXT_IN_ORDER) == 1 && !play_setting(PLAY_SHUFFLE_ALBUMS) && playlist_current_index() == 1 && shuffle_album_now() == a,
+                "on: Shuffle albums off, what plays and the queue left as they are");
+    play_setting_set(PLAY_SHUFFLE_ALBUMS, 1);
+    ORDER_CHECK(play_setting(PLAY_SHUFFLE_ALBUMS) == 1 && !play_setting(PLAY_NEXT_IN_ORDER), "Shuffle albums on: this one off");
+    play_setting_set(PLAY_SHUFFLE_ALBUMS, 0);
+    shuffle_to_end();
+    ORDER_CHECK(!device_state_advance_auto(NULL, 0) && shuffle_album_now() == a, "both off: the album ends and stops");
+    play_setting_set(PLAY_NEXT_IN_ORDER, 1);
+    static const int ORDERS[] = {ORDER_YEAR_DOWN, ORDER_AZ, ORDER_ZA, ORDER_ARTIST_AZ, ORDER_ARTIST_ZA, ORDER_ADDED, ORDER_YEAR_UP};
+    bool on = true, back = true, ends = true, stays = true, top = true;
+    for (size_t o = 0; o < sizeof(ORDERS) / sizeof(ORDERS[0]); o++) {
+        album_order(ORDERS[o]);
+        play((Item){ITEM_ALBUM, at(LIST_ALBUMS, -1, 3)}, 0);
+        for (int i = 3; i < 9; i++)
+            on = on && in_order_goes(i, i + 1, albums);
+        step(-1);
+        back = back && shuffle_album_now() == at(LIST_ALBUMS, -1, 8) && shuffle_on_last(at(LIST_ALBUMS, -1, 8));
+        step(1);
+        back = back && shuffle_album_now() == at(LIST_ALBUMS, -1, 9) && shuffle_on_first(at(LIST_ALBUMS, -1, 9));
+        int last = at(LIST_ALBUMS, -1, albums - 1), first = at(LIST_ALBUMS, -1, 0);
+        for (int repeat = 0; repeat < 2; repeat++) {
+            set_modes(false, repeat ? REPEAT_ALL : REPEAT_OFF);
+            play((Item){ITEM_ALBUM, last}, 0);
+            shuffle_to_end();
+            ends = ends && !device_state_advance_auto(NULL, 0) && shuffle_on_last(last) && shuffle_album_now() == last;
+            step(1);
+            stays = stays && shuffle_on_last(last) && shuffle_album_now() == last;
+        }
+        set_modes(false, REPEAT_OFF);
+        play((Item){ITEM_ALBUM, first}, 0);
+        step(-1);
+        top = top && shuffle_album_now() == first && shuffle_on_last(first);
+    }
+    ORDER_CHECK(on, "every Album order: each album's end the next one's first track, six in a row");
+    ORDER_CHECK(back, "Previous on the first track: the album before, on its last; Next on it: on again");
+    ORDER_CHECK(ends, "the last album: it ends and stops, Repeat all or not");
+    ORDER_CHECK(stays, "Next on its last track: it stays");
+    ORDER_CHECK(top, "the first album: Previous as it always is");
+    /* Previous after 3 s the track again, from its album. */
+    play((Item){ITEM_ALBUM, at(LIST_ALBUMS, -1, 5)}, 0);
+    device_state_seek(10);
+    step(-1);
+    ORDER_CHECK(shuffle_on_first(at(LIST_ALBUMS, -1, 5)) && shuffle_album_now() == at(LIST_ALBUMS, -1, 5), "Previous after 3 s: the track again");
+    /* A skip while paused, onto the next album: there, paused. */
+    bool kept_stay = oasis.skip_stays_paused;
+    oasis.skip_stays_paused = true;
+    shuffle_to_end();
+    device_state_toggle_play_pause();
+    state_status = audio_get_status();
+    bool was_paused = state_status == AUDIO_STATUS_PAUSED;
+    step(1);
+    ORDER_CHECK(was_paused && shuffle_on_first(at(LIST_ALBUMS, -1, 6)) && shuffle_album_now() == at(LIST_ALBUMS, -1, 6) && audio_get_status() == AUDIO_STATUS_PAUSED,
+                "Next while paused, on the last track: the next album, paused");
+    oasis.skip_stays_paused = kept_stay;
+    set_modes(false, REPEAT_ONE);
+    play((Item){ITEM_ALBUM, at(LIST_ALBUMS, -1, 5)}, 0);
+    shuffle_to_end();
+    bool again = device_state_advance_auto(NULL, 0) && shuffle_on_last(at(LIST_ALBUMS, -1, 5));
+    step(1);
+    ORDER_CHECK(again && shuffle_on_first(at(LIST_ALBUMS, -1, 6)), "Repeat one: the track again at its end, Next the next album");
+    set_modes(true, REPEAT_OFF);
+    play((Item){ITEM_ALBUM, at(LIST_ALBUMS, -1, 5)}, 0);
+    shuffle_to_end();
+    bool shuffled;
+    int repeat;
+    bool went = device_state_advance_auto(NULL, 0) && shuffle_album_now() == at(LIST_ALBUMS, -1, 6) && playlist_current_index() == 0;
+    modes(&shuffled, &repeat);
+    ORDER_CHECK(went && shuffled, "Shuffle on: the next album, shuffled");
+    set_modes(false, REPEAT_OFF);
+    /* Found ahead of the end; the order changed since, it is the new order's. */
+    play((Item){ITEM_ALBUM, a}, 0);
+    shuffle_to_end();
+    device_state_in_order_ahead(100, 110);
+    device_state_in_order_ahead(105, 110);
+    int here = 0;
+    while (at(LIST_ALBUMS, -1, here) != a)
+        here++;
+    ORDER_CHECK(in_order_goes(here, here + 1, albums), "found ahead of the end: the next one");
+    play((Item){ITEM_ALBUM, a}, 0);
+    shuffle_to_end();
+    device_state_in_order_ahead(100, 110);
+    album_order(ORDER_ZA);
+    for (here = 0; at(LIST_ALBUMS, -1, here) != a;)
+        here++;
+    ORDER_CHECK(in_order_goes(here, here + 1, albums), "the Album order changed after that: the new order's next");
+    album_order(ORDER_YEAR_UP);
+    /* An album's queue with Play next, one that is no album's, and Play a random album. */
+    a = at(LIST_ALBUMS, -1, 3);
+    play((Item){ITEM_ALBUM, a}, 0);
+    playlist_insert_next(tracks_table.rows[at(LIST_ALBUM_TRACKS, at(LIST_ALBUMS, -1, 9), 0)].path);
+    ORDER_CHECK(in_order_goes(3, 4, albums), "an album's queue with Play next still goes on");
+    play((Item){ITEM_TRACK, at(LIST_ALBUM_TRACKS, a, 0)}, 0);
+    ORDER_CHECK(!device_state_advance_auto(NULL, 0), "a track's own queue ends and stops");
+    play_random_album(LIST_ALBUMS, -1);
+    a = shuffle_album_now();
+    for (here = 0; here < albums && at(LIST_ALBUMS, -1, here) != a;)
+        here++;
+    ORDER_CHECK(here < albums && (here + 1 == albums || in_order_goes(here, here + 1, albums)), "Play a random album: then the one after it in order");
+    /* Folders: every one that holds music, from the first to the last, and there it stops. */
+    static char *folder[4096];
+    int folders = in_order_folders(oasis_card_root(), folder, 0, 4096), wrong = 0;
+    qsort(folder, (size_t)folders, sizeof(folder[0]), in_order_folder_cmp);
+    char now_in[512];
+    shuffle_play_folder(folder[0]);
+    for (int i = 0; i + 1 < folders; i++) {
+        shuffle_to_end();
+        if (i % 7 == 0)
+            device_state_in_order_ahead(100, 110);
+        bool gone_on = device_state_advance_auto(NULL, 0);
+        shuffle_folder_of(now_in, sizeof(now_in));
+        wrong += !gone_on || strcmp(now_in, folder[i + 1]) || playlist_current_index() != 0;
+    }
+    printf("OASIS_IN_ORDER folders=%d wrong=%d\n", folders, wrong);
+    ORDER_CHECK(folders > 20 && !wrong, "a Files folder's end: the next folder in Files' order, through all of them");
+    set_modes(false, REPEAT_ALL);
+    shuffle_to_end();
+    ORDER_CHECK(!device_state_advance_auto(NULL, 0), "the last folder: it ends and stops, Repeat all or not");
+    set_modes(false, REPEAT_OFF);
+    shuffle_play_folder(folder[4]);
+    step(-1);
+    shuffle_folder_of(now_in, sizeof(now_in));
+    ORDER_CHECK(!strcmp(now_in, folder[3]) && playlist_current_index() == playlist_count() - 1, "Previous: the folder before, on its last track");
+    /* One that holds no track of the library, as a show's episodes: it ends where it ends. */
+    char show[600];
+    bool made = check_show_make(show, sizeof(show)) && shuffle_play_folder(show) && !playlist_is_custom();
+    shuffle_to_end();
+    ORDER_CHECK(made && !device_state_advance_auto(NULL, 0), "a show's folder, none of it in the library: it ends and stops");
+    check_show_gone(show);
+    for (int i = 0; i < folders; i++)
+        free(folder[i]);
+#undef ORDER_CHECK
+    album_order(kept_order);
+    play_setting_set(PLAY_NEXT_IN_ORDER, kept_in > 0);
+    if (kept_shuffles > 0)
+        play_setting_set(PLAY_SHUFFLE_ALBUMS, 1);
+    set_modes(kept_shuffle, kept_repeat);
+    printf("OASIS_IN_ORDER_CHECK failed=%d\n", failed);
+    return !failed;
+}
+#endif
+bool lib_sonix_in_order_selftest(void) {
+#ifdef DEVICE_STATE_HAS_ALBUMS_IN_ORDER
+    return in_order_selftest();
+#else
+    puts("OASIS_IN_ORDER skipped: this Sonix has no Next album in order");
+    return true;
+#endif
+}
+/* Previous on the engine (D426), on the PC's made-up card alone: the backend check with OASIS_CHECK_PREVIOUS set. No
+ * output is opened, so the engine's place moves only as it is told to, which is what Previous must go by. */
+bool lib_sonix_previous_selftest(void) {
+    int failed = 0, album = at(LIST_ALBUMS, -1, 0), kept_repeat;
+    bool kept_shuffle, kept_stay = oasis.skip_stays_paused;
+    double where = -1;
+    modes(&kept_shuffle, &kept_repeat);
+    set_modes(false, REPEAT_OFF);
+#define PREVIOUS_CHECK(c, what)                                                                                               \
+    do {                                                                                                                       \
+        bool c_ = (c);                                                                                                         \
+        printf("OASIS_PREVIOUS %s %s\n", c_ ? "ok  " : "FAIL", what);                                                          \
+        failed += !c_;                                                                                                         \
+    } while (0)
+#define AT(index, status) (audio_get_progress(&where, NULL), playlist_current_index() == (index) && where == 0 && audio_get_status() == (status))
+#define SHOWN(seconds) (state_at = 0, poll_state(0), state.progress_current_secs = (seconds))
+    oasis.skip_stays_paused = true;
+    play((Item){ITEM_ALBUM, album}, 2);
+    device_state_seek(10);
+    SHOWN(10);
+    step(-1);
+    PREVIOUS_CHECK(AT(2, AUDIO_STATUS_PLAYING), "10 s in: the track again, playing");
+    step(-1);
+    PREVIOUS_CHECK(AT(1, AUDIO_STATUS_PLAYING), "and again at once: the track before");
+    device_state_seek(3);
+    step(-1);
+    PREVIOUS_CHECK(AT(0, AUDIO_STATUS_PLAYING), "at 3 s: the track before");
+    play((Item){ITEM_ALBUM, album}, 2);
+    device_state_seek(10);
+    SHOWN(2.9); /* what was shown is up to a fifth of a second old, and a new track's may be the last one's */
+    step(-1);
+    PREVIOUS_CHECK(AT(2, AUDIO_STATUS_PLAYING), "shown late, under 3 s: by where it is, the track again");
+    SHOWN(200);
+    step(-1);
+    PREVIOUS_CHECK(AT(1, AUDIO_STATUS_PLAYING), "shown late, the last track's end: the track before");
+    play((Item){ITEM_ALBUM, album}, 2);
+    device_state_seek(10);
+    device_state_toggle_play_pause();
+    SHOWN(10);
+    step(-1);
+    PREVIOUS_CHECK(AT(2, AUDIO_STATUS_PAUSED), "paused: the track's beginning, paused still");
+    step(-1);
+    PREVIOUS_CHECK(AT(1, AUDIO_STATUS_PAUSED), "and the track before, paused still");
+    oasis.skip_stays_paused = false;
+    play((Item){ITEM_ALBUM, album}, 2);
+    device_state_seek(10);
+    device_state_toggle_play_pause();
+    SHOWN(10);
+    step(-1);
+    PREVIOUS_CHECK(AT(2, AUDIO_STATUS_PLAYING), "Stay paused when skipping off: it plays from the beginning");
+#undef SHOWN
+#undef AT
+#undef PREVIOUS_CHECK
+    oasis.skip_stays_paused = kept_stay;
+    set_modes(kept_shuffle, kept_repeat);
+    printf("OASIS_PREVIOUS_CHECK failed=%d\n", failed);
+    return !failed;
+}
+/* Sleeves' covers in their own shape (D449), on the PC's made-up card alone: the backend check with OASIS_CHECK_SHAPES set.
+ * Every cover through the card's cache, whole and square; then the two files of packed ones, changed over and back. */
+static bool shapes_packed(bool own, const int *albums, const uint8_t *shapes, int n, void (*service)(void), int *seen) {
+    int wrong = 0;
+    *seen = 0;
+    lib_flow_own = own;
+    for (int i = 0; i < 30000; i++) {
+        flow_ready(0);
+        if (!flow_reading && flow_small && pack_own == own)
+            break;
+        if (service)
+            service();
+        usleep(1000);
+    }
+    for (int i = 0; i < n; i++) {
+        int w = 0, h = 0;
+        if (!cover_packed(albums[i], &w, &h))
+            continue;
+        (*seen)++;
+        float wide, tall;
+        flow_shares(w, h, &wide, &tall);
+        int shape = wide < 1 ? 2 : tall < 1 ? 1 : 0;
+        wrong += shape != (own ? shapes[i] : 0) || (shape == 0 && (w != FLOW_PACK_SIDE || h != FLOW_PACK_SIDE));
+    }
+    return !wrong;
+}
+bool lib_sonix_shapes_selftest(void (*service)(void)) {
+    enum { MOST = 220 };
+    static int albums[MOST];
+    static uint8_t shapes[MOST]; /* 0 square, 1 wide, 2 tall */
+    int failed = 0, n = 0, squares = 0, whole = 0, tried = 0, odd[3] = {0, 0, 0}, seen;
+#define SHAPE_CHECK(c, what)                                                                                                   \
+    do {                                                                                                                       \
+        bool c_ = (c);                                                                                                         \
+        printf("OASIS_SHAPES %s %s\n", c_ ? "ok  " : "FAIL", what);                                                           \
+        failed += !c_;                                                                                                         \
+    } while (0)
+    lib_sonix_art_now(); /* every album's cover on the card first: packed ones are only made from those */
+    for (int i = 0, all = count(LIST_ALBUMS, -1); i < all && n < MOST; i++) {
+        int album = at(LIST_ALBUMS, -1, i);
+        const char *path = album_path(album);
+        cover_image_t c;
+        if (!path || !load_cover(path, -164, &c))
+            continue;
+        int w = (int)c.dsc.header.w, h = (int)c.dsc.header.h, shape = w == 164 && h == 164 ? 0 : w == 164 && h == 92 ? 1 : w == 109 && h == 164 ? 2 : 3;
+        cover_free(&c);
+        tried += 3;
+        if (shape < 3) {
+            shapes[n] = (uint8_t)shape;
+            albums[n++] = album;
+            odd[shape]++;
+        }
+        static const int SIZES[] = {164, 256, 200}; /* made ahead twice, and one the cache lacks: shrunk from the size above */
+        for (int k = 0; k < 3; k++) {
+            if (load_cover(path, SIZES[k], &c)) {
+                squares += (int)c.dsc.header.w == SIZES[k] && (int)c.dsc.header.h == SIZES[k];
+                cover_free(&c);
+            }
+            if (load_cover(path, -SIZES[k], &c)) {
+                w = (int)c.dsc.header.w, h = (int)c.dsc.header.h;
+                whole += shape == 0 ? w == SIZES[k] && h == SIZES[k] : shape == 1 ? w >= SIZES[k] && abs(h * 1000 / w - 562) < 6 : h >= SIZES[k] && abs(w * 1000 / h - 667) < 6;
+                cover_free(&c);
+            }
+        }
+    }
+    printf("OASIS_SHAPES albums=%d square=%d wide=%d tall=%d\n", n, odd[0], odd[1], odd[2]);
+    SHAPE_CHECK(n > 100 && odd[1] && odd[2] && odd[0] + odd[1] + odd[2] == n, "whole at 164: the shape the picture has");
+    SHAPE_CHECK(squares == tried, "asked for as squares: squares, whatever the picture");
+    SHAPE_CHECK(whole == tried, "asked for whole at every size: its own shape, a square one square");
+    SHAPE_CHECK(shapes_packed(false, albums, shapes, n, service, &seen) && seen == n, "packed square, as ever");
+    int total = count(LIST_ALBUMS, -1), same = 0;
+    for (int i = 0; i < total; i++)
+        same += flow_album(i, total) >= 0 && flow_album(i, total) == at(LIST_ALBUMS, -1, i);
+    SHAPE_CHECK(total > 0 && same == total, "the row in memory: every place's album the library's own (D454)");
+    SHAPE_CHECK(shapes_packed(true, albums, shapes, n, service, &seen) && seen == n, "packed in their own shape, in a file of their own");
+    SHAPE_CHECK(shapes_packed(false, albums, shapes, n, service, &seen) && seen == n, "and back to the squares");
+    lib_flow_own = true; /* changed while the worker may still be at the other: nothing of the wrong kind */
+    int w, h;
+    SHAPE_CHECK(!cover_packed(albums[0], &w, &h), "nothing drawn from the other file until it has changed over");
+    SHAPE_CHECK(shapes_packed(true, albums, shapes, n, service, &seen) && seen == n, "and their own shape again");
+    int made = pack_of[1].n, rewrites;
+    SHAPE_CHECK(shapes_packed(false, albums, shapes, n, service, &seen) && seen == n, "the squares once more");
+    close(pack_of[1].file), close(pack_of[1].index); /* as after a restart: nothing of it in memory */
+    pack_of[1].file = pack_of[1].index = -1;
+    pack_of[1].n = 0;
+    rewrites = pack_rewrites;
+    SHAPE_CHECK(shapes_packed(true, albums, shapes, n, service, &seen) && seen == n && made > 0 && pack_of[1].n == made &&
+                    pack_rewrites == rewrites + 1, /* the changeover's own, and none for a cover written or a file begun again */
+                "read back from the card, none made again");
+    lib_flow_own = false;
+    { /* A large cover's stand-in (D453), with the covers' thread held at a decode: it comes all the same, square and at
+       * the size asked for, and the large one after it; and quiet is when neither is waited for. */
+        enum { LARGE = 678 };
+        const lv_image_dsc_t *soon = NULL, *large = NULL;
+        pthread_mutex_lock(&decode_lock);
+        cover(albums[0], LARGE);
+        cover_cached(albums[0], LIB_COVER_SOON + LARGE);
+        bool waited = !covers_quiet();
+        for (int i = 0; i < 400 && !soon; i++) {
+            usleep(5000);
+            service();
+            soon = cover_cached(albums[0], LIB_COVER_SOON + LARGE);
+            cover_release(albums[0], LIB_COVER_SOON + LARGE);
+        }
+        large = cover(albums[0], LARGE);
+        cover_release(albums[0], LARGE);
+        SHAPE_CHECK(waited && soon && !large && (int)soon->header.w == LARGE && (int)soon->header.h == LARGE && !covers_quiet(),
+                    "a large one's stand-in while the large one waits behind a decode");
+        pthread_mutex_unlock(&decode_lock);
+        for (int i = 0; i < 1000 && !large; i++) {
+            usleep(5000);
+            service();
+            large = cover(albums[0], LARGE);
+            cover_release(albums[0], LARGE);
+        }
+        SHAPE_CHECK(large && (int)large->header.w == LARGE && large != soon && covers_quiet(), "then the large one, and nothing waited for");
+        cover_release(albums[0], LARGE);
+        cover_release(albums[0], LIB_COVER_SOON + LARGE);
+    }
+#undef SHAPE_CHECK
+    printf("OASIS_SHAPES_CHECK failed=%d\n", failed);
+    return !failed;
+}
 bool lib_sonix_shuffle_selftest(void) {
 #ifdef DEVICE_STATE_HAS_SHUFFLE_ALBUMS
     return shuffle_selftest();
@@ -7832,6 +8761,189 @@ bool lib_sonix_shuffle_selftest(void) {
     puts("OASIS_SHUFFLE skipped: this Sonix has no Shuffle albums");
     return true;
 #endif
+}
+/* Where Play next and Add to queue put things in Sonix's own queue (D422), on the PC's made-up card alone: the backend
+ * check with OASIS_CHECK_QUEUE set. The offscreen test asks the demo library's queue, which is not this one. */
+static bool queue_is(int from, int album) { /* the album's tracks, in order, from this place in the queue */
+    int n = count(LIST_ALBUM_TRACKS, album);
+    for (int i = 0; i < n; i++)
+        if (queue_track(from + i) != at(LIST_ALBUM_TRACKS, album, i))
+            return false;
+    return n > 0;
+}
+bool lib_sonix_enqueue_selftest(void) {
+    int album[3], found = 0;
+    for (int i = 0, n = count(LIST_ALBUMS, -1); i < n && found < 3; i++) {
+        int a = at(LIST_ALBUMS, -1, i);
+        if (count(LIST_ALBUM_TRACKS, a) >= 3)
+            album[found++] = a;
+    }
+    if (found < 3) {
+        puts("OASIS_ENQUEUE skipped: no three albums of three tracks");
+        return true;
+    }
+    int failed = 0, kept_repeat, first = count(LIST_ALBUM_TRACKS, album[0]), second = count(LIST_ALBUM_TRACKS, album[1]);
+    bool kept_shuffle;
+    modes(&kept_shuffle, &kept_repeat);
+    Item one = {ITEM_TRACK, at(LIST_ALBUM_TRACKS, album[1], 0)}, other = {ITEM_TRACK, at(LIST_ALBUM_TRACKS, album[2], 1)};
+    Item both[2] = {{ITEM_ALBUM, album[1]}, {ITEM_ALBUM, album[2]}};
+#define ENQUEUE_CHECK(c, what)                                                                                                \
+    do {                                                                                                                       \
+        bool c_ = (c);                                                                                                         \
+        printf("OASIS_ENQUEUE %s %s\n", c_ ? "ok  " : "FAIL", what);                                                           \
+        failed += !c_;                                                                                                         \
+    } while (0)
+    set_modes(false, REPEAT_OFF);
+    play((Item){ITEM_ALBUM, album[0]}, 0);
+    add_to_queue(one, false);
+    ENQUEUE_CHECK(queue_is(0, album[0]) && queue_track(first) == one.id && queue_count() == first + 1,
+                  "Add to queue: a track goes to the end");
+    add_to_queue(other, false);
+    ENQUEUE_CHECK(queue_track(first) == one.id && queue_track(first + 1) == other.id, "Add to queue again: after the one before");
+    play((Item){ITEM_ALBUM, album[0]}, 0);
+    add_to_queue(both[0], false);
+    ENQUEUE_CHECK(queue_is(0, album[0]) && queue_is(first, album[1]), "Add to queue: an album goes to the end, in order");
+    play((Item){ITEM_ALBUM, album[0]}, 0);
+    enqueue_items(both, 2, false);
+    ENQUEUE_CHECK(queue_is(0, album[0]) && queue_is(first, album[1]) && queue_is(first + second, album[2]),
+                  "Add to queue: two ticked albums go to the end, in order");
+    play((Item){ITEM_ALBUM, album[0]}, 0);
+    add_to_queue(both[0], true);
+    ENQUEUE_CHECK(queue_current() == 0 && queue_is(1, album[1]) && queue_track(1 + second) == at(LIST_ALBUM_TRACKS, album[0], 1),
+                  "Play next: an album straight after what plays, in order");
+    play((Item){ITEM_ALBUM, album[0]}, 0);
+    enqueue_items(both, 2, true);
+    ENQUEUE_CHECK(queue_is(1, album[1]) && queue_is(1 + second, album[2]), "Play next: two ticked albums, in order");
+    play((Item){ITEM_ALBUM, album[0]}, 0);
+    add_to_queue(one, true);
+    add_to_queue(other, true);
+    ENQUEUE_CHECK(queue_track(1) == one.id && queue_track(2) == other.id, "Play next twice: in the order asked for");
+    add_to_queue(both[0], false);
+    ENQUEUE_CHECK(queue_track(1) == one.id && queue_is(first + 2, album[1]), "Add to queue after Play next: still the end");
+    set_modes(true, REPEAT_OFF);
+    play((Item){ITEM_ALBUM, album[0]}, 0);
+    set_modes(true, REPEAT_OFF);
+    int count_before = queue_count();
+    add_to_queue(one, false);
+    ENQUEUE_CHECK(queue_track(count_before) == one.id, "Add to queue with Shuffle on: the end of the order dealt");
+    /* G50, D434: Play next in the order it is pressed. After those added that way still to come; straight after the one
+     * playing when there are none. */
+    set_modes(false, REPEAT_OFF);
+    Item third = {ITEM_TRACK, at(LIST_ALBUM_TRACKS, album[2], 2)}, fourth = {ITEM_TRACK, at(LIST_ALBUM_TRACKS, album[1], 2)};
+    int x1 = at(LIST_ALBUM_TRACKS, album[0], 1);
+    play((Item){ITEM_ALBUM, album[0]}, 0);
+    add_to_queue(one, true);
+    add_to_queue(other, true);
+    queue_select(1); /* the first of them has started */
+    add_to_queue(third, true);
+    ENQUEUE_CHECK(queue_current() == 1 && queue_track(2) == other.id && queue_track(3) == third.id && queue_track(4) == x1,
+                  "Play next once the first added has started: after the rest still to come");
+    play((Item){ITEM_ALBUM, album[0]}, 0);
+    add_to_queue(one, true);
+    add_to_queue(both[0], true);
+    ENQUEUE_CHECK(queue_track(1) == one.id && queue_is(2, album[1]) && queue_track(2 + second) == x1,
+                  "Play next on an album after a track: the album after it, as one block");
+    add_to_queue(third, true);
+    ENQUEUE_CHECK(queue_is(2, album[1]) && queue_track(2 + second) == third.id, "and the next after the whole album");
+    play((Item){ITEM_ALBUM, album[0]}, 0);
+    add_to_queue(one, true);
+    add_to_queue(other, true);
+    move_entry(2, queue_count() - 1); /* the last added, moved by hand */
+    add_to_queue(third, true);
+    ENQUEUE_CHECK(queue_track(1) == one.id && queue_track(2) == third.id && queue_track(queue_count() - 1) == other.id,
+                  "the last added moved: after the last still in place");
+    play((Item){ITEM_ALBUM, album[0]}, 0);
+    add_to_queue(one, true);
+    add_to_queue(other, true);
+    remove_entry(2);
+    add_to_queue(third, true);
+    ENQUEUE_CHECK(queue_track(1) == one.id && queue_track(2) == third.id && queue_track(3) == x1,
+                  "the last added taken out: after the last still there");
+    play((Item){ITEM_ALBUM, album[0]}, 0);
+    add_to_queue(one, true);
+    add_to_queue(other, true);
+    int gone = 1;
+    playlist_remove(&gone, 1); /* out by another way, as Files' delete takes a track (D280) */
+    playlist_insert_at(tracks_table.rows[fourth.id].path, 1); /* and one put back before them, as an Undo does */
+    add_to_queue(third, true);
+    ENQUEUE_CHECK(queue_track(1) == fourth.id && queue_track(2) == other.id && queue_track(3) == third.id && queue_track(4) == x1,
+                  "the queue changed under them: they are found where they now are");
+    play((Item){ITEM_ALBUM, album[0]}, 0);
+    add_to_queue(one, true);
+    add_to_queue(other, true);
+    remove_entry(2);
+    insert_entry(other.id, 2); /* Undo (D429) */
+    add_to_queue(third, true);
+    ENQUEUE_CHECK(queue_track(1) == one.id && queue_track(2) == other.id && queue_track(3) == third.id && queue_track(4) == x1,
+                  "the last added taken out and put back by Undo: one of them again");
+    play((Item){ITEM_ALBUM, album[0]}, 0);
+    add_to_queue(one, true);
+    clear_upcoming();
+    add_to_queue(third, true);
+    ENQUEUE_CHECK(queue_count() == 2 && queue_track(1) == third.id, "Clear upcoming ends it");
+    play((Item){ITEM_ALBUM, album[0]}, 0);
+    add_to_queue(one, true);
+    add_to_queue(other, true);
+    play((Item){ITEM_ALBUM, album[0]}, 1); /* a new queue */
+    add_to_queue(third, true);
+    ENQUEUE_CHECK(queue_current() == 1 && queue_track(2) == third.id, "a new queue ends it");
+    play((Item){ITEM_ALBUM, album[0]}, 0);
+    add_to_queue(one, true);
+    add_to_queue(other, true);
+    set_modes(true, REPEAT_OFF);
+    bool still = queue_track(queue_current() + 1) == one.id && queue_track(queue_current() + 2) == other.id;
+    add_to_queue(third, true);
+    ENQUEUE_CHECK(queue_track(queue_current() + (still ? 3 : 1)) == third.id,
+                  still ? "Shuffle on, the two still straight after: after them" : "Shuffle on: straight after the one playing");
+    set_modes(false, REPEAT_OFF);
+    add_to_queue(fourth, true);
+    ENQUEUE_CHECK(queue_track(queue_current() + 1) == fourth.id || (queue_track(queue_current() + 1) == third.id &&
+                                                                     queue_track(queue_current() + 2) == fourth.id),
+                  "Shuffle off again: after those still straight after, if any");
+    /* Up next's rows moved, taken out and put back (D429), in the order heard, with Shuffle off and on. */
+    for (int dealt = 0; dealt < 2; dealt++) {
+        set_modes(dealt, REPEAT_OFF);
+        play((Item){ITEM_ALBUM, album[0]}, 0);
+        set_modes(dealt, REPEAT_OFF);
+        enqueue_items(both, 2, false);
+        queue_select(1);
+        int n = queue_count(), *was = malloc((size_t)n * sizeof(int)), here = queue_current();
+        for (int i = 0; was && i < n; i++)
+            was[i] = queue_track(i);
+        if (!was || n < 8) {
+            free(was);
+            continue;
+        }
+        bool back = true, out = true;
+        const int places[] = {0, 4, n - 1};
+        for (int k = 0; k < 3; k++) {
+            int at_ = places[k], now = queue_track(queue_current());
+            if (at_ == here)
+                continue;
+            remove_entry(at_);
+            out &= queue_count() == n - 1 && queue_track(queue_current()) == now;
+            for (int i = 0; i < n - 1; i++)
+                out &= queue_track(i) == was[i < at_ ? i : i + 1];
+            insert_entry(was[at_], at_);
+            back &= queue_count() == n && queue_current() == here;
+            for (int i = 0; i < n; i++)
+                back &= queue_track(i) == was[i];
+        }
+        ENQUEUE_CHECK(out, dealt ? "Remove, Shuffle on: that row alone goes" : "Remove: that row alone goes");
+        ENQUEUE_CHECK(back, dealt ? "Undo, Shuffle on: back where it was, what plays goes on" : "Undo: back where it was, what plays goes on");
+        remove_entry(here);
+        ENQUEUE_CHECK(queue_count() == n && queue_current() == here, "Remove: never the one playing");
+        move_entry(3, n - 1);
+        bool moved = queue_track(n - 1) == was[3] && queue_track(3) == was[4] && queue_track(queue_current()) == was[here];
+        move_entry(n - 1, 0);
+        moved &= queue_track(0) == was[3] && queue_track(1) == was[0] && queue_track(queue_current()) == was[here];
+        ENQUEUE_CHECK(moved, dealt ? "Move, Shuffle on: to the end and to the start" : "Move: to the end and to the start");
+        free(was);
+    }
+#undef ENQUEUE_CHECK
+    set_modes(kept_shuffle, kept_repeat);
+    printf("OASIS_ENQUEUE_CHECK failed=%d\n", failed);
+    return !failed;
 }
 
 const LibBackend lib_sonix = {
@@ -7867,6 +8979,7 @@ const LibBackend lib_sonix = {
     .episode_count = episode_count,
     .episode_info = episode_info,
     .show_counts = show_counts,
+    .show_from = show_from,
     .episode_play = episode_play,
     .episode_mark = episode_mark,
     .episode_restart = episode_restart,
@@ -7938,6 +9051,7 @@ const LibBackend lib_sonix = {
     .cover_release = cover_release,
     .cover_none = cover_none,
     .cover_cached = cover_cached,
+    .covers_quiet = covers_quiet,
     .flow_ready = flow_ready,
     .flow_album = flow_album,
     .cover_packed = cover_packed,
@@ -7950,6 +9064,7 @@ const LibBackend lib_sonix = {
     .elapsed = elapsed,
     .duration = duration,
     .format = format,
+    .now_mqa = now_mqa,
     .playing_from = playing_from,
     .modes = modes,
     .set_modes = set_modes,
@@ -7958,6 +9073,7 @@ const LibBackend lib_sonix = {
     .play_random_album = play_random_album,
     .toggle = toggle,
     .step = step,
+    .previous_again = previous_again,
     .seek = seek,
     .enqueue = add_to_queue,
     .play_items = play_items,
@@ -7965,6 +9081,9 @@ const LibBackend lib_sonix = {
     .queue_select = queue_select,
     .queue_move = move_entry,
     .queue_remove = remove_entry,
+    .queue_insert = insert_entry,
+    .track_seconds = track_seconds,
+    .lengths_came = lengths_came,
     .queue_clear_upcoming = clear_upcoming,
     .poll = poll_state,
     .scan = scan,
@@ -8223,6 +9342,7 @@ bool lib_sonix_sync_snapshot(const char *card) {
 typedef struct {
     const char *card;
     SyncTracks got;
+    int rated;
 } SyncTake;
 static void sync_take(const OasisSyncTrack *t, void *user) {
     SyncTake *k = user;
@@ -8235,20 +9355,35 @@ static void sync_take(const OasisSyncTrack *t, void *user) {
     *e = *t;
     e->path = path;
 }
+/* Ratings (D290): the computer's, merged there with what this player said. All in one write of ratings.txt, and before
+ * the computer's file counts as taken in (D439): a first sync of thousands wrote and synced the whole file once a track. */
+static void sync_ratings(void *user) {
+    SyncTake *k = user;
+    RatingTaken *r = k->got.n ? malloc((size_t)k->got.n * sizeof(*r)) : NULL;
+    if (!r)
+        return;
+    for (int i = 0; i < k->got.n; i++)
+        r[i] = (RatingTaken){k->got.t[i].path, k->got.t[i].rating};
+    k->rated = ratings_take(k->card, r, k->got.n);
+    free(r);
+}
 
+struct SyncTook lib_sonix_sync_took;
 int lib_sonix_sync_take_in(const char *card) {
+    lib_sonix_sync_took = (struct SyncTook){0};
     OasisSyncPlayer who;
     char id[96], firmware[128];
     if (!card || !card[0] || !sync_who(&who, id, sizeof(id), firmware, sizeof(firmware)))
         return -1;
     SyncTake k = {.card = card, .got = {.root = card, .root_len = strlen(card)}};
-    int n = oasis_sync_take_in(card, id, sync_take, &k);
+    int n = oasis_sync_take_in(card, id, sync_take, sync_ratings, &k);
     /* The computer's agreed equalizer presets (D362), once per presets.json; its own snapshot written again after. What
      * plays is left alone, even when the preset loaded on the Presets page was replaced. */
     int peq_written = 0, peq_removed = 0, peq_passed = 0;
     int presets = oasis_presets_take_in(card, id, who.model, (long long)time(NULL), &peq_written, &peq_removed, &peq_passed);
     printf("OASIS_SYNC presets take-in %d written=%d removed=%d passed=%d\n", presets, peq_written, peq_removed, peq_passed);
-    int plays = 0, favorites = 0, places = 0, rated = 0;
+    int plays = 0, favorites = 0, places = 0;
+    bool episodes_taken = false;
     char full[800];
     /* Plays: the computer's count, which takes in this player's (never fewer than it has). Counted as for favourites:
      * only the tracks it raised. */
@@ -8295,42 +9430,36 @@ int lib_sonix_sync_take_in(const char *card) {
                 favorites++;
             }
         }
-        /* Ratings (D290): the computer's, merged there with what this player said; a 0 for one never rated here
-         * adds no line. */
-        if (t->rating >= 0 && t->rating <= 5) {
-            int now = ratings_get(full);
-            if (now != t->rating && !(now < 0 && t->rating == 0) && ratings_set(full, t->rating))
-                rated++;
-        }
-        /* Places: a book's, or an episode's. */
-        if (t->position >= 0 || t->finished == 1) {
+        /* Places: a book's, or an episode's. An episode's finished both ways (D436); a book's finished stays finished. */
+        if (t->position >= 0 || t->finished >= 0) {
             char book[600];
             if (books_open && audiobookdb_book_for_file(full, book, sizeof(book))) {
+                if (t->position < 0 && t->finished != 1)
+                    continue;
                 if (t->position >= 0)
                     audiobookdb_save_position(book, full, t->position);
                 if (t->finished == 1 && !audiobookdb_is_folder_book(book) && !audiobookdb_is_finished(book))
                     audiobookdb_mark_finished(book);
                 places++;
-            } else if (podcast_db) {
-                sqlite3_stmt *q = NULL;
-                if (sqlite3_prepare_v2(podcast_db, "UPDATE EPISODES SET left_at = ?2, played = MAX(played, ?3) WHERE path = ?1", -1, &q,
-                                       NULL) == SQLITE_OK) {
-                    sqlite3_bind_text(q, 1, full, -1, SQLITE_TRANSIENT);
-                    sqlite3_bind_int(q, 2, t->position >= 0 ? (int)t->position : 0);
-                    sqlite3_bind_int(q, 3, t->finished == 1);
-                    if (sqlite3_step(q) == SQLITE_DONE && sqlite3_changes(podcast_db) > 0)
-                        places++;
-                }
-                sqlite3_finalize(q);
+            } else if (podcast_db && podcast_index_take(podcast_db, full, t->position >= 0 ? (int)t->position : -1, t->finished) > 0) {
+                places++;
+                episodes_taken = true;
             }
         }
     }
     sync_free(&k.got);
+    if (episodes_taken) { /* what the lists and the episode playing hold, read again, or the next save puts back the old */
+        if (podcast_running)
+            podcast_load_owed = true;
+        else
+            podcast_load();
+    }
     if (favorites)
         favorites_save();
-    if (plays || favorites || places || rated)
+    if (plays || favorites || places || k.rated)
         lib_library_changed = true;
-    printf("OASIS_SYNC take-in tracks=%d plays=%d favorites=%d places=%d ratings=%d\n", n, plays, favorites, places, rated);
+    lib_sonix_sync_took = (struct SyncTook){plays, favorites, places};
+    printf("OASIS_SYNC take-in tracks=%d plays=%d favorites=%d places=%d ratings=%d\n", n, plays, favorites, places, k.rated);
     return n;
 }
 #endif

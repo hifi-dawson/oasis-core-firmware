@@ -210,6 +210,7 @@ typedef struct {
     bool (*sync_now)(void);                   /* the request written, and said to the network: false when it couldn't be */
     void (*problem)(char *out, size_t size);  /* why it isn't running though switched on ("" when it is) */
     void (*name)(char *out, size_t size);     /* how computers see this player */
+    bool (*last)(WifiSyncLast *out);          /* the last sync, false when there has been none (D445) */
 } OasisWifiSyncOps;
 extern const OasisWifiSyncOps *oasis_wifisync;
 extern const OasisWifiSyncOps oasis_wifisync_demo;
@@ -217,6 +218,8 @@ void oasis_wifisync_demo_reset(void);
 void oasis_wifisync_demo_running(bool on);                         /* as the session does with the switch */
 void oasis_wifisync_demo_pair(const char *computer, int code);     /* a computer asks to pair: the code shown */
 void oasis_wifisync_demo_sync(const char *computer, int written, int of); /* a sync under way; of < 0 ends it */
+void oasis_wifisync_demo_progress(const WifiSyncProgress *p);          /* and how far it is */
+void oasis_wifisync_demo_last(const WifiSyncLast *l);                 /* the last sync, NULL: none */
 int oasis_wifisync_demo_answered(void);                            /* the last pairing's answer: 1, 0, -1 none */
 
 /* Music picked on the player (D327): a paired computer's shared library browsed and ticked (shared_library.h), the ticks

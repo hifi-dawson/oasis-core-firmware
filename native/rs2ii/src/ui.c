@@ -27,6 +27,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include "icons.inc"
 /* The compact size (D204): the row says, the M1 Plus's. Where its page's body starts: under the status line and the
@@ -292,7 +293,8 @@ enum {
     PICK_LIBRARY,   /* id: how deep in one, its place in pk_places */
     PICK_SEND,      /* what is picked, and sending it */
     PARAM_VALUE_PAGE, /* id: a parametric value typed on a keypad (D353), as A_PARAM_BAND's PARAM_KEYPAD values say */
-    CLOCK_PLACE_PAGE /* the time zone by a place, A to Z (D410) */
+    CLOCK_PLACE_PAGE, /* the time zone by a place, A to Z (D410) */
+    WIFI_SYNC_DETAILS /* a sync row by row, or what the last one did (D445) */
 };
 enum { NONE, CONTEXT, SHADE, PLAYLIST_PICKER, QUEUE_CONTEXT, ADD_PIN, CLEAR_QUEUE, DELETE_PLAYLIST, SCAN_ASK, CLEAR_ASK,
        CHAPTERS, CARD_ASK, POWER_ASK, SOUND_DELETE_ASK, UPDATE_ASK, FIRMWARE_ASK, RESET_ASK, RG_ALL_ASK, BACKUP_ASK,
@@ -562,6 +564,10 @@ enum {
 #define FILES_EXTRAS 2 /* and for lyrics and pictures in Files (D406) */
 #define FLOW_IMMERSIVE_SWITCH 0 /* A_FLOW's values: Immersive Sleeves, and the slider (D413) */
 #define FLOW_SLIDER_SWITCH 1
+/* A_SKIP_STAYS_PAUSED's values: its own switch, and those that came once the action list was full. */
+enum { SWITCH_SKIP, SWITCH_TRACK_OPENS, SWITCH_COLOR_PAGES, SWITCH_ARTISTS_COVERS, SWITCH_ALBUMS_COVERS, SWITCH_ARTIST_HEAD, SWITCH_ARTIST_CHOICE, SWITCH_HIDE_BARS, SWITCH_OWN_SHAPE, SWITCHES };
+/* A_FLOW_ARTIST's values (D447): an artist's albums as a list, as covers or as Sleeves, the same for every artist. */
+enum { ARTIST_LIST, ARTIST_COVERS, ARTIST_SLEEVES, ARTIST_LOOKS };
 /* What can be done with ticked rows (D155). Past the top byte an event has for its action, so each is
  * sent as A_TICKS and becomes itself as action() begins. */
 enum { A_TICK_ALL = 256, A_TICK_END, A_TICKED_PLAY, A_TICKED_NEXT, A_TICKED_QUEUE, A_TICKED_PLAYLIST,
@@ -582,6 +588,14 @@ static bool results_waiting;   /* new results, drawn once typing pauses */
 static lv_obj_t *search_field_text;
 static Item context;
 static int context_list = -1, context_place = -1; /* the playlist and place a track's menu came from */
+static int context_queue = -1; /* the place in Up next a track's menu came from, by a hold on its row (D435) */
+/* That place, while the menu is still about the track there: else -1. */
+static int queue_context(void) {
+    return context.type == ITEM_TRACK && context_queue >= 0 && context_queue < lib->queue_count() &&
+                   lib->queue_track(context_queue) == context.id
+               ? context_queue
+               : -1;
+}
 static lv_obj_t *root, *body, *sheet, *countdown;
 static lv_obj_t *progress_slider, *progress_text, *progress_total;
 static const char *const GAIN_NAMES[DARWIN_GAINS] = {"Low", "Mid", "High"};
@@ -742,6 +756,14 @@ static lv_obj_t *firmware_fill;
 static bool notice_waits;
 static char notice_sub[240]; /* a sync's counts, in any language (D224) */
 static bool notice_long;     /* one with more to read: a sync's (D224) */
+/* The track last taken out of Up next, while its notice offers it back (D429). */
+#define UNDO_MS 5000
+static struct {
+    bool on;
+    int track, place;  /* what it was and where */
+    int before, after; /* its neighbours then, -1 none: another queue does not have them there */
+    bool ahead;        /* it was still to come */
+} undo;
 static enum { NOTICE_TOLD, NOTICE_DRAWN, NOTICE_SEEN } notice_at; /* its time starts with the first frame that shows it (D373) */
 static unsigned notice_frame;  /* the frames shown when it was drawn */
 /* How long a notice stays, by what there is to read (D373). */
@@ -847,6 +869,8 @@ static uint32_t reading_length(const char *s) {
 }
 /* The time the notice there is now gets, from the first frame that shows it (D373). */
 static uint32_t notice_time(void) {
+    if (undo.on)
+        return UNDO_MS;
     uint32_t n = reading_length(notice) + reading_length(notice_sub);
     uint32_t ms = NOTICE_MS + (n > NOTICE_FREE ? (n - NOTICE_FREE) * NOTICE_CHAR_MS : 0);
     if (notice_long && ms < NOTICE_LONG_MS)
@@ -858,6 +882,7 @@ static void tell_with(const char *text, const char *sub, int icon) {
     snprintf(notice, sizeof(notice), "%s", text);
     snprintf(notice_sub, sizeof(notice_sub), "%s", sub ? sub : "");
     notice_icon = icon;
+    undo.on = false; /* another notice takes the offer's place */
     notice_long = false;
     notice_until = lv_tick_get() + notice_time();
     notice_waits = false;
@@ -960,6 +985,93 @@ static lv_obj_t *label(lv_obj_t *p, const char *s, int x, int y, int w, lv_font_
         lv_obj_set_height(o, lv_font_get_line_height(f));
     label_hold(o);
     return o;
+}
+/* A name cut to the room it has (D429, Long names): whole where it fits, else its start, "…" and its end, as the end is
+ * what tells a work's movements apart. One line: the start and about the last third, from a word's start where one is
+ * near, the two shortened together where that leaves too little of the start (as the Launcher's LongNames.kt has it).
+ * Two lines: wrapped where they hold it, else the start on the first and the end on the second. Returns how many lines
+ * it took; the break is written into it, so LVGL has none of its own to find. */
+#define NAME_CHARS 400
+#define NAME_BYTES (NAME_CHARS * 4 + 8)
+#define NAME_GAP 40        /* Scroll: between the name's end and itself again, */
+#define NAME_PX_S 24       /* how fast it goes, */
+#define NAME_PAUSE_MS 1500 /* how long it waits before each pass, */
+#define NAME_PASSES 2      /* and how many it makes: then it rests, cut, so that a still screen draws nothing */
+static const char *const NAME_LOOK_NAMES[NAME_LOOKS] = {"Wrap", "Scroll"};
+/* A_TRACK_NUMBERS's values: 0 is the album page's own switch. */
+enum { ROWS_SET_QUEUE_NUMBERS = 1, ROWS_SET_LENGTHS, ROWS_SET_NAMES };
+static uint32_t letter_next(const char *s, uint32_t *at) { /* UTF-8; one cut short ends where it is cut */
+    uint32_t c = (unsigned char)s[(*at)++];
+    int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+    c &= more == 3 ? 0x07 : more == 2 ? 0x0F : more == 1 ? 0x1F : 0xFF;
+    for (; more && ((unsigned char)s[*at] & 0xC0) == 0x80; more--)
+        c = c << 6 | ((unsigned char)s[(*at)++] & 0x3F);
+    return c;
+}
+static int name_cut(const char *name, const lv_font_t *f, int w, int lines, char *out, size_t size) {
+    static int at[NAME_CHARS + 1], x[NAME_CHARS + 1]; /* each character's byte, and how far those before it run */
+    static uint32_t letter[NAME_CHARS + 1];
+    int n = 0;
+    uint32_t next = 0;
+    while (name[next] && n < NAME_CHARS) {
+        at[n] = (int)next;
+        letter[n++] = letter_next(name, &next);
+    }
+    at[n] = (int)next;
+    letter[n] = 0;
+    x[0] = 0;
+    for (int k = 0; k < n; k++)
+        x[k + 1] = x[k] + lv_font_get_glyph_width(f, letter[k], letter[k + 1]);
+    if (n < 2 || w <= 0 || x[n] <= w) {
+        snprintf(out, size, "%.*s", at[n], name);
+        return 1;
+    }
+    int dots = lv_font_get_glyph_width(f, 0x2026, 0);
+#define NAME_WORD(k) (letter[k] != ' ' && (letter[(k) - 1] == ' ' || letter[k] >= 0x2E80)) /* a line may begin here */
+#define NAME_HEAD(e) ((e) > 1 && letter[(e) - 1] == ' ' ? (e) - 1 : (e))
+    if (lines > 1) {
+        int first = 0, tail = n, head = 0;
+        for (int k = 1; k < n; k++)
+            if (NAME_WORD(k) && x[NAME_HEAD(k)] <= w)
+                first = k;
+        if (first && x[n] - x[first] <= w) {
+            snprintf(out, size, "%.*s\n%s", at[NAME_HEAD(first)], name, name + at[first]);
+            return 2;
+        }
+        for (int k = n - 1; k > 0 && x[n] - x[k] <= w; k--)
+            if (NAME_WORD(k))
+                tail = k;
+        if (tail == n) /* no word begins in it: as much as there is room for */
+            for (tail = n - 1; tail > 1 && x[n] - x[tail - 1] <= w;)
+                tail--;
+        while (head < tail && x[head + 1] + dots <= w)
+            head++;
+        if (!head)
+            head = 1;
+        snprintf(out, size, "%.*s…\n%s", at[NAME_HEAD(head)], name, name + at[tail]);
+        return 2;
+    }
+    int from = n - (n + 2) / 3, room = w - dots, head = 0;
+    for (int k = from - 1; k >= 1 && k >= from - 8; k--)
+        if (letter[k] == ' ') {
+            from = k + 1;
+            break;
+        }
+    while (head < from && x[head + 1] + x[n] - x[from] <= room)
+        head++;
+    if (head * 3 < n - from) { /* too little of the start: a third of what fits for it, and the rest for the end */
+        int keep = n - 1;
+        while (keep > 2 && x[keep / 3] + x[n] - x[n - (keep - keep / 3)] > room)
+            keep--;
+        head = keep / 3;
+        from = n - (keep - keep / 3);
+    }
+    while (from < n - 1 && letter[from] == ' ')
+        from++;
+    snprintf(out, size, "%.*s…%s", at[NAME_HEAD(head)], name, name + at[from]);
+    return 1;
+#undef NAME_WORD
+#undef NAME_HEAD
 }
 /* The type for words that must keep to one line: the first size, or the next one down where the first has no
  * room for them, on a screen narrower than 480 only (the AP80 Pro Max's 360, D184). At 480 it is always the first:
@@ -1214,7 +1326,7 @@ static lv_obj_t *grow(Group *g, int icon, const char *title, const char *sub, in
     int name_h = lv_font_get_line_height(normal), names = 1;
     lv_text_get_size(&size, title, normal, 0, 0, width, LV_TEXT_FLAG_NONE);
     if (size.y > name_h) /* a line more of each at the M1 Plus's 320, two under the name (D201) */
-        names = LV_MIN((size.y + name_h / 2) / name_h, WD > 120 ? 4 : 3);
+        names = LV_MIN((size.y + name_h / 2) / name_h, POCKET ? 5 : WD > 120 ? 4 : 3); /* 66 px of it beside a switch at 240 (D447) */
     /* Below 360 wide a switch leaves its name 122 px, and the line under it took five lines of that: the name stays
      * beside the switch, the switch level with it, and the line under it runs on under the switch, the row's whole
      * width (D215). */
@@ -1278,6 +1390,10 @@ enum { DROP_NONE, DROP_REPLAY_GAIN, DROP_RG_SAVE, DROP_AUTO_OFF, DROP_ALBUM_ORDE
        DROP_DSD_OUTPUT, /* D170 */
        DROP_ARTISTS_PAGE, /* D269 */
        DROP_WALL_EVERY, /* D284 */
+       DROP_LONG_NAMES, /* D429 */
+       DROP_BOOK_REWIND, DROP_EPISODE_REWIND, /* D430 */
+       DROP_ARTISTS_AS, DROP_ALBUMS_AS, DROP_COLUMNS, /* D446 */
+       DROP_ARTIST_ALBUMS, /* D447 */
        DROPS };
 static int drop_open;
 static int drop_base; /* added to each choice's number, for an action that has numbers of its own below it (D284) */
@@ -1310,6 +1426,7 @@ static void hold(lv_event_t *e) {
     if (in && lv_indev_get_scroll_obj(in))
         return;
     context = unpack((int)(uintptr_t)lv_event_get_user_data(e));
+    context_queue = -1;
     modal = CONTEXT;
     animate_next_sheet = true;
     overlay_pending = true;
@@ -1427,19 +1544,32 @@ static int now_art_size(void) {
  * reaches out to the chip below it and nearly to the byline above, 62 px with Larger controls against 40;
  * the buttons keep the middle of the screen as their middle. */
 typedef struct {
-    int seek, seek_h, reach, knob, times, chip, controls, foot; /* foot: the card, below the controls */
-    int play, skip, mode, heart;                               /* the round buttons' sizes */
+    int seek, seek_h, reach, knob, chip, controls, foot; /* foot: the card, below the controls */
+    int play, skip, mode, heart;                        /* the round buttons' sizes */
+    int times; /* the times' line: the pill's words' (D437) */
 } NowRows;
+/* Where in a pill 30 px tall with a 1 px edge (Now Playing's format and chapters) words in f go, from its top, so that
+ * a capital's ink sits in its middle (D437). A line's box has more room over the capitals than under them, so the box
+ * in the middle put the words 2 or 3 px low; the line's top is counted inside the edge, as LVGL places it. */
+static int chip_words_y(const lv_font_t *f) {
+    int top = lv_font_get_line_height(f) - f->base_line; /* the line's top to its baseline */
+    int cap = top, over = 0;                                /* with no H to measure, the line's ascent */
+    lv_font_glyph_dsc_t g;
+    if (lv_font_get_glyph_dsc(f, &g, 'H', 0) && g.box_h > 0)
+        cap = g.box_h, over = top - g.ofs_y - g.box_h; /* the line's top to the capital's */
+    return (28 - cap) / 2 - over; /* an odd row left over goes under the ink */
+}
 static NowRows now_rows(void) {
-    NowRows r = oasis.large_controls ? (NowRows){100, 6, 28, 7, 140, 134, 178, 100, 88, 72, 60, 56}
-                                     : (NowRows){94, 4, 18, 0, 116, 110, 150, 88, 76, 64, 52, 48};
+    NowRows r = oasis.large_controls ? (NowRows){100, 6, 28, 7, 134, 178, 100, 88, 72, 60, 56}
+                                     : (NowRows){94, 4, 18, 0, 110, 150, 88, 76, 64, 52, 48};
     if (COMPACT) /* the rows closer, under smaller type, and the buttons a step smaller (D204) */
-        r = oasis.large_controls ? (NowRows){80, 6, 24, 6, 104, 100, 140, 92, 84, 68, 56, 44}
-                                 : (NowRows){72, 4, 16, 0, 90, 86, 124, 80, 72, 60, 52, 40};
+        r = oasis.large_controls ? (NowRows){80, 6, 24, 6, 100, 140, 92, 84, 68, 56, 44}
+                                 : (NowRows){72, 4, 16, 0, 86, 124, 80, 72, 60, 52, 40};
     if (WD) { /* a narrower screen (D175): five round buttons in 312 px, as on the 480 a step smaller */
         r.play -= 16, r.skip -= 16, r.mode -= 16;
         r.controls -= 16 / 2, r.foot -= 16; /* the row as far below the seek bar, the card as close under it */
     }
+    r.times = r.chip + 1 + chip_words_y(small); /* level with the pill's words, with or without the pill (D437) */
     return r;
 }
 /* How far the skip buttons sit either side of the middle: 100 px on the 480; on a narrower screen, halfway between the
@@ -1474,6 +1604,17 @@ static lv_font_t *chip_words(char *out, size_t size, const char *q, int w) {
         snprintf(out, size, "%.*s %s", (int)(first - q), q, speed);
     return fitting(out, small, tiny, w);
 }
+/* What the track loaded is, for the chip or the signal path (D423). A FLAC whose tags say MQA is
+ * "MQA · 24-bit · 44.1 kHz" on the chip, MQA in the codec's place, and "FLAC · MQA · 24-bit · 44.1 kHz" on the signal
+ * path. Not that it is unfolded: Oasis has no MQA decoder, and what a converter or DAC does with it, it can't see. */
+static void now_format(char *out, size_t size, bool chip) {
+    char q[48];
+    lib->format(q, sizeof(q));
+    if (lib->now_mqa() && !strncmp(q, "FLAC", 4))
+        snprintf(out, size, "%sMQA%s", chip ? "" : "FLAC \xC2\xB7 ", q + 4);
+    else
+        snprintf(out, size, "%s", q);
+}
 static void now_chip_span(int *x, int *w) {
     *x = 92, *w = 248 - WD;
     if (*w < 120)
@@ -1500,7 +1641,8 @@ static int now_short_art_size(void) {
     return room > 432 - WD ? 432 - WD : room;
 }
 /* Where the heading ends, for the gestures that begin above it or below: the status line alone on Immersive. */
-static int heading_bottom(void) { return route.page == PLAYER && immersive_now() ? IMMERSIVE_TOP : HEAD_H; }
+static int heading_foot(void);
+static int heading_bottom(void) { return route.page == PLAYER && immersive_now() ? IMMERSIVE_TOP : heading_foot(); }
 static int now_slot(int size) { return size == now_art_size() ? 0 : size == 64 ? 1 : size == 88 ? 2 : -1; }
 static void now_hold(int slot, int album, int size) {
     if (now_held[slot].image && now_held[slot].album == album)
@@ -1664,13 +1806,51 @@ static const char *kind(Item i) {
  * row together; a pool of rows is moved into place and refilled as it scrolls,
  * and a strip of letters on the right jumps through a large list. */
 #define POOL 12
+#define ROWS_MAX 40 /* the most a page keeps: covers side by side, on the tallest screen (D446) */
+/* A name going by in the room its cut one has (Long names' Scroll, D429): in a list's lit row, under Sleeves' middle cover. */
+typedef struct {
+    lv_obj_t *window;
+    int w, x, passes; /* the whole name's width, how far on it is, the passes made */
+    uint32_t ms, seen;
+} NameRun;
 #define PLACE_FIXED 1000 /* A_CLOCK_ZONE's: a fixed offset, and the first of the places */
 #define PLACE_FIRST 1001
 #define ROW_H (POCKET ? 48 : COMPACT ? 70 : 90) /* 70 in the compact size, its cover 52 (D204); 48 on Pocket, 40 (D257) */
 #define ROW_CLOSE (POCKET ? 40 : COMPACT ? 56 : 72) /* without pictures: an album's tracks, a show's episodes (D69) */
 #define ROW_ART (POCKET ? 40 : COMPACT ? 52 : 64)
 typedef enum { ROWS_LIST, ROWS_QUEUE, ROWS_PLACES /* time zones (D410) */ } RowSource;
+/* The finger as it went down (oasis_pointer), and how near the left edge Back begins (D36). */
+static lv_point_t down;
+static bool swipe_consumed, started_on_slider, down_on_button;
+static int down_page, down_modal;
+static lv_obj_t *forward_layer, *rise_layer; /* a page on its way in, from the right and from the foot (below) */
+static bool rise_candidate;
+#define BACK_EDGE 56
 static int editing_list = -1; /* the playlist whose page is in editing (D41) */
+/* Up next's own actions: A_QUEUE_MENU's values past any place in the queue, as every action's byte is taken. */
+enum { QUEUE_EDIT = 0x700000, QUEUE_UNDO }; /* QUEUE_EDIT, Edit's from D429 to D435, starts the range: none acts on it now */
+/* A row of Up next under a finger going left (D429). */
+static struct {
+    bool may, held; /* a touch that may become one; one that has */
+    int slot, position, track;
+    int x, more_x;  /* how far it has gone, to the left; where its ... was */
+    int from, to;   /* settling, after the finger: from here to there, */
+    uint32_t at;    /* since when */
+    bool settling;
+    int last_x;     /* the finger a moment ago, for how fast it goes */
+    uint32_t last_at;
+    lv_obj_t *behind;
+} swipe;
+static int key_lift = -1; /* the slot of the row the keys have picked up (Pocket, D429) */
+static uint32_t key_lift_until;
+static lv_obj_t *heading_box; /* where a page's Back, title and buttons go: the page itself, or a box of their own that folds (D448) */
+static bool select_shown;
+static bool bars_may(void);
+static void bars_show(void);
+static int rows_first = -1; /* the row a page drawn again as covers, or as a list, starts from (D446); -1 as it was */
+static int select_row = -1; /* the place of the row the keys' selection is on (Pocket, D258), -1 none */
+static int name_rested = -1; /* the item whose name has scrolled its passes on this page (packed) */
+static void key_lift_start(int slot);
 /* An album's discs (D46): the place in its track list where each begins, and
  * its number. None for a record of one disc, or (as in Sonix) when the disc
  * changes more often than a box set's would: tags in disarray. */
@@ -1708,8 +1888,14 @@ static struct {
     RowSource source;
     ListKind kind;
     int owner, count, top, action;
+    int pool; /* how many are kept, POOL in a list */
+    /* Covers side by side (D446): how many to a line, 1 a list; each one's width, and from one to the next; the type its
+     * name and the line under it are in, a size down where the cover is narrow. */
+    int columns, tile, across;
+    const lv_font_t *name_font, *sub_font;
     bool menu; /* a "..." button beside each row */
     bool edit; /* a playlist in editing: an X and a grip instead */
+    bool grips; /* Up next: a grip in each row's ...'s place, the menu on a hold (D435) */
     /* An album of more than one disc: as one list, a heading above each
      * disc's first track; a disc at a time, that disc's tracks, from `offset`
      * in the album's list. */
@@ -1729,12 +1915,19 @@ static struct {
     char album_artist[100];
     int now_album, now_artist; /* of what is playing as these rows were built; a new track builds them again */
     int drag_slot, drag_from, drag_to, drag_grab; /* the row being dragged (-1 none) */
-    lv_obj_t *row[POOL], *more[POOL], *handle[POOL], *title[POOL], *sub[POOL], *number[POOL], *rule[POOL], *mark[POOL];
-    lv_obj_t *tick[POOL]; /* a row's tick box while rows are ticked (D155) */
-    lv_obj_t *video[POOL]; /* an episode that is a video file: its mark before the words under its name (D334) */
+    int drag_track, drag_count; /* what it is, and of how many: the queue may become another under the finger */
+    lv_obj_t *row[ROWS_MAX], *more[ROWS_MAX], *handle[ROWS_MAX], *title[ROWS_MAX], *sub[ROWS_MAX], *number[ROWS_MAX], *rule[ROWS_MAX], *mark[ROWS_MAX];
+    lv_obj_t *tick[ROWS_MAX]; /* a row's tick box while rows are ticked (D155) */
+    lv_obj_t *length[ROWS_MAX]; /* a track's length (D429) */
+    bool lengths;           /* these rows have one */
+    int words_w;            /* how far a row's words may run, from text_x */
+    /* Long names' Scroll (D429): one row's name, moving in a window of its own where the cut one was. */
+    NameRun run;
+    int name_slot; /* whose; -1 none */
+    lv_obj_t *video[ROWS_MAX]; /* an episode that is a video file: its mark before the words under its name (D334) */
     int width, text_x;    /* a row's words: how far they may run, and where they start */
-    Shown art[POOL];
-    int bound[POOL];
+    Shown art[ROWS_MAX];
+    int bound[ROWS_MAX];
     int slots[LIB_INDEX_SLOTS];
     bool has_slots;
     /* The picker's marks: letters (D48), or an Albums list's decades by year
@@ -1749,7 +1942,7 @@ static struct {
     int strip_lit;
     bool strip_leaving;
     uint32_t strip_left_at;
-} rows;
+} rows = {.pool = POOL, .columns = 1};
 /* Rows ticked to do something to them all at once (D155): from Select in a row's menu till Cancel, Back
  * or another page. Kept by place in the list as it was built; a list that changes under them lets them go. */
 static struct {
@@ -1953,6 +2146,8 @@ static void row_hold(lv_event_t *e) {
         return;
     context = item;
     context_row = position;
+    /* In Up next, the track's whole menu with Up next's own lines at its top, as on Android (D435) */
+    context_queue = rows.source == ROWS_QUEUE ? position : -1;
     context_list = rows.kind == LIST_PLAYLIST_TRACKS ? rows.owner : -1;
     context_place = rows.kind == LIST_PLAYLIST_TRACKS ? position : -1;
     modal = CONTEXT;
@@ -1962,10 +2157,12 @@ static void row_hold(lv_event_t *e) {
 /* A row and the buttons beside it, at a height in the list. */
 static void row_at(int slot, int y) {
     lv_obj_set_y(rows.row[slot], y);
+    bool usual = rows.pitch == ROW_H && !COMPACT;
+    int beside = usual ? 12 : (rows.row_h - (rows.edit ? 60 : 54)) / 2; /* an X and a grip are 60 tall, a ... 54 */
     if (rows.more[slot])
-        lv_obj_set_y(rows.more[slot], y + (rows.pitch == ROW_H && !COMPACT ? 12 : (rows.row_h - 54) / 2));
+        lv_obj_set_y(rows.more[slot], y + beside);
     if (rows.handle[slot])
-        lv_obj_set_y(rows.handle[slot], y + 12);
+        lv_obj_set_y(rows.handle[slot], y + beside);
     if (rows.rule[slot])
         lv_obj_set_y(rows.rule[slot], y + rows.row_h + 2);
 }
@@ -1976,12 +2173,12 @@ static int row_y(int position) {
     int heads = 0;
     while (rows.heads && heads < rows.discs.count && rows.discs.first[heads] <= position)
         heads++;
-    return rows.top + position * rows.pitch + heads * DISC_HEAD;
+    return rows.top + position / rows.columns * rows.pitch + heads * DISC_HEAD;
 }
-/* The row whose top is at or above a height in the list. */
+/* The row whose top is at or above a height in the list; the first of its line, with covers side by side. */
 static int row_at_y(int y) {
     if (!rows.heads)
-        return (y - rows.top) / rows.pitch;
+        return (y - rows.top) / rows.pitch * rows.columns;
     int low = 0, high = rows.count - 1;
     while (low < high) {
         int mid = low + (high - low + 1) / 2;
@@ -2103,6 +2300,117 @@ static void history_day(long long when, char *out, size_t size) {
         snprintf(out, size, "%s %d", T(MONTHS[at.tm_mon]), at.tm_mday);
 }
 static void place_row_fill(int slot, int position);
+/* "5:17", and from an hour "1:02:07"; nothing where it is not known. */
+static void length_words(Item item, char *out, size_t size) {
+    int seconds = rows.lengths && item.type == ITEM_TRACK && item.id >= 0 ? lib->track_seconds(item.id) : 0;
+    if (seconds <= 0)
+        out[0] = 0;
+    else if (seconds < 3600)
+        snprintf(out, size, "%d:%02d", seconds / 60, seconds % 60);
+    else
+        snprintf(out, size, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60);
+}
+/* Scroll: a name whole, in a window over the cut one, itself again after a gap so that a pass ends where it began. */
+static void name_run_away(NameRun *r) {
+    if (r->window)
+        lv_obj_set_hidden(r->window, true);
+}
+static void name_run_start(NameRun *r, lv_obj_t *parent, const char *whole, int x, int y, int w, const lv_font_t *f, uint32_t color) {
+    int h = lv_font_get_line_height(f);
+    if (!r->window) {
+        r->window = box(parent, 0, 0, w, h, soft);
+        lv_obj_set_style_bg_opa(r->window, LV_OPA_TRANSP, 0);
+        lv_obj_set_clickable(r->window, false);
+        label(r->window, "", 0, 0, 10, (lv_font_t *)f, color);
+        label(r->window, "", 0, 0, 10, (lv_font_t *)f, color);
+    }
+    lv_obj_set_parent(r->window, parent);
+    lv_obj_set_pos(r->window, x, y);
+    lv_obj_set_size(r->window, w, h);
+    r->w = text_width(whole, f) + 2;
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *l = lv_obj_get_child(r->window, i);
+        lv_obj_set_width(l, r->w + 4);
+        lv_label_set_text(l, whole);
+        lv_obj_set_x(l, i * (r->w + NAME_GAP));
+        lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    }
+    lv_obj_set_hidden(r->window, false);
+    r->x = r->passes = 0;
+    r->ms = 0;
+    r->seen = lv_tick_get();
+}
+static void name_window_away(void) {
+    if (rows.run.window && rows.name_slot >= 0) {
+        name_run_away(&rows.run);
+        lv_obj_set_hidden(rows.title[rows.name_slot], false);
+    }
+    rows.name_slot = -1;
+}
+static void name_window_on(int slot, const char *whole, int w, int y, uint32_t color) {
+    name_run_start(&rows.run, rows.row[slot], whole, rows.text_x, y, w, rows.name_font, color);
+    lv_obj_set_hidden(rows.title[slot], true);
+    rows.name_slot = slot;
+}
+/* Long names' Scroll: the row the keys are on, else the one playing, where its name is cut and nothing holds still. */
+static void name_moves(int slot, Item item, const char *whole, const char *name, int w, int y, bool now) {
+    bool was_moving = rows.name_slot == slot, lit = select_row >= 0 ? rows.bound[slot] == select_row : now;
+    bool moves = oasis.long_names == NAMES_SCROLL && lit && !rows.edit && !ticking() && !oasis.reduced_motion && !drawing_preview &&
+                 strcmp(name, whole) && name_rested != packed(item);
+    if (moves && !was_moving) {
+        if (rows.name_slot >= 0)
+            name_window_away();
+        name_window_on(slot, whole, w, y, now ? accent : ink);
+    } else if (!moves && was_moving)
+        name_window_away();
+}
+/* The words under a cover (D446): the name on two lines under Wrap, one under Scroll, and the line under it after that. */
+static void tile_words(int slot, Item item, const char *sub, bool now) {
+    char name[NAME_BYTES];
+    const char *whole = item.id >= 0 ? item_name(item) : "";
+    int line_h = lv_font_get_line_height(rows.name_font), y = rows.tile + 6;
+    int lines = name_cut(whole, rows.name_font, rows.tile, oasis.long_names == NAMES_WRAP ? 2 : 1, name, sizeof(name));
+    if (rows.name_slot == slot && strcmp(lv_label_get_text(lv_obj_get_child(rows.run.window, 0)), whole))
+        name_window_away();
+    lv_obj_set_height(rows.title[slot], lines * line_h);
+    lv_label_set_text(rows.title[slot], name);
+    lv_obj_set_y(rows.sub[slot], y + lines * line_h);
+    lv_label_set_text(rows.sub[slot], sub);
+    name_moves(slot, item, whole, name, rows.tile, y, now);
+}
+/* A row's words: its name as Long names has it, the line under it, and its length (D429). */
+static void row_words(int slot, Item item, const char *sub, bool now) {
+    char name[NAME_BYTES], length[16];
+    const char *whole = item.id >= 0 ? item_name(item) : "";
+    length_words(item, length, sizeof(length));
+    int title_h = lv_font_get_line_height(bold), sub_h = lv_font_get_line_height(small);
+    /* On the line under the name, where every row has one; beside the name on an album's page. */
+    bool beside = rows.bare || rows.numbered;
+    int length_w = length[0] ? text_width(length, small) + 2 : 0, taken = length_w ? length_w + 8 : 0;
+    int name_w = rows.words_w - (beside ? taken : 0), room = rows.row_h - (sub[0] ? sub_h : 0);
+    int lines = name_cut(whole, bold, name_w, oasis.long_names == NAMES_WRAP && 2 * title_h <= room + 2 ? 2 : 1, name, sizeof(name));
+    if (rows.name_slot == slot && strcmp(lv_label_get_text(lv_obj_get_child(rows.run.window, 0)), whole))
+        name_window_away();
+    bool usual = rows.pitch == ROW_H && !POCKET && lines == 1; /* where the two lines have always been */
+    int y = usual ? (sub[0] ? 13 : 28) : (rows.row_h - lines * title_h - (sub[0] ? sub_h : 0)) / 2;
+    int under = usual ? (COMPACT ? (rows.row_h - title_h - sub_h) / 2 + title_h : 46) : y + lines * title_h;
+    lv_obj_set_width(rows.title[slot], name_w);
+    lv_obj_set_height(rows.title[slot], lines * title_h);
+    lv_obj_set_y(rows.title[slot], y);
+    lv_label_set_text(rows.title[slot], name);
+    lv_obj_set_y(rows.sub[slot], under);
+    lv_label_set_text(rows.sub[slot], sub);
+    if (rows.video[slot])
+        lv_obj_set_y(rows.video[slot], under + (sub_h - 24) / 2);
+    else
+        lv_obj_set_width(rows.sub[slot], rows.words_w - taken);
+    if (rows.length[slot]) {
+        lv_label_set_text(rows.length[slot], length);
+        lv_obj_set_width(rows.length[slot], length_w);
+        lv_obj_set_pos(rows.length[slot], rows.text_x + rows.words_w - length_w, beside || !sub[0] ? (rows.row_h - sub_h) / 2 : under);
+    }
+    name_moves(slot, item, whole, name, name_w, y, now);
+}
 static void row_fill(int slot, int position) {
     rows.bound[slot] = position;
     bool visible = position >= 0 && position < rows.count;
@@ -2116,6 +2424,8 @@ static void row_fill(int slot, int position) {
     if (rows.rule[slot])
         lv_obj_set_hidden(rows.rule[slot], !visible);
     if (!visible) {
+        if (rows.name_slot == slot)
+            name_window_away();
         cover_rebind(&rows.art[slot], -1);
         return;
     }
@@ -2126,6 +2436,8 @@ static void row_fill(int slot, int position) {
     }
     Item item = row_item(position);
     row_at(slot, row_y(position));
+    if (rows.columns > 1)
+        lv_obj_set_x(rows.row[slot], position % rows.columns * rows.across);
     /* What is playing, its album and its artist, wherever a list has them: lit across the
      * row, the name in the accent, and a play mark where its number was (D105). */
     bool now = false;
@@ -2177,8 +2489,17 @@ static void row_fill(int slot, int position) {
         if (year > 0)
             snprintf(sub + n, sizeof(sub) - n, n ? "  /  %d" : "%d", year);
     }
-    lv_label_set_text(rows.title[slot], item.id >= 0 ? item_name(item) : "");
-    lv_label_set_text(rows.sub[slot], sub);
+    if (rows.source == ROWS_QUEUE && oasis.queue_numbers) { /* its place in the whole queue, as Now Playing's "3 of 16" (D429) */
+        char who[100];
+        snprintf(who, sizeof(who), "%s", sub);
+        snprintf(sub, sizeof(sub), who[0] ? "%d · %.80s" : "%d", position + 1, who);
+    }
+    if (rows.columns > 1)
+        tile_words(slot, item, sub, now);
+    else
+        row_words(slot, item, sub, now);
+    if (rows.grips) /* the one playing stays where it is (D429), so it has no grip (D435) */
+        lv_obj_set_hidden(rows.handle[slot], now);
     if (rows.video[slot]) { /* a video episode: its mark, and its words after it (D334) */
         bool marked = video && sub[0];
         int moved = marked ? 26 : 0, width = lv_obj_get_style_width(rows.title[slot], LV_PART_MAIN); /* as the sub was made */
@@ -2188,11 +2509,6 @@ static void row_fill(int slot, int position) {
     }
     if (now || item.type != ITEM_EPISODE) /* an episode heard has its own color, set above */
         lv_obj_set_style_text_color(rows.title[slot], lv_color_hex(now ? accent : ink), 0);
-    int title_h = lv_font_get_line_height(bold);
-    if (rows.pitch == ROW_H && !POCKET)
-        lv_obj_set_y(rows.title[slot], sub[0] ? 13 : 28);
-    else /* the words in the middle of a closer row, one line or two; and of each of Pocket's (D257) */
-        lv_obj_set_y(rows.title[slot], (rows.row_h - title_h - (sub[0] ? lv_font_get_line_height(small) : 0)) / 2);
     if (rows.numbered) {
         int at = rows.offset + position, disc, number;
         lib->track_place(rows.owner, at, &disc, &number);
@@ -2220,7 +2536,7 @@ static void row_fill(int slot, int position) {
     }
     lv_obj_set_style_bg_color(rows.row[slot], lv_color_hex(soft), 0);
     /* Ticking, the ticked rows are the lit ones; what plays keeps its name in the accent. */
-    lv_obj_set_style_bg_opa(rows.row[slot], (ticking() ? ticked : now) ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(rows.row[slot], rows.columns == 1 && (ticking() ? ticked : now) ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
     if (rows.rule[slot]) /* none under the last, nor above a disc's heading */
         lv_obj_set_hidden(rows.rule[slot],
                           position + 1 >= rows.count || row_y(position + 1) - row_y(position) != rows.pitch);
@@ -2229,13 +2545,13 @@ static void row_fill(int slot, int position) {
 static void rows_place(void) {
     if (!rows.on || !body)
         return;
-    int first = row_at_y(lv_obj_get_scroll_y(body)) - (rows.pitch == ROW_H ? 2 : 1); /* closer rows: more on screen */
-    if (first > rows.count - POOL)
-        first = rows.count - POOL;
+    int first = row_at_y(lv_obj_get_scroll_y(body)) - (rows.columns > 1 ? rows.columns : rows.pitch == ROW_H ? 2 : 1); /* closer rows: more on screen */
+    if (first > rows.count - rows.pool)
+        first = rows.count - rows.pool;
     if (first < 0)
         first = 0;
-    for (int position = first; position < first + POOL; position++) {
-        int slot = position % POOL;
+    for (int position = first; position < first + rows.pool; position++) {
+        int slot = position % rows.pool;
         if (rows.bound[slot] != position && slot != rows.drag_slot) /* the dragged row stays itself */
             row_fill(slot, position);
     }
@@ -2244,7 +2560,7 @@ static void rows_place(void) {
  * where it was and where it would go step aside, the list scrolls near its
  * edges, and letting go moves the track. */
 static void drag_layout(void) {
-    for (int s = 0; s < POOL; s++) {
+    for (int s = 0; s < rows.pool; s++) {
         int p = rows.bound[s];
         if (s == rows.drag_slot || p < 0 || p >= rows.count)
             continue;
@@ -2253,7 +2569,7 @@ static void drag_layout(void) {
             v = p - 1;
         else if (rows.drag_to < rows.drag_from && p >= rows.drag_to && p < rows.drag_from)
             v = p + 1;
-        row_at(s, rows.top + v * ROW_H);
+        row_at(s, rows.top + v * rows.pitch);
     }
 }
 static int finger_in_list(int screen_y) {
@@ -2266,11 +2582,14 @@ static void drag_start(int slot, int screen_y) {
         return;
     rows.drag_slot = slot;
     rows.drag_from = rows.drag_to = rows.bound[slot];
-    rows.drag_grab = finger_in_list(screen_y) - (rows.top + rows.drag_from * ROW_H);
+    rows.drag_grab = finger_in_list(screen_y) - (rows.top + rows.drag_from * rows.pitch);
+    rows.drag_track = row_item(rows.drag_from).id;
+    rows.drag_count = rows.count;
     lv_obj_set_style_bg_color(rows.row[slot], lv_color_hex(raised), 0);
     lv_obj_set_style_bg_opa(rows.row[slot], LV_OPA_COVER, 0);
     lv_obj_move_foreground(rows.row[slot]);
-    lv_obj_move_foreground(rows.more[slot]);
+    if (rows.more[slot])
+        lv_obj_move_foreground(rows.more[slot]);
     lv_obj_move_foreground(rows.handle[slot]);
     hint_changed = true;
 }
@@ -2283,12 +2602,18 @@ static void drag_follow(int screen_y) {
         lv_obj_scroll_by(body, 0, 14, LV_ANIM_OFF); /* toward the top */
     else if (screen_y > a.y2 - 60 && lv_obj_get_scroll_bottom(body) > 0)
         lv_obj_scroll_by(body, 0, -14, LV_ANIM_OFF);
-    int y = finger_in_list(screen_y) - rows.drag_grab, low = rows.top, high = rows.top + (rows.count - 1) * ROW_H;
+    int y = finger_in_list(screen_y) - rows.drag_grab, low = rows.top, high = rows.top + (rows.count - 1) * rows.pitch;
     y = y < low ? low : y > high ? high : y;
     row_at(rows.drag_slot, y);
-    rows.drag_to = (y - rows.top + ROW_H / 2) / ROW_H;
+    rows.drag_to = (y - rows.top + rows.pitch / 2) / rows.pitch;
     drag_layout();
     hint_changed = true;
+}
+/* The offer of Undo is over before its time: the queue has been changed since (D429). */
+static void undo_over(void) {
+    if (undo.on)
+        notice_until = lv_tick_get();
+    undo.on = false;
 }
 static void drag_finish(void) {
     int slot = rows.drag_slot, from = rows.drag_from, to = rows.drag_to;
@@ -2296,9 +2621,14 @@ static void drag_finish(void) {
         return;
     rows.drag_slot = -1;
     lv_obj_set_style_bg_opa(rows.row[slot], LV_OPA_TRANSP, 0);
-    if (from != to && !lib->playlist_move_track(rows.owner, from, to))
+    if (rows.source == ROWS_QUEUE) { /* unless the queue became another under the finger (D429) */
+        if (from != to && lib->queue_count() == rows.drag_count && lib->queue_track(from) == rows.drag_track) {
+            undo_over();
+            lib->queue_move(from, to);
+        }
+    } else if (from != to && !lib->playlist_move_track(rows.owner, from, to))
         tell(T("Could not move the track"));
-    for (int s = 0; s < POOL; s++) /* every row read again, in the new order */
+    for (int s = 0; s < rows.pool; s++) /* every row read again, in the new order */
         rows.bound[s] = -1;
     rows_place();
     hint_changed = true;
@@ -2309,7 +2639,10 @@ static void grip_event(lv_event_t *e) {
     if (in)
         lv_indev_get_point(in, &p);
     lv_event_code_t code = lv_event_get_code(e);
-    if (code == LV_EVENT_PRESSED)
+    if (!in) { /* the keys' tap (D258): the row picked up for them (D429) */
+        if (code == LV_EVENT_SHORT_CLICKED)
+            key_lift_start((int)(uintptr_t)lv_event_get_user_data(e));
+    } else if (code == LV_EVENT_PRESSED)
         drag_start((int)(uintptr_t)lv_event_get_user_data(e), p.y);
     else if (code == LV_EVENT_PRESSING)
         drag_follow(p.y);
@@ -2319,7 +2652,182 @@ static void grip_event(lv_event_t *e) {
 static void row_remove(lv_event_t *e) {
     int position = rows.bound[(int)(uintptr_t)lv_event_get_user_data(e)];
     if (position >= 0 && position < rows.count)
-        action(A_TRACK_REMOVE, position);
+        action(rows.source == ROWS_QUEUE ? A_QUEUE_REMOVE : A_TRACK_REMOVE, position);
+}
+/* Out of Up next (D429): by its menu, its X or a swipe, each with the notice that offers it back. */
+static void queue_take(int place) {
+    int n = lib->queue_count(), track = lib->queue_track(place);
+    if (place < 0 || place >= n || track < 0 || place == lib->queue_current())
+        return;
+    int before = place ? lib->queue_track(place - 1) : -1, after = place + 1 < n ? lib->queue_track(place + 1) : -1;
+    bool ahead = place > lib->queue_current();
+    lib->queue_remove(place);
+    if (lib->queue_count() != n - 1)
+        return;
+    tell_with(T("Removed from Up next"), NULL, IC_TRASH);
+    undo.on = true;
+    undo.track = track;
+    undo.place = place;
+    undo.before = before;
+    undo.after = after;
+    undo.ahead = ahead;
+    notice_until = lv_tick_get() + UNDO_MS;
+}
+static void queue_put_back(void) {
+    if (!undo.on)
+        return;
+    undo_over();
+    int n = lib->queue_count(), place = undo.place;
+    if (place <= n && (!place || lib->queue_track(place - 1) == undo.before) &&
+        (undo.after < 0 || (place < n && lib->queue_track(place) == undo.after))) {
+        int now = lib->queue_current(); /* the music may have passed its place: then straight after it, so that it is heard */
+        lib->queue_insert(undo.track, undo.ahead && place <= now ? now + 1 : place);
+    }
+}
+/* A row swiped left out of Up next (D429). The row and its ... follow the finger, with what it does in the room they
+ * leave; past half way, or a flick past a quarter, it goes as the finger lifts, and short of that it slides back. */
+#define ROW_END(s) (rows.more[s] ? rows.more[s] : rows.handle[s]) /* its ..., or the grip in its place (D435) */
+#define SWIPE_CLAIM 16 /* the scroll's own start, so one or the other has the finger */
+#define SWIPE_SETTLE_MS 120
+static bool swipe_on(void) { return swipe.held || swipe.settling; }
+static void swipe_place(int x) {
+    int w = 432 - WD, s = swipe.slot;
+    swipe.x = x;
+    lv_obj_set_x(rows.row[s], -x);
+    if (ROW_END(s))
+        lv_obj_set_x(ROW_END(s), swipe.more_x - x);
+    if (!swipe.behind) {
+        swipe.behind = box(body, 0, row_y(swipe.position), 10, rows.row_h, danger);
+        lv_obj_set_style_radius(swipe.behind, R_SMALL, 0);
+        lv_obj_set_clickable(swipe.behind, false);
+        lv_obj_t *word = label(swipe.behind, T("Remove"), 0, (rows.row_h - lv_font_get_line_height(small)) / 2, 10, small, bg); /* the page's own color reads on either red: white did not on the dark themes' */
+        lv_obj_set_style_text_align(word, LV_TEXT_ALIGN_CENTER, 0);
+    }
+    lv_obj_t *word = lv_obj_get_child(swipe.behind, 0);
+    int wide = x - 6;
+    lv_obj_set_hidden(swipe.behind, wide < 2);
+    lv_obj_set_hidden(word, wide < text_width(T("Remove"), small) + 16);
+    if (wide >= 2) {
+        lv_obj_set_x(swipe.behind, w - wide);
+        lv_obj_set_width(swipe.behind, wide);
+        lv_obj_set_width(word, wide);
+    }
+}
+static void swipe_place_home(void) {
+    lv_obj_set_x(rows.row[swipe.slot], 0);
+    if (ROW_END(swipe.slot))
+        lv_obj_set_x(ROW_END(swipe.slot), swipe.more_x);
+}
+static void swipe_end(void) {
+    bool gone = swipe.to > 0;
+    int place = swipe.position, track = swipe.track;
+    if (swipe.behind)
+        lv_obj_delete(swipe.behind);
+    swipe.behind = NULL;
+    if (body)
+        lv_obj_set_scroll_dir(body, LV_DIR_VER);
+    if (!gone && !oasis.reduced_motion)
+        swipe_place_home();
+    memset(&swipe, 0, sizeof(swipe));
+    if (gone && lib->queue_track(place) == track)
+        queue_take(place);
+    if (gone)
+        pending = true;
+    hint_changed = true;
+}
+static void swipe_settle(bool goes) {
+    swipe.held = false;
+    swipe.settling = true;
+    swipe.from = swipe.x;
+    swipe.to = goes ? 432 - WD : 0;
+    swipe.at = lv_tick_get();
+    if (oasis.reduced_motion || swipe.from == swipe.to)
+        swipe_end();
+}
+/* A finger down on a row, not the one playing: it may be one. Never from Back's strip at the left edge. */
+static void swipe_press(lv_point_t p) {
+    if (swipe_on()) { /* the one before it, still settling */
+        swipe_end();
+        return;
+    }
+    memset(&swipe, 0, sizeof(swipe));
+    if (route.page != QUEUE || modal || !body || !rows.on || rows.source != ROWS_QUEUE || rows.edit || started_on_slider || p.x <= BACK_EDGE)
+        return;
+    lv_area_t a;
+    lv_obj_get_coords(body, &a);
+    if (p.y < a.y1 || p.y > a.y2)
+        return;
+    if (toast) {
+        lv_area_t t;
+        lv_obj_get_coords(toast, &t);
+        if (p.y >= t.y1 && p.y <= t.y2)
+            return;
+    }
+    int y = finger_in_list(p.y), position = y < rows.top ? -1 : row_at_y(y), slot = position >= 0 ? position % rows.pool : 0;
+    if (position < 0 || position >= rows.count || y - row_y(position) >= rows.row_h || rows.bound[slot] != position ||
+        position == lib->queue_current())
+        return;
+    swipe.may = true;
+    swipe.slot = slot;
+    swipe.position = position;
+    swipe.track = lib->queue_track(position);
+    swipe.more_x = ROW_END(slot) ? lv_obj_get_style_x(ROW_END(slot), 0) : 0;
+    swipe.last_x = p.x;
+    swipe.last_at = lv_tick_get();
+}
+/* Each pass of the loop, as Back's strip is: the finger followed, or the row settling. True when it has moved. */
+static bool swipe_update(void) {
+    if (swipe.settling) {
+        uint32_t gone = lv_tick_elaps(swipe.at);
+        if (gone >= SWIPE_SETTLE_MS || !rows.on) {
+            swipe_end();
+            return true;
+        }
+        int left = (int)(SWIPE_SETTLE_MS - gone);
+        swipe_place(swipe.to + (swipe.from - swipe.to) * left / SWIPE_SETTLE_MS * left / SWIPE_SETTLE_MS);
+        return true;
+    }
+    bool down_now = pointer_input && lv_indev_get_state(pointer_input) == LV_INDEV_STATE_PRESSED;
+    if (swipe.held && !down_now) { /* its release never came */
+        swipe_settle(false);
+        return true;
+    }
+    if (!swipe.may || !down_now)
+        return false;
+    lv_point_t p;
+    lv_indev_get_point(pointer_input, &p);
+    int dx = down.x - p.x, dy = abs(p.y - down.y);
+    if (!swipe.held) {
+        if (route.page != down_page || modal || slide_layer || forward_layer || rise_layer || lv_indev_get_scroll_obj(pointer_input) ||
+            dy > 40 || (dy >= SWIPE_CLAIM && dy * 2 >= dx)) {
+            swipe.may = false;
+            return false;
+        }
+        if (dx < SWIPE_CLAIM || dx <= dy * 2)
+            return false;
+        swipe.held = true;
+        swipe_consumed = true; /* no tap, and no hold's menu */
+        edge_candidate = shade_candidate = rise_candidate = false;
+        lv_obj_set_scroll_dir(body, LV_DIR_NONE);
+        if (rows.name_slot == swipe.slot)
+            name_window_away();
+    }
+    if (lv_tick_elaps(swipe.last_at) >= 40) {
+        swipe.last_x = p.x;
+        swipe.last_at = lv_tick_get();
+    }
+    int x = dx < 0 ? 0 : dx > 432 - WD ? 432 - WD : dx;
+    if (oasis.reduced_motion || x == swipe.x)
+        return false;
+    swipe_place(x);
+    return true;
+}
+/* The finger lifted, this far to the left of where it went down. */
+static void swipe_release(int dx, int now_x) {
+    int w = 432 - WD;
+    uint32_t span = lv_tick_elaps(swipe.last_at);
+    float speed = span ? (float)(swipe.last_x - now_x) / (float)span : 0; /* px/ms, + to the left */
+    swipe_settle(dx >= w / 2 ? speed > -0.15f : dx >= w / 4 && speed > 0.5f);
 }
 static uint32_t clock_ms(void);
 /* A list moved (D303): the covers wait till it is still, or slow, and how fast it went says which. Lists' rows and
@@ -2509,11 +3017,24 @@ static void strip_touched(lv_event_t *e) {
     lv_obj_get_coords(rows.strip, &a);
     strip_at(p.y - a.y1);
 }
+/* A row in a finger's or the keys' hand: the page is not drawn again under it (D429). One whose release never came is put
+ * down. */
+static bool rows_held(void) {
+    if (rows.on && rows.drag_slot >= 0 && key_lift < 0 &&
+        (!pointer_input || lv_indev_get_state(pointer_input) != LV_INDEV_STATE_PRESSED))
+        drag_finish();
+    return swipe_on() || (rows.on && rows.drag_slot >= 0);
+}
 static void rows_release(void) {
     if (rows.on)
-        for (int i = 0; i < POOL; i++)
+        for (int i = 0; i < rows.pool; i++)
             cover_rebind(&rows.art[i], -1);
     rows.on = false;
+    rows.run.window = NULL; /* gone with the page */
+    rows.name_slot = -1;
+    rows.drag_slot = -1;
+    key_lift = -1;
+    memset(&swipe, 0, sizeof(swipe));
     rows.strip = NULL;
     rows.strip_ring = NULL; /* gone with the page, light and all (D266) */
     rows.strip_lit = -1;
@@ -2524,12 +3045,29 @@ static void rows_release(void) {
 }
 static bool place_slots(void);
 static void place_row_build(int slot);
+/* How many covers side by side these rows are, 1 for a list (D446): Artists and All artists by their choice, Albums and
+ * Recently added by theirs. Automatic is two on every screen here, as wide as Home's pins; four would leave Pocket's
+ * under 50 px each, so three is its most. */
+static int cover_columns(void) {
+    int most = POCKET ? 3 : 4;
+    return !oasis.cover_columns ? 2 : LV_MIN(oasis.cover_columns, most);
+}
+static int columns_of(RowSource source, ListKind kind, int owner) {
+    bool covers = source == ROWS_LIST && (kind == LIST_ARTISTS || kind == LIST_ALL_ARTISTS ? oasis.artists_covers
+                                          : kind == LIST_RECENT_ALBUMS || (kind == LIST_ALBUMS && owner < 0) ? oasis.albums_covers
+                                          : kind == LIST_ALBUMS && oasis.artist_covers);
+    return covers ? cover_columns() : 1;
+}
 static void rows_build(RowSource source, ListKind kind, int owner, int top, int action_id, bool menu) {
     rows_release();
     rows.on = true;
     rows.source = source;
     rows.kind = kind;
     rows.owner = owner;
+    rows.columns = columns_of(source, kind, owner);
+    rows.pool = POOL;
+    rows.name_font = bold;
+    rows.sub_font = small;
     rows.top = top;
     rows.action = action_id;
     /* At 320 a row has no ...: its title takes the room, 56 px more, and a hold on the row opens the same menu (the
@@ -2537,7 +3075,12 @@ static void rows_build(RowSource source, ListKind kind, int owner, int top, int 
     if (WD > 120 && source != ROWS_QUEUE)
         menu = false;
     rows.menu = menu;
-    rows.edit = kind == LIST_PLAYLIST_TRACKS && owner == editing_list;
+    rows.edit = source != ROWS_QUEUE && kind == LIST_PLAYLIST_TRACKS && owner == editing_list;
+    rows.grips = source == ROWS_QUEUE && menu; /* always movable, with no Edit (D435) */
+    rows.lengths = oasis.track_lengths && !rows.edit &&
+                   (source == ROWS_QUEUE ||
+                    (source == ROWS_LIST && (kind == LIST_TRACKS || kind == LIST_FAVORITES || kind == LIST_ALBUM_TRACKS ||
+                                             kind == LIST_PLAYLIST_TRACKS || kind == LIST_SEARCH_TRACKS)));
     rows.drag_slot = -1;
     rows.count = source == ROWS_QUEUE ? lib->queue_count() : source == ROWS_PLACES ? clock_place_count() : lib->count(kind, owner);
     int playing_track = lib->now_track();
@@ -2616,16 +3159,45 @@ static void rows_build(RowSource source, ListKind kind, int owner, int top, int 
         text_x = rows.numbered ? 56 : rows.bare ? 12 : COMPACT ? ROW_ART + 16 : 80;
     rows.width = width;
     rows.text_x = text_x;
+    rows.words_w = width - text_x - title_end;
     bool closer = rows.numbered || rows.bare; /* no picture sets their height */
     rows.pitch = closer ? ROW_CLOSE : ROW_H;
-    rows.row_h = rows.pitch - 6;
     int line_title = lv_font_get_line_height(bold), line_sub = lv_font_get_line_height(small);
+    /* Long names' Wrap (D429): where two lines of a name and the line under it have not the room, in the larger type and
+     * on Pocket, every row of the list grows alike, as they are all one height apart. */
+    if (oasis.long_names == NAMES_WRAP && source != ROWS_PLACES) {
+        int need = 2 * line_title + (closer ? 4 : line_sub);
+        if (rows.pitch - 6 < need)
+            rows.pitch = need + 6;
+    }
+    rows.row_h = rows.pitch - 6;
+    if (bars_may()) /* with the bars folded away there is room for more of them (D448) */
+        rows.pool = LV_MIN(LV_MAX(POOL, SCREEN_H / rows.pitch + 4), ROWS_MAX);
+    if (rows.columns > 1) { /* covers side by side (D446), clear of the letters */
+        int room = 432 - WD - (rows.has_slots ? POCKET ? 20 : 8 : 0), gap = POCKET ? 8 : rows.columns == 2 ? 20 : 12;
+        rows.tile = (room - (rows.columns - 1) * gap) / rows.columns;
+        rows.across = rows.tile + gap;
+        if (rows.tile < 120)
+            rows.name_font = small, rows.sub_font = tiny;
+        line_title = lv_font_get_line_height(rows.name_font), line_sub = lv_font_get_line_height(rows.sub_font);
+        bool counts = (kind != LIST_ARTISTS && kind != LIST_ALL_ARTISTS) || oasis.artist_counts;
+        rows.row_h = rows.tile + 6 + (oasis.long_names == NAMES_WRAP ? 2 : 1) * line_title + (counts ? line_sub : 0);
+        rows.pitch = rows.row_h + (POCKET ? 8 : 14);
+        rows.pool = LV_MIN(ROWS_MAX / rows.columns, SCREEN_H / rows.pitch + 3) * rows.columns;
+        rows.text_x = text_x = title_end = 0;
+        rows.width = rows.words_w = width = rows.tile;
+    }
     int sub_y = closer || COMPACT ? (rows.row_h - line_title - line_sub) / 2 + line_title : 46;
-    for (int i = 0; i < POOL; i++) {
+    for (int i = 0; i < rows.pool; i++) {
         lv_obj_t *o = lv_button_create(body);
         lv_obj_remove_style_all(o);
         /* The playing row is lit across the whole width, its ... on top. */
         lv_obj_set_size(o, rows.edit ? (closer ? width - 4 : width) : (closer ? (428 - WD) : (432 - WD)) - (rows.has_slots ? (POCKET ? 20 : 8) : 0), rows.row_h);
+        if (rows.columns > 1) { /* pressed, a little past the cover and its words: they start at its very edge */
+            lv_obj_set_width(o, rows.tile);
+            lv_obj_set_style_outline_color(o, lv_color_hex(line), LV_STATE_PRESSED);
+            lv_obj_set_style_outline_width(o, 4, LV_STATE_PRESSED);
+        }
         if (closer)
             lv_obj_set_x(o, 4); /* in line with the headings */
         lv_obj_set_style_bg_color(o, lv_color_hex(surface), 0);
@@ -2636,7 +3208,8 @@ static void rows_build(RowSource source, ListKind kind, int owner, int top, int 
         lv_obj_add_event_cb(o, row_clicked, LV_EVENT_SHORT_CLICKED, (void *)(uintptr_t)i);
         lv_obj_add_event_cb(o, row_hold, LV_EVENT_LONG_PRESSED, (void *)(uintptr_t)i);
         rows.row[i] = o;
-        rows.art[i] = cover_tile(o, -1, 0, COMPACT ? (rows.row_h - ROW_ART) / 2 : 8, ROW_ART);
+        rows.art[i] = rows.columns > 1 ? cover_tile(o, -1, 0, 0, rows.tile)
+                                       : cover_tile(o, -1, 0, COMPACT || rows.pitch != ROW_H ? (rows.row_h - ROW_ART) / 2 : 8, ROW_ART);
         rows.number[i] = rows.mark[i] = NULL;
         if (rows.bare)
             lv_obj_set_hidden(rows.art[i].image, true);
@@ -2660,9 +3233,20 @@ static void rows_build(RowSource source, ListKind kind, int owner, int top, int 
         if (ticking()) { /* where the ... is, in the row so a touch on it ticks the row */
             rows.tick[i] = small_icon(o, IC_BOX, (closer ? (428 - WD) : (432 - WD)) - 46, (rows.row_h - 24) / 2, muted);
             lv_obj_set_hidden(rows.tick[i], true);
+            if (rows.columns > 1) { /* in the cover's corner, on a plate of its own: seen on any picture */
+                lv_obj_set_pos(rows.tick[i], rows.tile - 30, 6);
+                lv_obj_set_style_bg_color(rows.tick[i], lv_color_hex(bg), 0);
+                lv_obj_set_style_bg_opa(rows.tick[i], LV_OPA_80, 0);
+                lv_obj_set_style_radius(rows.tick[i], 6, 0);
+            }
         }
-        rows.title[i] = label(o, "", text_x, COMPACT ? (rows.row_h - line_title - line_sub) / 2 : 13, width - text_x - title_end, bold, ink);
-        rows.sub[i] = label(o, "", text_x, sub_y, width - text_x - title_end, small, muted);
+        rows.title[i] = label(o, "", text_x, rows.columns > 1 ? rows.tile + 6 : COMPACT ? (rows.row_h - line_title - line_sub) / 2 : 13, width - text_x - title_end, (lv_font_t *)rows.name_font, ink);
+        rows.sub[i] = label(o, "", text_x, sub_y, width - text_x - title_end, (lv_font_t *)rows.sub_font, muted);
+        rows.length[i] = NULL;
+        if (rows.lengths) {
+            rows.length[i] = label(o, "", text_x, sub_y, 10, small, muted);
+            lv_obj_set_style_text_align(rows.length[i], LV_TEXT_ALIGN_RIGHT, 0);
+        }
         rows.video[i] = NULL;
         if (source == ROWS_LIST && LIST_IS_PODCASTS(kind)) {
             rows.video[i] = small_icon(o, IC_VIDEO, text_x - 2, sub_y + (line_sub - 24) / 2, muted);
@@ -2684,6 +3268,13 @@ static void rows_build(RowSource source, ListKind kind, int owner, int top, int 
             lv_obj_set_press_lock(rows.handle[i], true);
             lv_obj_add_event_cb(rows.handle[i], grip_event, LV_EVENT_ALL, (void *)(uintptr_t)i);
             small_icon(rows.handle[i], IC_GRIP, 16, 18, muted);
+        } else if (rows.grips) { /* the ...'s room and place, so it costs a row nothing at 320 and 240 (D435) */
+            rows.handle[i] = quiet(button(body, "", (432 - more_w) - WD, 0, more_w, 54, A_CLOSE, 0));
+            lv_obj_remove_event_cb(rows.handle[i], event);
+            lv_obj_set_scroll_chain(rows.handle[i], false);
+            lv_obj_set_press_lock(rows.handle[i], true);
+            lv_obj_add_event_cb(rows.handle[i], grip_event, LV_EVENT_ALL, (void *)(uintptr_t)i);
+            small_icon(rows.handle[i], IC_GRIP, (more_w - 24) / 2, 15, muted);
         } else if (menu) {
             rows.more[i] = button(body, "...", (432 - more_w) - WD, 0, more_w, 54, A_CLOSE, 0);
             quiet(rows.more[i]);
@@ -2695,7 +3286,7 @@ static void rows_build(RowSource source, ListKind kind, int owner, int top, int 
     }
     /* The body scrolls over every row, not only the pool. */
     if (rows.count)
-        box(body, 0, row_y(rows.count) - 1, 1, 1, bg);
+        lv_obj_set_style_bg_opa(box(body, 0, row_y(rows.count + rows.columns - 1) - 1, 1, 1, bg), LV_OPA_TRANSP, 0);
     for (int i = 0; rows.heads && i < rows.discs.count; i++) {
         char text[16];
         snprintf(text, sizeof(text), T("Disc %d"), rows.discs.number[i]);
@@ -2745,6 +3336,8 @@ static void section(lv_obj_t *p, const char *s, int y) {
 }
 static void navigate(int page, int id) {
     notice[0] = 0;
+    undo.on = false;
+    name_rested = -1;
     if (body)
         route.scroll = lv_obj_get_scroll_y(body);
     if (depth < 32)
@@ -2753,6 +3346,16 @@ static void navigate(int page, int id) {
     modal = NONE;
     drop_open = DROP_NONE;
     pending = true;
+}
+/* A track tapped in a list plays: on to Now Playing, or the page stays, as the listener has it (D443). Not a track on
+ * Sleeves' card, a book, an episode, Play or Shuffle: those always go there. */
+static void track_tapped(void) {
+    if (oasis.track_opens)
+        navigate(PLAYER, 0);
+    else {
+        modal = NONE;
+        notice[0] = 0;
+    }
 }
 static void open_item(Item i) {
     switch (i.type) {
@@ -2773,7 +3376,7 @@ static void open_item(Item i) {
             tell(T("Could not start playback"));
             break;
         }
-        navigate(PLAYER, 0);
+        track_tapped();
         break;
     case ITEM_BOOK:
         navigate(BOOK, i.id);
@@ -3198,7 +3801,7 @@ static void pick_bar(void) {
 }
 /* A row ticked or not: it and the bar drawn again where they are, the page left as it is. */
 static void ticks_shown(void) {
-    for (int slot = 0; slot < POOL; slot++)
+    for (int slot = 0; slot < rows.pool; slot++)
         if (rows.bound[slot] >= 0 && rows.bound[slot] < rows.count)
             row_fill(slot, rows.bound[slot]);
     if (tick_bar)
@@ -3620,7 +4223,7 @@ static struct {
     lv_obj_t *view, *first, *cell, *pan, *incoming;
     int size, playing, incoming_album, travel, x;
     uint32_t fade_at;
-    bool leaving, under;
+    bool leaving, under, incoming_soon; /* the one coming in is the stand-in (D453) */
     /* The covers the library chose, and the one coming in over one of them (D122). */
     lv_obj_t *other[WALL_OTHERS], *coming;
     int other_pick[WALL_OTHERS], others, coming_slot, coming_album;
@@ -3636,6 +4239,13 @@ static struct {
  * drawn again whenever a gesture needs it behind the page (D104). */
 static int wall_picks[WALL_PICKS], wall_pick_count = -1, wall_picked_from;
 static int big_album = -1;     /* what the live Home shows large */
+static bool big_soon;          /* and that is the stand-in: small, enlarged, until the sharp one is made (D453) */
+/* The page drawn, and not on the screen yet: the picture waits for that frame, so the title is not held up by it
+ * (D453). By the frames shown, as a frame has two updates; and no longer than BIG_PAGE_WAIT_MS. */
+#define BIG_PAGE_WAIT_MS 1000
+static bool big_page_drawn;
+static unsigned big_page_frame;
+static uint32_t big_page_at;
 static int big_pan_album = -1; /* whose drift big_pan_ms is */
 static int big_scroll;
 static uint32_t big_pan_ms, big_quiet_at, big_ticked;
@@ -3644,24 +4254,27 @@ static bool big_on_home;
  * album's fades in over the old one's. */
 typedef struct {
     int album, look, size;
+    bool soon; /* of the stand-in (D453): as good frosted, not see-through */
     uint32_t page;
     lv_image_dsc_t image;
 } MenuPicture;
 static MenuPicture menu_pictures[2];
 static uint32_t clock_ms(void);
-static const lv_image_dsc_t *menu_picture(int album, const lv_image_dsc_t *art) {
+static const lv_image_dsc_t *menu_picture(int album, const lv_image_dsc_t *art, bool soon) {
+    soon = soon && oasis.wall_menu != MENU_FROSTED;
     if (oasis.wall_menu == MENU_SOLID)
         return NULL;
     MenuPicture *slot = NULL;
     for (int i = 0; i < 2; i++) {
         MenuPicture *p = &menu_pictures[i];
-        if (p->image.data && p->album == album && p->look == oasis.wall_menu && p->size == (int)art->header.w && p->page == bg)
+        if (p->image.data && p->album == album && p->look == oasis.wall_menu && p->size == (int)art->header.w && p->page == bg &&
+            p->soon == soon)
             return &p->image;
         if (!p->image.data)
             slot = p;
     }
     for (int i = 0; i < 2 && !slot; i++)
-        if (menu_pictures[i].album != big_album)
+        if (menu_pictures[i].album != big_album || (menu_pictures[i].soon && !big_soon))
             slot = &menu_pictures[i];
     if (!slot)
         slot = &menu_pictures[0];
@@ -3672,6 +4285,7 @@ static const lv_image_dsc_t *menu_picture(int album, const lv_image_dsc_t *art) 
     if (oasis_session)
         printf("OASIS_MENU_ART look=%d album=%d ms=%u\n", oasis.wall_menu, album, clock_ms() - t0);
     slot->album = album;
+    slot->soon = soon;
     slot->look = oasis.wall_menu;
     slot->size = (int)art->header.w;
     slot->page = bg;
@@ -3682,7 +4296,8 @@ static void menu_pictures_trim(void) {
     for (int i = 0; i < 2; i++) {
         MenuPicture *p = &menu_pictures[i];
         bool shown_now = p->look == oasis.wall_menu && p->page == bg &&
-                         (p->album == big_album || (big.pane_incoming && p->album == big.incoming_album));
+                         ((p->album == big_album && p->soon == (big_soon && oasis.wall_menu != MENU_FROSTED)) ||
+                          (big.pane_incoming && p->album == big.incoming_album && p->soon == (big.incoming_soon && oasis.wall_menu != MENU_FROSTED)));
         if (p->image.data && !shown_now)
             menu_art_free(&p->image);
     }
@@ -3752,30 +4367,84 @@ static void big_keep(int album, int size) {
  * from the music file's picture at each change, about 200 ms on the X1600E before the letter gave way. Looked at again
  * whenever the track, its place in the queue or the queue's length moves; nothing new is asked while the screen is
  * dark. `drop` lets go of it (the library filed again). */
+/* With Home's wall in use, the wall's large one as well, for this track and the next, on any page (D453): the largest
+ * picture the player makes, 1.4 to 5.6 s from the music file's on the RS2 II, and until then Home showed the album
+ * before. Each is asked for once nothing on the screen is still to be made, one at a time: the covers' thread begins
+ * on what it has, and the next track's, asked for at the change, went before the one being looked at. */
+static int wall_large_size(void) {
+    return oasis.home_wall && !oasis.reduced_motion && !POCKET && !library_empty() && lib->playing()
+               ? (oasis.bottom_player ? MINI_PLAYER_Y : SCREEN_H) - 34
+               : 0;
+}
 static void next_cover_keep(bool drop) {
-    static int kept = -1, kept_size, seen_track = -2, seen_place, seen_count, seen_size;
-    int track = drop ? -1 : lib->now_track(), place = drop ? 0 : lib->queue_current(), n = drop ? 0 : lib->queue_count(),
-        size = now_art_size();
-    if (!drop && (oasis_screen_dark || (track == seen_track && place == seen_place && n == seen_count && size == seen_size)))
+    enum { WALL_NOW, NOW_NEXT, WALL_NEXT, AHEAD };
+    static struct {
+        int album, size;
+    } held[AHEAD] = {{-1, 0}, {-1, 0}, {-1, 0}}, want[AHEAD];
+    static int seen_track = -2, seen_place, seen_count, seen_size, seen_wall;
+    static bool owed;
+    if (drop) {
+        for (int i = 0; i < AHEAD; i++) {
+            if (held[i].album >= 0)
+                lib->cover_release(held[i].album, held[i].size);
+            held[i].album = -1;
+        }
+        seen_track = -2;
+        owed = false;
         return;
-    seen_track = drop ? -2 : track, seen_place = place, seen_count = n, seen_size = size;
-    int next = -1, album = -1;
+    }
+    if (oasis_screen_dark)
+        return;
+    int track = lib->now_track(), place = lib->queue_current(), n = lib->queue_count(), size = now_art_size(), wall = wall_large_size();
+    if (!wall && oasis.home_wall && !oasis.reduced_motion && track == seen_track)
+        wall = seen_wall; /* a pause lets go of nothing */
+    if (track == seen_track && place == seen_place && n == seen_count && size == seen_size && wall == seen_wall) {
+        if (!owed || pending || !lib->covers_quiet())
+            return;
+        for (int i = 0; i < AHEAD; i++)
+            if (held[i].album != want[i].album || (want[i].album >= 0 && held[i].size != want[i].size)) {
+                if (held[i].album >= 0)
+                    lib->cover_release(held[i].album, held[i].size);
+                held[i].album = want[i].album;
+                held[i].size = want[i].size;
+                if (held[i].album >= 0) {
+                    lib->cover(held[i].album, held[i].size);
+                    return;
+                }
+            }
+        owed = false;
+        return;
+    }
+    seen_track = track, seen_place = place, seen_count = n, seen_size = size, seen_wall = wall;
+    int next = -1, album = -1, now = track >= 0 ? lib->album_of((Item){ITEM_TRACK, track}) : -1;
     if (track >= 0 && place >= 0 && n > 1) {
         bool shuffle = false;
         int repeat = REPEAT_OFF;
         lib->modes(&shuffle, &repeat);
         next = repeat == REPEAT_ONE ? -1 : place + 1 < n ? lib->queue_track(place + 1) : repeat == REPEAT_ALL ? lib->queue_track(0) : -1;
     }
-    if (next >= 0 && (album = lib->album_of((Item){ITEM_TRACK, next})) == lib->album_of((Item){ITEM_TRACK, track}))
+    if (next >= 0 && (album = lib->album_of((Item){ITEM_TRACK, next})) == now)
         album = -1; /* the same record: its cover is the one on show */
-    if (album == kept && size == kept_size)
-        return;
+    want[WALL_NOW].album = wall ? now : -1, want[WALL_NOW].size = wall;
+    want[NOW_NEXT].album = album, want[NOW_NEXT].size = size;
+    want[WALL_NEXT].album = wall ? album : -1, want[WALL_NEXT].size = wall;
+    owed = true;
+}
+/* The stand-in for the wall's large one (D453): held while it is waited for. */
+static unsigned covers_arrived; /* one up each time covers have come */
+static const lv_image_dsc_t *big_soon_ask(int album, int size) {
+    static int kept = -1, kept_size;
+    static unsigned asked;
+    static const lv_image_dsc_t *image;
+    if (album == kept && size == kept_size && (album < 0 || image || asked == covers_arrived))
+        return image;
+    const lv_image_dsc_t *got = album >= 0 ? lib->cover_cached(album, LIB_COVER_SOON + size) : NULL;
     if (kept >= 0)
-        lib->cover_release(kept, kept_size);
+        lib->cover_release(kept, LIB_COVER_SOON + kept_size);
     kept = album;
     kept_size = size;
-    if (album >= 0)
-        lib->cover(album, size);
+    asked = covers_arrived;
+    return image = got;
 }
 static int big_wanted(int album) {
     if (album < 0 || oasis.reduced_motion)
@@ -3803,6 +4472,17 @@ static void big_cell_open(void) {
 static lv_obj_t *big_art(int album) {
     lv_obj_t *image = cover(big.cell, album, 0, 0, big.size);
     lv_obj_set_style_bg_opa(image, LV_OPA_TRANSP, 0);
+    return image;
+}
+/* The stand-in in its place (D453), with a hold of its own that goes with the tile, as the sharp one's does. */
+static lv_obj_t *big_art_soon(int album, const lv_image_dsc_t *art) {
+    if (shown_count >= SHOWN_MAX)
+        return NULL;
+    lv_obj_t *image = lv_image_create(big.cell);
+    lv_obj_set_clickable(image, false);
+    lv_image_set_src(image, art);
+    lib->cover_cached(album, LIB_COVER_SOON + big.size);
+    shown[shown_count++] = (Shown){.image = image, .album = album, .size = LIB_COVER_SOON + big.size, .ready = true};
     return image;
 }
 /* The picture as it came, where the drift for it has got to; a new album starts at its left. */
@@ -3842,23 +4522,32 @@ static void big_build(lv_obj_t *view, lv_obj_t *first, int playing, int height) 
     int show = !drawing_preview && big_album >= 0 && want >= 0 ? big_album : want;
     if (!drawing_preview && big_on_home && big_album < 0) /* playing again, with the column on the screen: that fades */
         show = -1;
-    const lv_image_dsc_t *art = show >= 0 ? lib->cover(show, height) : NULL;
-    if (art) {
+    const lv_image_dsc_t *art = show >= 0 ? lib->cover(show, height) : NULL, *soon = NULL;
+    bool standing = !art && show >= 0 && show == big_album && big_soon && shown_count < SHOWN_MAX;
+    if (standing) /* the stand-in stays till the sharp one comes (D453) */
+        soon = lib->cover_cached(show, LIB_COVER_SOON + height);
+    if (art || soon) {
         big_cell_open();
-        big.pan = big_art(show);
+        big.pan = soon ? big_art_soon(show, soon) : big_art(show);
         big_place(big.pan, show);
         big_column_under(true);
-        const lv_image_dsc_t *picture = menu_picture(show, art);
+        const lv_image_dsc_t *picture = menu_picture(show, soon ? soon : art, soon != NULL);
         if (picture) {
             big_pane_open();
             big.pane_pan = big_pane_art(picture);
         }
     }
+    if (standing)
+        lib->cover_release(show, LIB_COVER_SOON + height);
     if (show >= 0)
         lib->cover_release(show, height);
     if (drawing_preview)
         return;
-    big_album = art ? show : -1;
+    big_page_drawn = true;
+    big_page_frame = oasis_frames_shown;
+    big_page_at = lv_tick_get();
+    big_album = art || soon ? show : -1;
+    big_soon = soon != NULL;
     if (big_scroll && was == big_album) { /* a new track is no reason to lose the place */
         lv_obj_update_layout(view);
         lv_obj_scroll_to_y(view, big_scroll, LV_ANIM_OFF);
@@ -4217,14 +4906,48 @@ static void segmented(lv_obj_t *p, int y, const char *left, const char *right, i
     lv_obj_set_style_text_color(lv_obj_get_child(off, 0), lv_color_hex(muted), 0);
 }
 #include "flow_page.inc"
+static void pills(lv_obj_t *p, int y, const char *const *names, int count, int chosen, int a);
 /* The foot of a page with no rows: the mini player's top, or the screen's. */
 static int page_foot(void) {
     return bar_on_page(route.page) ? MINI_PLAYER_Y - 8 : SCREEN_H;
 }
+static const char *const ARTIST_LOOK_NAMES[ARTIST_LOOKS] = {"List", "Covers", FLOW_LABEL};
+static int artist_look(void) { return oasis.flow_artist ? ARTIST_SLEEVES : oasis.artist_covers ? ARTIST_COVERS : ARTIST_LIST; }
+/* An artist's page has their name in its head and not in the heading (D447); as Sleeves it has none, and one with no
+ * album says so under the name. */
+static bool artist_headed(void) {
+    return route.page == ALBUMS && route.id >= 0 && oasis.artist_head && !oasis.flow_artist && lib->count(LIST_ALBUMS, route.id) > 0;
+}
+/* That head (D447): the cover their row in Artists has, large; the name, on two lines where one is not enough; how many
+ * albums and tracks; Play, in order, and Shuffle, each a row of its own. It scrolls away with the albums. Its height. */
+static int artist_head(void) {
+    int size = LV_MIN(SCREEN_W * 56 / 100, 240) * (COMPACT ? 75 : 100) / 100, w = 432 - WD, y = POCKET ? 4 : 0;
+    char name[NAME_BYTES], line[128];
+    lv_obj_set_style_radius(cover(body, lib->album_of((Item){ITEM_ARTIST, route.id}), (w - size) / 2, y, size), R_CONTROL, 0);
+    y += size + (POCKET ? 6 : COMPACT ? 8 : 12);
+    int line_h = lv_font_get_line_height(title_font), lines = name_cut(item_name((Item){ITEM_ARTIST, route.id}), title_font, w, 2, name, sizeof(name));
+    lv_obj_t *l = label(body, name, 0, y, w, title_font, ink);
+    lv_obj_set_height(l, lines * line_h);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    y += lines * line_h + 2;
+    int albums = lib->count(LIST_ALBUMS, route.id), tracks = lib->count(LIST_ARTIST_TRACKS, route.id);
+    say(line, sizeof(line), "%d %s · %d %s", albums, albums == 1 ? T("album") : T("albums"), tracks, tracks == 1 ? T("track") : T("tracks"));
+    l = label(body, line, 0, y, w, small, muted);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    y += lv_font_get_line_height(small) + (POCKET ? 8 : 14);
+    int h = POCKET ? 40 : COMPACT ? 48 : 56;
+    primary(button(body, T("Play"), 0, y, w, h, A_PLAY, -1));
+    y += h + (POCKET ? 6 : 8);
+    button(body, T("Shuffle"), 0, y, w, h, A_PLAY_SHUFFLED, 3);
+    return y + h + (POCKET ? 8 : 16);
+}
 static void album_browser(void) {
     int y = 0;
+    bool choice = route.id >= 0 && oasis.artist_choice;
     if (route.id >= 0 && oasis.flow_artist) { /* an artist's as Cover Flow: Music settings say (D190, D192) */
-        flow_build(route.id, HEAD_H, page_foot());
+        if (choice)
+            pills(body, 0, ARTIST_LOOK_NAMES, ARTIST_LOOKS, ARTIST_SLEEVES, A_FLOW_ARTIST);
+        flow_build(route.id, HEAD_H + (choice ? 56 : 0), page_foot());
         return;
     }
     int n = albums_in_view(NULL);
@@ -4233,6 +4956,12 @@ static void album_browser(void) {
         return;
     }
     y += scan_banner(y);
+    if (artist_headed())
+        y += artist_head();
+    if (choice) {
+        pills(body, y, ARTIST_LOOK_NAMES, ARTIST_LOOKS, artist_look(), A_FLOW_ARTIST);
+        y += POCKET ? 60 : 68;
+    }
     rows_build(ROWS_LIST, LIST_ALBUMS, route.id, y, A_ITEM, false);
 }
 /* An album shown a disc at a time (D46) opens at the disc playing, when the
@@ -4390,7 +5119,7 @@ static void album_page(void) {
         return;
     }
     primary(button(body, T("Play album"), 0, y, (432 - WD), 56, A_PLAY, -1));
-    header_button(root, "...", IC_MORE, (416 - WD), 44, A_CONTEXT, packed(album), false); /* D98 */
+    header_button(heading_box, "...", IC_MORE, (416 - WD), 44, A_CONTEXT, packed(album), false); /* D98 */
     y += 72;
     Discs discs;
     album_discs(route.id, &discs);
@@ -4420,12 +5149,11 @@ static void playlist_page(void) {
         lv_obj_set_style_radius(shuffled, R_CONTROL, 0);
         if (WD > 120) /* a size down at the M1 Plus's 320 (D201) */
             lv_obj_set_style_text_font(lv_obj_get_child(shuffled, 0), fitting(T("Play shuffled"), normal, small, 210 - WD / 2 - 16), 0);
-        header_button(root, "...", IC_MORE, (364 - WD), 44, A_CONTEXT, packed(list), false); /* beside Edit */
+        header_button(heading_box, "...", IC_MORE, (364 - WD), 44, A_CONTEXT, packed(list), false); /* beside Edit */
     }
     rows_build(ROWS_LIST, LIST_PLAYLIST_TRACKS, route.id, 164, A_PLAY, true);
 }
 static void seek(lv_event_t *e);
-static void pills(lv_obj_t *p, int y, const char *const *names, int count, int chosen, int a);
 static uint32_t color_mix(uint32_t a, uint32_t b, int percent_of_b) {
     uint32_t out = 0;
     for (int shift = 16; shift >= 0; shift -= 8) {
@@ -4439,17 +5167,24 @@ static uint32_t color_mix(uint32_t a, uint32_t b, int percent_of_b) {
 #define WASH_W 64
 #define WASH_H 800
 #define WASH_REACH 660
-static uint16_t wash_pixels[WASH_W * WASH_H];
-static lv_image_dsc_t wash_image;
-static uint32_t wash_top, wash_end;
-static void wash_fill(uint32_t top, uint32_t end) {
-    if (wash_image.data && top == wash_top && end == wash_end)
+typedef struct {
+    uint16_t pixels[WASH_W * WASH_H];
+    lv_image_dsc_t image;
+    uint32_t top, end;
+    int reach;
+} Wash;
+/* Now Playing's, and the one behind the pages for finding music (D444): their reach differs, and one is drawn as a
+ * picture while the other is on screen. */
+static Wash wash_now, wash_page;
+static void wash_fill(Wash *w, uint32_t top, uint32_t end, int reach) {
+    if (w->image.data && top == w->top && end == w->end && reach == w->reach)
         return;
-    wash_top = top;
-    wash_end = end;
+    w->top = top;
+    w->end = end;
+    w->reach = reach;
     static const uint8_t BAYER[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
     for (int y = 0; y < WASH_H; y++) {
-        int t = y >= WASH_REACH ? 256 : y * 256 / WASH_REACH;
+        int t = y >= reach ? 256 : y * 256 / reach;
         t = t * t / 256 * (768 - 2 * t) / 256; /* eased at both ends */
         /* In sixteenths of a level: */
         int r = (int)((top >> 16 & 255) * (256 - t) + (end >> 16 & 255) * t) >> 4;
@@ -4458,16 +5193,143 @@ static void wash_fill(uint32_t top, uint32_t end) {
         for (int x = 0; x < WASH_W; x++) {
             int d = BAYER[y & 3][x & 3];
             int r5 = (r + d * 8) >> 7, g6 = (g + d * 4) >> 6, b5 = (b + d * 8) >> 7;
-            wash_pixels[y * WASH_W + x] = (uint16_t)((r5 > 31 ? 31 : r5) << 11 | (g6 > 63 ? 63 : g6) << 5 | (b5 > 31 ? 31 : b5));
+            w->pixels[y * WASH_W + x] = (uint16_t)((r5 > 31 ? 31 : r5) << 11 | (g6 > 63 ? 63 : g6) << 5 | (b5 > 31 ? 31 : b5));
         }
     }
-    wash_image.header.magic = LV_IMAGE_HEADER_MAGIC;
-    wash_image.header.cf = LV_COLOR_FORMAT_RGB565;
-    wash_image.header.w = WASH_W;
-    wash_image.header.h = WASH_H;
-    wash_image.header.stride = WASH_W * 2;
-    wash_image.data = (const uint8_t *)wash_pixels;
-    wash_image.data_size = sizeof(wash_pixels);
+    w->image.header.magic = LV_IMAGE_HEADER_MAGIC;
+    w->image.header.cf = LV_COLOR_FORMAT_RGB565;
+    w->image.header.w = WASH_W;
+    w->image.header.h = WASH_H;
+    w->image.header.stride = WASH_W * 2;
+    w->image.data = (const uint8_t *)w->pixels;
+    w->image.data_size = sizeof(w->pixels);
+}
+static int flow_owner_of_route(void);
+/* The pages for finding music, which the playing album's color goes behind (D444): not Home, Sleeves, which has its own
+ * floor, Now Playing and what opens over it, or Settings. */
+static bool browsing_page(void) {
+    switch (route.page) {
+    case MUSIC: case ALBUMS: case ARTISTS: case ALL_ARTISTS: case TRACKS: case FAVORITES: case GENRES: case GENRE:
+    case PLAYLISTS: case PLAYLIST: case MOST_PLAYED: case HISTORY: case RECENTLY_ADDED: case AUDIOBOOKS: case BOOK:
+    case BOOK_SHELF: case PODCASTS: case SHOW: case SEARCH: case SEARCH_ALL: case ALBUM: case FILES:
+        return flow_owner_of_route() == -2;
+    default:
+        return false;
+    }
+}
+/* Hide bars while scrolling (D448; Settings > Display > Screen): on those pages a scroll down folds the heading up behind
+ * the status line (on Pocket the line itself, which it shares) and the player bar down off the screen, with the finger,
+ * and the list has their room; a scroll up brings them back, and so does the list's top. The rows stay under the finger
+ * all the while: what the list gains above is taken from its scroll. A scroll that ends between leaves them wholly one
+ * way or the other. They stay put where the keys light a row, with rows ticked or being moved, and with Reduced motion. */
+#define BARS_MS 180
+static struct {
+    lv_obj_t *head, *status; /* the heading's box, on a page where they may fold; Pocket's status line */
+    int fold;                /* 0 shown, to bars_span() away */
+    int last;                /* the scroll they were last moved by */
+    bool settling, laying;
+    int from, to;
+    uint32_t since;
+} bars;
+static int bars_status(void) { return POCKET ? 0 : 34; }
+/* Android's 64 dp of scroll, always more than the heading is tall: the list never goes against the finger, and is past its
+ * top once they are away. */
+static int bars_span(void) { return LV_MAX(SCREEN_W * 64 / 360, HEAD_H - bars_status() + 8); }
+static int bars_up(int fold) { return (HEAD_H - bars_status()) * fold / bars_span(); }
+static int bars_down(int fold) { return bar_on_page(route.page) ? (SCREEN_H - MINI_PLAYER_Y + 8) * fold / bars_span() : 0; }
+static bool bars_away(void) { return bars.fold * 2 > bars_span(); }
+static int heading_foot(void) { return !bars.fold ? HEAD_H : LV_MAX(HEAD_H - bars_up(bars.fold), POCKET ? 16 : 34); }
+static bool bars_may(void) {
+    return oasis.hide_bars && !oasis.reduced_motion && browsing_page() && !ticking() && !files_ticking() && !files_moving_shown() &&
+           !keyboard_up() && !select_shown && !(route.page == PLAYLIST && editing_list == route.id);
+}
+static void bars_note(void) {
+    int y = body ? lv_obj_get_scroll_y(body) : 0;
+    bars.last = LV_MAX(LV_MIN(y, y + (body ? lv_obj_get_scroll_bottom(body) : 0)), 0); /* not past either end, where a pull springs back */
+}
+static void bars_lay(int fold) {
+    int up = bars_up(fold), down = bars_down(fold);
+    bars.fold = fold;
+    lv_obj_set_y(bars.head, -bars_status() - up);
+    if (POCKET)
+        lv_obj_set_y(bars.status, -up);
+    lv_obj_set_y(body, HEAD_H - up);
+    lv_obj_set_height(body, page_foot() - HEAD_H + up + down);
+    if (mini_bar)
+        lv_obj_set_y(mini_bar, MINI_PLAYER_Y + LV_MIN(down, SCREEN_H - MINI_PLAYER_Y));
+}
+/* Laid so, the rows staying where they are on the screen, or at the list's top going with the heading. */
+static void bars_set(int fold, bool top) {
+    int moved = bars_up(fold) - bars_up(bars.fold);
+    bars.laying = true;
+    bars_lay(fold);
+    lv_obj_update_layout(body);
+    if (moved && !top)
+        lv_obj_scroll_by(body, 0, moved, LV_ANIM_OFF);
+    bars.laying = false;
+    bars_note();
+    if (rows.on)
+        rows_place();
+}
+static void bars_show(void) {
+    if (bars.head && bars.fold)
+        bars_set(0, lv_obj_get_scroll_y(body) <= 0);
+    bars.settling = false;
+}
+/* A finger has the list, or it runs on after one. */
+static bool bars_scrolling(void) {
+    for (lv_indev_t *in = lv_indev_get_next(NULL); in; in = lv_indev_get_next(in))
+        if (lv_indev_get_scroll_obj(in) == body)
+            return true;
+    return false;
+}
+static void bars_scrolled(lv_event_t *e) {
+    (void)e;
+    if (!bars.head || bars.laying)
+        return;
+    int was = bars.last;
+    bars_note();
+    int moved = bars.last - was, span = bars_span();
+    if (!moved || !bars_scrolling() || !bars_may()) /* the letters, a jump: they stay as they are */
+        return;
+    /* Only in a list that has somewhere to go with all that room given to it. */
+    int reach = lv_obj_get_scroll_y(body) + lv_obj_get_scroll_bottom(body) + bars_up(bars.fold) + bars_down(bars.fold);
+    if (moved > 0 && reach < bars_up(span) + bars_down(span) + 24)
+        return;
+    bars.settling = false;
+    int fold = LV_MAX(LV_MIN(bars.fold + moved, span), 0);
+    if (fold != bars.fold)
+        bars_set(fold, false);
+}
+/* A scroll over: the rest of the way. */
+static bool bars_tick(void) {
+    if (!bars.head || !bars.fold || modal)
+        return false;
+    if (!bars_may()) {
+        bars_show();
+        return true;
+    }
+    if (bars_scrolling()) {
+        bars.settling = false;
+        return false;
+    }
+    int span = bars_span(), y = lv_obj_get_scroll_y(body);
+    bool top = y <= 0;
+    if (!bars.settling) {
+        if (bars.fold == span && !top)
+            return false;
+        bars.from = bars.fold;
+        bars.to = top || !bars_away() || y < bars_up(span) - bars_up(bars.fold) ? 0 : span;
+        bars.since = lv_tick_get();
+        bars.settling = true;
+        return true;
+    }
+    int past = LV_MIN((int)lv_tick_elaps(bars.since), BARS_MS), left = BARS_MS - past;
+    int fold = bars.to + (int)((int64_t)(bars.from - bars.to) * left * left / (BARS_MS * BARS_MS)); /* slowing as it comes to rest */
+    bars.settling = past < BARS_MS;
+    if (fold != bars.fold)
+        bars_set(fold, top);
+    return true;
 }
 /* What is on screen brought into line with what is known of the color. */
 static void album_color_apply(void) {
@@ -4486,11 +5348,16 @@ static void album_color_apply(void) {
         if (mini_fill)
             lv_obj_set_style_bg_color(mini_fill, lv_color_hex(on ? ink : accent), 0);
     }
-    if (route.page != PLAYER || !body)
+    bool finding = browsing_page();
+    if ((route.page != PLAYER && !finding) || !body)
         return;
+    if (finding)
+        on = oasis.color_pages && album_color_known;
     if (on) {
-        wash_fill(oasis.day ? color_mix(bg, album_color_full, 34) : color_mix(0, album_color_full, 41), bg);
-        lv_obj_set_style_bg_image_src(root, &wash_image, 0);
+        Wash *w = finding ? &wash_page : &wash_now;
+        wash_fill(w, oasis.day ? color_mix(bg, album_color_full, 34) : color_mix(0, album_color_full, 41), bg,
+                  finding ? SCREEN_H * 70 / 100 : WASH_REACH);
+        lv_obj_set_style_bg_image_src(root, &w->image, 0);
         lv_obj_set_style_bg_image_tiled(root, true, 0);
         lv_obj_set_style_bg_opa(body, LV_OPA_TRANSP, 0);
     } else {
@@ -4720,7 +5587,7 @@ static void book_page(void) {
     bool here = now.book == route.id;
     primary(button(body, here && lib->playing() ? T("Now Playing") : info.finished ? T("Play again") : info.started ? T("Resume") : T("Play"),
                    0, y, (432 - WD), 56, A_BOOK_PLAY, route.id));
-    header_button(root, "...", IC_MORE, (416 - WD), 44, A_CONTEXT, packed(item), false);
+    header_button(heading_box, "...", IC_MORE, (416 - WD), 44, A_CONTEXT, packed(item), false);
     y += 76;
     if (info.summary[0]) { /* five lines, the rest a tap away */
         lv_obj_t *l = label(body, info.summary, 4, y, (428 - WD), small, muted);
@@ -4856,8 +5723,7 @@ static void book_player(const BookNow *now) {
         lv_obj_set_style_border_width(chip, 1, 0);
         lv_obj_set_style_border_color(chip, lv_color_hex(line), 0);
         lv_font_t *f = fitting(where, small, tiny, cw - 16);
-        lv_obj_t *w = label(chip, where, 8, 5 + (lv_font_get_line_height(small) - lv_font_get_line_height(f)) / 2, cw - 16, f,
-                            muted);
+        lv_obj_t *w = label(chip, where, 8, chip_words_y(f), cw - 16, f, muted);
         lv_obj_set_style_text_align(w, LV_TEXT_ALIGN_CENTER, 0);
     } else if (where[0]) {
         lv_obj_t *w = label(body, where, 100, y + r.times, (232 - WD), small, muted);
@@ -5041,9 +5907,10 @@ static void podcast_show_page(void) {
     lv_obj_t *count = label(body, words, 180 - s, ty + 8, ww, fitting(words, normal, small, ww), muted);
     if (fitting(words, small, NULL, ww) == NULL) /* two lines at the AP80's 360 (D184) */
         lv_obj_set_height(count, 2 * lv_font_get_line_height(small));
-    int first = lib->at(LIST_EPISODES, route.id, 0), y = s ? below_beside(count, 12) : 176;
-    primary(button(body, T("Play latest"), 0, y, (432 - WD), 56, A_ITEM, packed((Item){ITEM_EPISODE, first})));
-    header_button(root, "...", IC_MORE, (416 - WD), 44, A_CONTEXT, packed(item), false);
+    bool in_order = false; /* D427: numbered throughout, it plays from the first not heard */
+    int from = lib->show_from(route.id, &in_order), y = s ? below_beside(count, 12) : 176;
+    primary(button(body, in_order ? T("Play") : T("Play latest"), 0, y, (432 - WD), 56, A_ITEM, packed((Item){ITEM_EPISODE, from})));
+    header_button(heading_box, "...", IC_MORE, (416 - WD), 44, A_CONTEXT, packed(item), false);
     rows_build(ROWS_LIST, LIST_EPISODES, route.id, y + 72, A_ITEM, true);
 }
 /* Seek where the finger lets go, not at every step of the drag. */
@@ -5240,8 +6107,8 @@ static void pocket_player(void) {
     set_times(elapsed, total);
     shown_elapsed = elapsed;
     shown_total = total;
-    lib->format(quality, sizeof(quality));
-    snprintf(player_chip_shown, sizeof(player_chip_shown), "%s", lib == &lib_demo ? T("DEMO / NO AUDIO") : quality);
+    now_format(quality, sizeof(quality), true);
+    snprintf(player_chip_shown, sizeof(player_chip_shown), "%s", lib == &lib_demo && !demo_format[0] ? T("DEMO / NO AUDIO") : quality);
     int cw = SCREEN_W - 2 * 48; /* between the times, which need about 36 px each */
     char chip_shown[48];
     lv_font_t *chip_font = chip_words(chip_shown, sizeof(chip_shown), player_chip_shown, cw - 12);
@@ -5323,8 +6190,8 @@ static void player(void) {
     /* The file's format, bit depth and sample rate between the times, and nothing else (D128). A tap opens the signal
      * path (D289; Darwin or the converter before it), a tap from them. Not on Immersive, where its place is the track's (D174). */
     if (!immersive) {
-        lib->format(quality, sizeof(quality));
-        snprintf(player_chip_shown, sizeof(player_chip_shown), "%s", lib == &lib_demo ? T("DEMO / NO AUDIO") : quality);
+        now_format(quality, sizeof(quality), true);
+        snprintf(player_chip_shown, sizeof(player_chip_shown), "%s", lib == &lib_demo && !demo_format[0] ? T("DEMO / NO AUDIO") : quality);
         int cx, cw;
         now_chip_span(&cx, &cw);
         player_chip = button(body, "", cx, y + r.chip, cw, 30, A_PAGE, SIGNAL_PATH);
@@ -5334,8 +6201,7 @@ static void player(void) {
         lv_obj_set_style_border_color(player_chip, lv_color_hex(line), 0);
         char chip_shown[48];
         lv_font_t *chip_font = chip_words(chip_shown, sizeof(chip_shown), player_chip_shown, cw - 16);
-        player_chip_text = label(player_chip, chip_shown, 8, 5 + (lv_font_get_line_height(small) - lv_font_get_line_height(chip_font)) / 2,
-                                 cw - 16, chip_font, muted);
+        player_chip_text = label(player_chip, chip_shown, 8, chip_words_y(chip_font), cw - 16, chip_font, muted);
         lv_obj_set_style_text_align(player_chip_text, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_hidden(player_chip, !player_chip_shown[0]);
         if (lib == &lib_demo)
@@ -5406,6 +6272,8 @@ static void queue_page(void) {
     if (n - lib->queue_current() - 1 > 0) {
         lv_obj_t *clear = quiet(button(body, T("Clear upcoming"), (262 - WD), -10, 170, 40, A_CLEAR_UPCOMING, 0));
         lv_obj_set_style_text_font(lv_obj_get_child(clear, 0), small, 0);
+        if (POCKET) /* a size down where a language's words are longer than its room */
+            lv_obj_set_style_text_font(lv_obj_get_child(clear, 0), fitting(T("Clear upcoming"), small, tiny, 170), 0);
         lv_obj_set_style_text_color(lv_obj_get_child(clear, 0), lv_color_hex(accent), 0);
     }
     if (n)
@@ -5414,6 +6282,8 @@ static void queue_page(void) {
         label(body, T("Your queue is empty."), 0, 60, (432 - WD), normal, muted);
 }
 static const char *const artist_pages[2] = {"Album artists", "Artists"}; /* D269 */
+static const char *const LIST_LOOKS[2] = {"List", "Covers"}; /* D446 */
+static const char *const COLUMN_NAMES[4] = {"Automatic", "2", "3", "4"};
 static const char *const album_orders[ALBUM_ORDERS] = {"Year, oldest first", "Year, newest first", "A to Z",
                                                       "Z to A",             "Artist, A to Z",     "Artist, Z to A",
                                                       "Recently added"}; /* D191, D288 */
@@ -5919,7 +6789,7 @@ static void picks_typed(void);
 #define PK_PLACES 10
 enum { PK_OPEN = PK_ACT, PK_ADDRESS, PK_SEARCH, PK_AGAIN, PK_PAIR_AGAIN, PK_FORGET, PK_SEND_PAGE, PK_SEND, PK_UNDO, PK_WHOLE, PK_ALL, PK_ROWS_AGAIN,
        PK_VIEW = PK_ACT + 100, PK_LIB = PK_ACT + 200 };
-enum { WS_OPEN = WS_ACT, WS_SWITCH, WS_NOW, WS_PAIR_YES, WS_PAIR_NO, WS_DISCONNECT, WS_RECONNECT, WS_FORGET, WS_COMPUTER = WS_ACT + 100 };
+enum { WS_OPEN = WS_ACT, WS_SWITCH, WS_NOW, WS_PAIR_YES, WS_PAIR_NO, WS_DISCONNECT, WS_RECONNECT, WS_FORGET, WS_DETAILS, WS_COMPUTER = WS_ACT + 100 };
 static int service_icon(int which);
 static const char *const SERVICE_TITLES[SERVICES];
 static void settings(void) {
@@ -6566,7 +7436,12 @@ static void music_settings(void) {
     if (lib->play_setting(PLAY_SHUFFLE_ALBUMS) >= 0) /* D407: the engine's, where it has it */
         grow(&g, IC_SHUFFLE, T("Shuffle albums"), T("Next album or folder plays at random."), END_SWITCH,
              lib->play_setting(PLAY_SHUFFLE_ALBUMS) == 1, NULL, A_PLAY_SWITCH, PLAY_SHUFFLE_ALBUMS);
+    if (lib->play_setting(PLAY_NEXT_IN_ORDER) >= 0) /* D450: the same, and never on with it */
+        grow(&g, IC_ALBUM, T("Next album in order"), T("At an album's end the next one, or the next folder in Files"), END_SWITCH,
+             lib->play_setting(PLAY_NEXT_IN_ORDER) == 1, NULL, A_PLAY_SWITCH, PLAY_NEXT_IN_ORDER);
     grow(&g, IC_PAUSE, T("Stay paused when skipping"), T("Next and previous don't start the music"), END_SWITCH, oasis.skip_stays_paused, NULL, A_SKIP_STAYS_PAUSED, 0);
+    grow(&g, IC_PLAY, T("Track opens Now Playing"), T("Off: the page stays when you tap a track to play it"), END_SWITCH, oasis.track_opens,
+         NULL, A_SKIP_STAYS_PAUSED, SWITCH_TRACK_OPENS); /* D443 */
     grow(&g, IC_PICTURE, T("Immersive Now Playing"), T("The art, the track and the controls. Tap the art for lyrics"), END_SWITCH,
          oasis.immersive, NULL, A_NEXT_BAR, NOW_IMMERSIVE); /* D174 */
     y = group_end(&g);
@@ -6590,7 +7465,17 @@ static void music_settings(void) {
     grow(&g, IC_MUSIC, T("Music page"), NULL, END_VALUE, false, oasis.music_tiles ? T("Tiles") : T("List"), A_PAGE, SET_MUSIC_PAGE);
     grow(&g, IC_ALBUM, T("Albums"), NULL, END_VALUE, false, T(album_orders[oasis.album_order]), A_PAGE, SET_ALBUMS);
     dropdown(&g, IC_ARTIST, T("Artists page"), artist_pages, 2, oasis.artists_all, DROP_ARTISTS_PAGE, A_PLAY_CHOICE); /* D269 */
+    dropdown(&g, IC_GRID, T("Show artists as"), LIST_LOOKS, 2, oasis.artists_covers, DROP_ARTISTS_AS, A_PLAY_CHOICE); /* D446: the page's button too */
+    grow(&g, IC_ARTIST, T("Artist page header"), oasis.artist_head ? T("A cover, the name, Play and Shuffle at the top") : T("The page as it was before"),
+         END_SWITCH, oasis.artist_head, NULL, A_SKIP_STAYS_PAUSED, SWITCH_ARTIST_HEAD); /* D447 */
+    dropdown(&g, IC_ALBUM, T("Albums on artist pages"), ARTIST_LOOK_NAMES, ARTIST_LOOKS, artist_look(), DROP_ARTIST_ALBUMS, A_FLOW_ARTIST);
+    grow(&g, IC_SLIDERS, T("Show this choice on artist pages"), T("List, Covers and " FLOW_LABEL " above the albums"), END_SWITCH, oasis.artist_choice, NULL,
+         A_SKIP_STAYS_PAUSED, SWITCH_ARTIST_CHOICE);
     grow(&g, IC_ARTIST, T("Album counts for artists"), NULL, END_SWITCH, oasis.artist_counts, NULL, A_ARTIST_COUNTS, 0);
+    grow(&g, IC_TIMER, T("Show track lengths"), T("In track lists, on album pages and in Up next"), END_SWITCH, oasis.track_lengths, NULL,
+         A_TRACK_NUMBERS, ROWS_SET_LENGTHS); /* D429 */
+    grow(&g, IC_LIST, T("Show numbers in Up next"), T("Each track's place in the queue"), END_SWITCH, oasis.queue_numbers, NULL,
+         A_TRACK_NUMBERS, ROWS_SET_QUEUE_NUMBERS);
     grow(&g, IC_SORT, T("Playlist order"), NULL, END_VALUE, false, T(playlist_orders[oasis.playlist_order]), A_PAGE,
          PLAYLIST_ORDER_PAGE);
     grow(&g, IC_FOLDER, T("Oasis's folders in Files"), T("Its library, sync record and backups on the card"), END_SWITCH,
@@ -6600,11 +7485,12 @@ static void music_settings(void) {
     y = group_end(&g);
     section(body, T(FLOW_HEADING), y); /* D190, D192, D259 */
     g = group(body, y + 28);
-    grow(&g, IC_FLOW, T(FLOW_LABEL " on artist pages"), NULL, END_SWITCH, oasis.flow_artist, NULL, A_FLOW_ARTIST, 0);
     grow(&g, IC_FLOW, T("Immersive " FLOW_LABEL), T("The covers alone: no names, letters or years"), END_SWITCH,
          oasis.flow_immersive, NULL, A_FLOW, FLOW_IMMERSIVE_SWITCH);
     grow(&g, IC_SLIDERS, T(FLOW_LABEL " slider"), T("Along the bottom, to move through the albums quickly"), END_SWITCH,
          oasis.flow_slider, NULL, A_FLOW, FLOW_SLIDER_SWITCH); /* D413 */
+    grow(&g, IC_PICTURE, T("Covers keep their shape"), T("One that isn't square is shown whole, not cut square"), END_SWITCH,
+         oasis.flow_own_shape, NULL, A_SKIP_STAYS_PAUSED, SWITCH_OWN_SHAPE); /* D449 */
     y = group_end(&g);
     section(body, T("AUDIOBOOKS AND PODCASTS"), y); /* D67, D68 */
     g = group(body, y + 28);
@@ -6625,6 +7511,9 @@ static void music_page_settings(void) {
 static void albums_settings(void) {
     Group g = group(body, 0);
     dropdown(&g, IC_ORDER, T("Album order"), album_orders, ALBUM_ORDERS, oasis.album_order, DROP_ALBUM_ORDER, A_ALBUM_ORDER);
+    dropdown(&g, IC_ALBUM, T("Albums"), LIST_LOOKS, 2, oasis.albums_covers, DROP_ALBUMS_AS, A_PLAY_CHOICE); /* D446 */
+    dropdown(&g, IC_GRID, T("Columns of covers"), COLUMN_NAMES, POCKET ? 3 : 4, oasis.cover_columns ? cover_columns() - 1 : 0, DROP_COLUMNS,
+             A_PLAY_CHOICE);
     grow(&g, IC_CALENDAR, T("Show year"), T("In album lists"), END_SWITCH, oasis.album_year, NULL, A_ALBUM_YEAR, 0);
     grow(&g, IC_ALBUM, T("Detailed album pages"), NULL, END_SWITCH, oasis.detailed, NULL, A_DETAIL, 0);
     if (oasis.detailed) /* only a detailed page has the line it is on */
@@ -6633,6 +7522,9 @@ static void albums_settings(void) {
     dropdown(&g, IC_GRID, T("Multi-disc albums"), disc_views, DISC_VIEWS, oasis.disc_view, DROP_DISCS, A_DISC_VIEW);
     group_end(&g);
 }
+/* How far a paused book or episode goes back as it plays again (D430), the choices every Oasis Core product has. */
+static const char *const REWINDS[4] = {"Off", "3 seconds", "5 seconds", "10 seconds"};
+static const int REWIND_SECONDS[4] = {0, 3, 5, 10};
 static const char *const skip_words[4] = {"10 seconds", "15 seconds", "30 seconds", "60 seconds"};
 static void books_settings(void) {
     Group g = group(body, 0);
@@ -6640,8 +7532,8 @@ static void books_settings(void) {
     int ahead = oasis.book_ahead == 10 ? 0 : oasis.book_ahead == 15 ? 1 : oasis.book_ahead == 60 ? 3 : 2;
     dropdown(&g, IC_SKIP_BACK, T("Skip back"), skip_words, 4, back, DROP_BOOK_BACK, A_BOOK_BACK);
     dropdown(&g, IC_SKIP_AHEAD, T("Skip ahead"), skip_words, 4, ahead, DROP_BOOK_AHEAD, A_BOOK_AHEAD);
-    grow(&g, IC_PLAY, T("Rewind after a pause"), T("Five seconds back as a paused book plays again"), END_SWITCH,
-         oasis.book_rewind, NULL, A_BOOK_REWIND, 0);
+    dropdown(&g, IC_PLAY, T("Rewind after a pause"), REWINDS, 4, nearest_choice(REWIND_SECONDS, 4, oasis.book_rewind), DROP_BOOK_REWIND,
+             A_BOOK_REWIND);
     group_end(&g);
 }
 /* Set apart from books': a sponsor skipped is not a sentence missed (D68). */
@@ -6651,8 +7543,8 @@ static void podcasts_settings(void) {
     int ahead = oasis.episode_ahead == 10 ? 0 : oasis.episode_ahead == 15 ? 1 : oasis.episode_ahead == 60 ? 3 : 2;
     dropdown(&g, IC_SKIP_BACK, T("Skip back"), skip_words, 4, back, DROP_EPISODE_BACK, A_EPISODE_BACK);
     dropdown(&g, IC_SKIP_AHEAD, T("Skip ahead"), skip_words, 4, ahead, DROP_EPISODE_AHEAD, A_EPISODE_AHEAD);
-    grow(&g, IC_PLAY, T("Rewind after a pause"), T("Five seconds back as a paused episode plays again"), END_SWITCH,
-         oasis.episode_rewind, NULL, A_EPISODE_REWIND, 0);
+    dropdown(&g, IC_PLAY, T("Rewind after a pause"), REWINDS, 4, nearest_choice(REWIND_SECONDS, 4, oasis.episode_rewind),
+             DROP_EPISODE_REWIND, A_EPISODE_REWIND);
     group_end(&g);
 }
 /* ---- Library scan (D60): the whole card from scratch, chosen folders read
@@ -7942,7 +8834,7 @@ static lv_obj_t *files_more; /* "N more in this folder are not listed.", under t
  * looked up and covers bound only while the list is at rest, a few a frame, and held only for rows near the screen, so
  * a long folder never holds more than FILES_COVERS_MAX of the cache's covers. */
 #define FILES_ALBUM_UNKNOWN (-2)
-#define FILES_ART 40
+#define FILES_ART ROW_ART /* the track lists' cover (D438); 40 before, an icon's size (D406) */
 #define FILES_REST_MS 150
 #define FILES_LOOKUPS 4
 #define FILES_LOOKUP_BUDGET_MS 8
@@ -8449,6 +9341,41 @@ static bool files_covers_rest(bool covers_came) {
     }
     return drawn;
 }
+/* Files' rows as a track list's (D438): its height apart, its cover's size and place, the name in its bold type as Long
+ * names cuts a track's (two lines on Wrap where they fit, else one: its start, an ellipsis and its end), and the file's
+ * size under it in the small type. A folder's name alone, in the middle, and a chevron at the right. Where there is no
+ * cover, the file's kind as an icon on a tile of the cover's size. On Wrap the rows grow alike where two lines of a name
+ * and the line under it have not the room, as a track list's do (D429). Before, they were Settings' rows (D82): the name
+ * in the regular type over as many lines as it took, and the cover 40 px, small on the RS2 II beside an album's tracks. */
+static int files_pitch(void) {
+    int pitch = ROW_H, need = 2 * lv_font_get_line_height(bold) + lv_font_get_line_height(small);
+    if (oasis.long_names == NAMES_WRAP && pitch - 6 < need)
+        pitch = need + 6;
+    return pitch;
+}
+static int files_art_y(int row_h) { return COMPACT || files_pitch() != ROW_H ? (row_h - ROW_ART) / 2 : 8; }
+static lv_obj_t *files_list_row(Group *g, int icon, const char *title, const char *sub, bool chevron, int v) {
+    int pitch = files_pitch(), row_h = pitch - 6, width = 432 - WD;
+    int text_x = COMPACT ? ROW_ART + 16 : 80, end = chevron || files_ticking() ? 52 : 16, name_w = width - text_x - end;
+    lv_obj_t *row = quiet(button(g->card, "", 0, g->y, width, row_h, A_FILE_OPEN, v));
+    lv_obj_set_style_radius(row, R_SMALL, 0);
+    lv_obj_t *tile = box(row, 0, files_art_y(row_h), ROW_ART, ROW_ART, soft);
+    lv_obj_set_clickable(tile, false);
+    small_icon(tile, icon, (ROW_ART - 24) / 2, (ROW_ART - 24) / 2, accent);
+    int title_h = lv_font_get_line_height(bold), sub_h = lv_font_get_line_height(small), room = row_h - (sub[0] ? sub_h : 0);
+    char name[NAME_BYTES];
+    int lines = name_cut(title, bold, name_w, oasis.long_names == NAMES_WRAP && 2 * title_h <= room + 2 ? 2 : 1, name, sizeof(name));
+    bool usual = pitch == ROW_H && !POCKET && lines == 1; /* where a track row's two lines have always been */
+    int y = usual ? (sub[0] ? 13 : 28) : (row_h - lines * title_h - (sub[0] ? sub_h : 0)) / 2;
+    lv_obj_t *l = label(row, name, text_x, y, name_w, bold, ink);
+    lv_obj_set_height(l, lines * title_h);
+    if (sub[0])
+        label(row, sub, text_x, usual ? (COMPACT ? (row_h - title_h - sub_h) / 2 + title_h : 46) : y + lines * title_h, name_w, small, muted);
+    if (chevron)
+        small_icon(row, IC_CHEVRON, width - 40, (row_h - 24) / 2, faint);
+    g->y += pitch;
+    return row;
+}
 static void files_row(int i) {
     const FileEntry *e = &files_list.entries[i];
     int kind = e->dir ? FILE_OTHER : files_kind(e->name);
@@ -8465,13 +9392,13 @@ static void files_row(int i) {
             snprintf(sub, sizeof(sub), "%s", T("Cannot be read"));
     }
     bool ticking = files_ticking();
-    int top = files_group.y;
-    lv_obj_t *row = grow(&files_group, ticking ? UNDER_ICON : icon, strcmp(e->name, FILES_SECOND) ? e->name : T("Second card"), e->dir ? NULL : sub,
-                         e->dir && !ticking ? END_CHEVRON : END_NONE, false, NULL, A_FILE_OPEN, i);
+    int top = files_group.y, row_h = files_pitch() - 6;
+    lv_obj_t *row = files_list_row(&files_group, icon, strcmp(e->name, FILES_SECOND) ? e->name : T("Second card"), e->dir ? "" : sub,
+                                   e->dir && !ticking, i);
     lv_obj_add_event_cb(row, files_hold, LV_EVENT_LONG_PRESSED, (void *)(uintptr_t)i); /* D229 */
-    if (ticking && files_ticks.boxes && i < files_ticks.count) { /* D358 */
+    if (ticking && files_ticks.boxes && i < files_ticks.count) { /* D358; at the right, where a track list's are (D438) */
         bool on = files_ticks.bits[i];
-        files_ticks.boxes[i] = small_icon(row, on ? IC_BOX_CHECK : IC_BOX, 20, (files_group.y - top - 24) / 2, on ? accent : muted);
+        files_ticks.boxes[i] = small_icon(row, on ? IC_BOX_CHECK : IC_BOX, (432 - WD) - 46, (row_h - 24) / 2, on ? accent : muted);
     }
     if (i < files_art.count) { /* D406: a song's or a folder's cover goes over its icon, once there is one */
         files_art.row[i] = row;
@@ -8479,7 +9406,7 @@ static void files_row(int i) {
         files_art.height[i] = files_group.y - top;
         if (!ticking && (e->dir || kind == FILE_AUDIO)) {
             lv_obj_t *tile = lv_image_create(row);
-            lv_obj_set_pos(tile, 12, (files_group.y - top - FILES_ART) / 2);
+            lv_obj_set_pos(tile, 0, files_art_y(row_h));
             lv_obj_set_size(tile, FILES_ART, FILES_ART);
             lv_obj_set_clickable(tile, false);
             lv_obj_set_hidden(tile, true);
@@ -8487,13 +9414,8 @@ static void files_row(int i) {
         }
     }
 }
-/* The rows not built yet, at the height each has on one line: 64 for a folder, 76 for a file with its size under it. */
-static int files_rest(void) {
-    int rest = 0;
-    for (int i = files_built; i < files_list.count; i++)
-        rest += files_list.entries[i].dir ? 64 : 76;
-    return rest;
-}
+/* The rows not built yet: every row the same height, as a track list's (D438). */
+static int files_rest(void) { return (files_list.count - files_built) * files_pitch(); }
 /* The card as tall as the rows built and the room the rest will want. A name too long for one line wraps and its row
  * grows (grow, D184), so a card sized at the start cut a wrapped row at its foot, the folder "2018-04-20 - Eat the
  * Elephant" on the RS2 II with Larger text (D348). Once every row is built the card fits them exactly. */
@@ -8579,10 +9501,10 @@ static void files_page(void) {
         label(body, read ? T("Nothing here") : T("This folder cannot be read"), 4, 12, (428 - WD), normal, muted);
         return;
     }
-    int height = 8;
-    for (int i = 0; i < files_list.count; i++)
-        height += files_list.entries[i].dir ? 64 : 76;
+    int height = 8 + files_list.count * files_pitch();
     files_group = group(body, 0);
+    lv_obj_set_style_bg_opa(files_group.card, LV_OPA_TRANSP, 0); /* no card: rows as a track list's (D438) */
+    lv_obj_set_style_outline_width(files_group.card, 0, 0);
     lv_obj_set_height(files_group.card, height);
     if (files_list.skipped) {
         char words[80];
@@ -8663,9 +9585,12 @@ static void files_open(int i) {
                     place = count;
                 names[count++] = files_list.entries[f].name;
             }
-        if (!lib->file_play(folder, names, count, place))
-            tell(T("That cannot play right now"));
+        bool plays = lib->file_play(folder, names, count, place);
         free(names);
+        if (plays)
+            track_tapped();
+        else
+            tell(T("That cannot play right now"));
     } else if (kind == FILE_TEXT || kind == FILE_IMAGE) {
         snprintf(files_open_path, sizeof(files_open_path), "%s/%s", folder, e->name);
         navigate(kind == FILE_TEXT ? FILE_WORDS : FILE_PICTURE, 0);
@@ -9444,6 +10369,8 @@ static void display_settings(void) {
          END_SWITCH, oasis.theme_auto, NULL, A_DAY, THEMES); /* D282 */
     grow(&g, IC_ALBUM, T("Album color"), T("Color from the album playing"), END_SWITCH, oasis.album_color, NULL,
          A_ALBUM_COLOR, 0);
+    grow(&g, IC_ALBUM, T("Album color behind pages"), T("In lists and on albums and artists"), END_SWITCH, oasis.color_pages, NULL,
+         A_SKIP_STAYS_PAUSED, SWITCH_COLOR_PAGES); /* D444 */
     grow(&g, IC_VOLUME, T("Volume in the status bar"), T("On the left"), END_SWITCH, oasis.status_volume, NULL,
          A_STATUS_VOLUME, 0);
     grow(&g, IC_TIMER, T("Time in the status bar"), /* none shown until the clock is set (D271) */
@@ -9483,6 +10410,8 @@ static void display_settings(void) {
             grow(&g, IC_INFO, T("Boot logo"), NULL, END_VALUE, false,
                  !logo[0] ? T("Standard") : !strcmp(logo, LIB_BOOT_LOGO_OASIS) ? T(LIB_BOOT_LOGO_OASIS) : logo, A_LOGO_PAGE, 0);
     }
+    grow(&g, IC_PAGE, T("Hide bars while scrolling"), T("The heading and the player bar, in lists of music"), END_SWITCH, oasis.hide_bars, NULL,
+         A_SKIP_STAYS_PAUSED, SWITCH_HIDE_BARS); /* D448 */
     grow(&g, IC_FLIP, T("Vertical flip (180°)"), T("The picture and the touch turn over"), END_SWITCH, oasis.flipped, NULL,
          A_FLIP, 0);
     y = group_end(&g);
@@ -9490,6 +10419,9 @@ static void display_settings(void) {
     g = group(body, y + 28);
     grow(&g, IC_PAGE, T("Larger text"), T("A step up for every size of type"), END_SWITCH, oasis.large_text, NULL,
          A_LARGE_TEXT, 0);
+    drop_base = ROWS_SET_NAMES; /* A_TRACK_NUMBERS's values past its switches */
+    dropdown(&g, IC_LIST, T("Long names"), NAME_LOOK_NAMES, NAME_LOOKS, oasis.long_names, DROP_LONG_NAMES, A_TRACK_NUMBERS); /* D429 */
+    drop_base = 0;
     grow(&g, IC_PLAYER, T("Larger controls"), T("Bigger buttons and seek bar on Now Playing"), END_SWITCH,
          oasis.large_controls, NULL, A_LARGE_CONTROLS, 0);
     grow(&g, IC_MOTION, T("Reduced motion"), T("Pages change without sliding"), END_SWITCH, oasis.reduced_motion,
@@ -10238,7 +11170,12 @@ static void signal_path_page(void) {
     const char *title;
     char artist[160];
     now_playing(&title, artist, sizeof(artist));
-    lib->format(words, sizeof(words));
+    now_format(words, sizeof(words), false);
+    char *mqa = strstr(words, "MQA \xC2\xB7 "); /* two lines where one has no room: after MQA, not inside "24-bit" */
+    if (mqa && !fitting(words, normal, NULL, 346 - WD)) {
+        mqa[3] = '\n';
+        memmove(mqa + 4, mqa + 7, strlen(mqa + 7) + 1);
+    }
     grow(&g, IC_FILE, words[0] ? words : T("Format not known yet"), title, END_NONE, false, NULL, 0, 0);
     int y = group_end(&g);
     /* What changes it, on the way */
@@ -10816,6 +11753,7 @@ static void search_page(void) {
     if (search_text[0])
         icon_button(field, IC_CLOSE, POCKET ? fw - clear : (376 - WD), POCKET ? 0 : 2, clear, clear, A_SEARCH_CLEAR, 0, muted);
     search_results = box(body, 0, POCKET ? fh + 4 : 76, fw, 8, bg);
+    lv_obj_set_style_bg_opa(search_results, LV_OPA_TRANSP, 0); /* the page's own shows (D444) */
     search_results_fill();
 }
 /* What the text finds, built into the results container (redone on its own
@@ -11417,7 +12355,9 @@ static int context_rows(void) {
         }
         return 3 + !context_book_finished + (context_book_started || context_book_finished);
     }
-    return (context.type == ITEM_TRACK      ? 5 /* with Rating, D290 */ + (context_list >= 0) + (context.id == lib->now_track())
+    int place = queue_context(), n = lib->queue_count();
+    return (context.type == ITEM_TRACK      ? 5 /* with Rating, D290 */ + (context_list >= 0) + (context.id == lib->now_track()) +
+                                             (place < 0 ? 0 : (place > 0) + (place + 1 < n) + (place != lib->queue_current())) /* D435 */
             : context.type == ITEM_PLAYLIST ? 6 /* with Playlist cover (D267) */
                                             : 2) +
            context_pickable() /* Select (D155) */ + random_album_offered();
@@ -12243,7 +13183,15 @@ static void modal_ui(void) {
         action_tile(T("Play next"), IC_PLAY_NEXT, 20, A_ENQUEUE_NEXT);
         action_tile(T("Add to queue"), IC_ADD_QUEUE, 168 - SW / 3, A_ENQUEUE_END);
         action_tile(oasis.large_text ? T("To playlist") : T("Add to playlist"), IC_ADD_PLAYLIST, 316 - 2 * SW / 3, A_PICK_PLAYLIST);
-        int y = 212;
+        int y = 212, place = queue_context();
+        if (place >= 0) { /* held in Up next: its own lines first (D435); never Remove for the one playing (D429) */
+            if (place > 0)
+                menu_item(T("Move earlier"), IC_UP, y, A_QUEUE_UP, place), y += 58;
+            if (place + 1 < lib->queue_count())
+                menu_item(T("Move later"), IC_DOWN, y, A_QUEUE_DOWN, place), y += 58;
+            if (place != lib->queue_current())
+                menu_item(T("Remove from Up next"), IC_TRASH, y, A_QUEUE_REMOVE, place), y += 58;
+        }
         menu_item(track ? T("View album") : T("Open"), track ? IC_ALBUM : IC_CHEVRON, y, A_VIEW, 0);
         if (random_album_offered()) /* D407: A_PLAY_SHUFFLED's 2, as the action byte is full */
             menu_item(T("Play a random album"), IC_SHUFFLE, y += 58, A_PLAY_SHUFFLED, 2);
@@ -12652,7 +13600,8 @@ static void modal_ui(void) {
     } else if (modal == QUEUE_CONTEXT) {
         menu_item(T("Move earlier"), IC_UP, 100, A_QUEUE_UP, queue_selection);
         menu_item(T("Move later"), IC_DOWN, 158, A_QUEUE_DOWN, queue_selection);
-        menu_item(T("Remove from queue"), IC_TRASH, 216, A_QUEUE_REMOVE, queue_selection);
+        if (queue_selection != lib->queue_current()) /* the engine never takes out the one playing (D429) */
+            menu_item(T("Remove from Up next"), IC_TRASH, 216, A_QUEUE_REMOVE, queue_selection);
     } else {
         menu_item(oasis.home_player ? T("Remove Home player") : T("Pin player to Home"), IC_PLAYER, 100, A_HOME_PLAYER, 0);
         menu_item(T("Browse albums"), IC_ALBUM, 158, A_NAV, NAV_ALBUMS);
@@ -12772,7 +13721,7 @@ static const char *heading(void) {
     case MUSIC:
         return T("Music");
     case ALBUMS:
-        return route.id < 0 ? T("Albums") : item_name((Item){ITEM_ARTIST, route.id});
+        return route.id < 0 ? T("Albums") : artist_headed() ? "" : item_name((Item){ITEM_ARTIST, route.id});
     case ARTISTS:
         return T("Artists");
     case ALBUM:
@@ -12837,6 +13786,8 @@ static const char *heading(void) {
         return T("Wi-Fi sync");
     case WIFI_SYNC_COMPUTER:
         return ws_target_name;
+    case WIFI_SYNC_DETAILS:
+        return T("Sync details");
     case PICK_PAGE:
     case PICK_LIBRARY:
     case PICK_SEND:
@@ -13105,6 +14056,10 @@ static void build_screen(bool activate) {
         files_ticks_end(); /* D358: as the library's */
     int scroll = body && old_page == route.page && old_id == route.id ? lv_obj_get_scroll_y(body)
                                                                       : route.scroll;
+    /* The bars folded away stay so on the page drawn again, unless something now keeps them there (D448). */
+    int folded = activate && body && old_page == route.page && old_id == route.id ? bars.fold : 0;
+    if (activate)
+        memset(&bars, 0, sizeof(bars));
     memset(&big, 0, sizeof(big));
     player_art = player_chip = player_chip_text = NULL;
     progress_slider = NULL;
@@ -13127,8 +14082,8 @@ static void build_screen(bool activate) {
     }
     colors();
     use_fonts(oasis.large_text);
-    lib->book_settings(oasis.book_speed, oasis.book_rewind ? 5 : 0); /* D67 */
-    lib->episode_settings(oasis.episode_speed, oasis.episode_rewind ? 5 : 0); /* D68 */
+    lib->book_settings(oasis.book_speed, oasis.book_rewind); /* D67 */
+    lib->episode_settings(oasis.episode_speed, oasis.episode_rewind); /* D68 */
     lv_obj_t *previous = root;
     if (activate) {
         clear_back_hint();
@@ -13155,6 +14110,17 @@ static void build_screen(bool activate) {
      * down from it, opens the pull-down as the status line does. */
     lv_obj_t *status = button(root, "", 0, 0, POCKET || oasis_by_itself ? SCREEN_W : (392 - SW), POCKET ? HEAD_H : 34, A_SHADE, 0);
     quiet_header(status);
+    heading_box = root;
+    if (activate && bars_may()) { /* in a box cut at the status line's foot, which it slides up behind (D448) */
+        int foot = bars_status();
+        lv_obj_t *cut = box(root, 0, foot, SCREEN_W, HEAD_H - foot, bg);
+        lv_obj_set_style_bg_opa(cut, LV_OPA_TRANSP, 0);
+        lv_obj_set_clickable(cut, false);
+        bars.head = heading_box = box(cut, 0, -foot, SCREEN_W, HEAD_H, bg);
+        lv_obj_set_style_bg_opa(heading_box, LV_OPA_TRANSP, 0);
+        lv_obj_set_clickable(heading_box, false);
+        bars.status = status;
+    }
     /* From the left: the volume, any tag, the radios. In the middle: the time, with the pull-down's handle by it;
      * with no time, the handle alone, as it was (D146). On Pocket the time at the right, before the battery. */
     bool volume_on = oasis.status_volume && status_volume >= 0, time_on = oasis.status_time;
@@ -13238,40 +14204,42 @@ static void build_screen(bool activate) {
         battery_show();
     }
     if (route.page != HOME && !immersive_page && !pocket_page)
-        header_button(root, "<", IC_BACK, 6, 44, A_BACK, 0, false);
+        header_button(heading_box, "<", IC_BACK, 6, 44, A_BACK, 0, false);
     if (route.page == PLAYER) { /* the music is the heading: only Back, its words and the track's menu (D38) */
         if (lib->now_track() >= 0 && !immersive_page && !pocket_page) {
             BookNow header_book;
             lib->book_now(&header_book);
             if (header_book.book < 0 && header_book.episode < 0) /* D81 */
-                header_button(root, T("Lyrics"), IC_LYRICS, (364 - SW), 44, A_LYRICS, 0, false);
-            header_button(root, "...", IC_MORE, (416 - SW), 44, A_CONTEXT, packed((Item){ITEM_TRACK, lib->now_track()}), false);
+                header_button(heading_box, T("Lyrics"), IC_LYRICS, (364 - SW), 44, A_LYRICS, 0, false);
+            header_button(heading_box, "...", IC_MORE, (416 - SW), 44, A_CONTEXT, packed((Item){ITEM_TRACK, lib->now_track()}), false);
             if (!POCKET && header_book.book < 0 && header_book.episode < 0 && lib->queue_count() > 1) { /* D105 */
                 char place[32];
                 say(place, sizeof(place), T("%d of %d"), lib->queue_current() + 1, lib->queue_count());
-                lv_obj_t *where = label(root, place, 120, (COMPACT ? 58 : 70) - lv_font_get_line_height(small) / 2, (240 - SW), small, ink); /* on the album's color */
+                lv_obj_t *where = label(heading_box, place, 120, (COMPACT ? 58 : 70) - lv_font_get_line_height(small) / 2, (240 - SW), small, ink); /* on the album's color */
                 lv_obj_set_style_text_align(where, LV_TEXT_ALIGN_CENTER, 0);
             }
         }
     } else if (route.page == HOME && POCKET) { /* the mark alone, in the heading's line (D257) */
-        label(root, "oasis", 12, (HEAD_H - lv_font_get_line_height(title_font)) / 2, 100, title_font, ink);
+        label(heading_box, "oasis", 12, (HEAD_H - lv_font_get_line_height(title_font)) / 2, 100, title_font, ink);
     } else if (route.page == HOME) {
-        lv_obj_t *mark = label(root, "oasis", 24, COMPACT ? 43 : 50, 100, title_font, ink);
+        lv_obj_t *mark = label(heading_box, "oasis", 24, COMPACT ? 43 : 50, 100, title_font, ink);
         lv_obj_set_width(mark, LV_SIZE_CONTENT);
         lv_obj_update_layout(mark);
-        lv_obj_t *core = SW && home_is_wall() ? NULL : label(root, T("CORE"), 24 + lv_obj_get_width(mark) + 8, (COMPACT ? 43 : 50) + lv_font_get_line_height(title_font) -
+        lv_obj_t *core = SW && home_is_wall() ? NULL : label(heading_box, T("CORE"), 24 + lv_obj_get_width(mark) + 8, (COMPACT ? 43 : 50) + lv_font_get_line_height(title_font) -
                                                                          lv_font_get_line_height(tiny) - 4,
                                80, tiny, muted);
         if (core) /* none beside the wall's Search on a narrower screen (D175) */
             lv_obj_set_style_text_letter_space(core, 3, 0);
     } else {
         const char *head = heading();
-        bool one_button = route.page == PLAYLISTS || route.page == MUSIC || route.page == ALBUMS || route.page == PLAYLIST;
+        bool one_button = route.page == PLAYLISTS || route.page == MUSIC || route.page == ALBUMS || route.page == PLAYLIST ||
+                          route.page == ARTISTS || route.page == ALL_ARTISTS || route.page == RECENTLY_ADDED ||
+                          (route.page == QUEUE && lib->queue_count() > 0); /* on Pocket its button ran over the title (D429) */
         int head_w = one_button ? (290 - SW) : (350 - SW);
         /* At 320 wide (the M1 Plus, the F28) a page with one button kept 480's 62 px before it, which left an artist's
          * name 130 px ("The Afghan Wh..."): the heading runs to 8 px before the button there (D304). A playlist's
          * page has two. */
-        if (SW >= 160 && !POCKET && one_button && route.page != PLAYLIST)
+        if (SW >= 160 && !POCKET && one_button && route.page != PLAYLIST && route.page != QUEUE)
             head_w = (416 - SW) - (COMPACT ? 60 : 64) - 8;
         if (POCKET) /* beside Back, to the page's buttons or the status (D257) */
             head_w = pocket_status_left() - 4 - (one_button ? (route.page == PLAYLIST ? 2 : 1) * 40 + 4 : 0) - 40;
@@ -13282,22 +14250,22 @@ static void build_screen(bool activate) {
             lv_text_get_size(&one, head, f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
             int lh = lv_font_get_line_height(f);
             if (f == caption && one.x > head_w)
-                two_lines(label(root, head, 40, (HEAD_H - 2 * lh) / 2, head_w, f, ink), f);
+                two_lines(label(heading_box, head, 40, (HEAD_H - 2 * lh) / 2, head_w, f, ink), f);
             else
-                label(root, head, 40, (HEAD_H - lh) / 2, head_w, f, ink);
+                label(heading_box, head, 40, (HEAD_H - lh) / 2, head_w, f, ink);
         } else
-            label(root, head, COMPACT ? 60 : 64, (COMPACT ? 44 : 52) + (lv_font_get_line_height(title_font) - lv_font_get_line_height(f)) / 2, head_w, f, ink);
+            label(heading_box, head, COMPACT ? 60 : 64, (COMPACT ? 44 : 52) + (lv_font_get_line_height(title_font) - lv_font_get_line_height(f)) / 2, head_w, f, ink);
     }
     if (route.page == HOME) /* Customize Home is in Settings */
-        header_button(root, T("Search"), IC_SEARCH, home_is_wall() && !POCKET ? WALL_X - 62 : (416 - SW), 44, A_SEARCH, 0, true); /* off the covers (D102); Pocket's wall has the heading to itself (D257) */
+        header_button(heading_box, T("Search"), IC_SEARCH, home_is_wall() && !POCKET ? WALL_X - 62 : (416 - SW), 44, A_SEARCH, 0, true); /* off the covers (D102); Pocket's wall has the heading to itself (D257) */
     else if (route.page == MUSIC)
-        header_button(root, T("Music settings"), IC_SLIDERS, (416 - SW), 44, A_PAGE, SET_MUSIC, true);
+        header_button(heading_box, T("Music settings"), IC_SLIDERS, (416 - SW), 44, A_PAGE, SET_MUSIC, true);
     else if (route.page == PLAYLISTS)
-        header_button(root, T("Playlist order"), IC_SORT, (416 - SW), 44, A_PAGE, PLAYLIST_ORDER_PAGE, true);
+        header_button(heading_box, T("Playlist order"), IC_SORT, (416 - SW), 44, A_PAGE, PLAYLIST_ORDER_PAGE, true);
     else if (route.page == PLAYLIST)
     {
         bool editing = editing_list == route.id;
-        lv_obj_t *b = header_button(root, editing ? T("Done") : T("Edit"), editing ? IC_CHECK : IC_EDIT, (416 - SW), 44,
+        lv_obj_t *b = header_button(heading_box, editing ? T("Done") : T("Edit"), editing ? IC_CHECK : IC_EDIT, (416 - SW), 44,
                                     A_EDIT_PLAYLIST, route.id, true);
         if (editing) { /* the way out of editing, in the accent so it is found at once */
             lv_obj_set_style_bg_color(b, lv_color_hex(accent), 0);
@@ -13306,9 +14274,15 @@ static void build_screen(bool activate) {
         }
     }
     else if (route.page == ALBUMS && route.id >= 0)
-        header_button(root, "...", IC_MORE, (416 - SW), 44, A_CONTEXT, packed((Item){ITEM_ARTIST, route.id}), true);
-    else if (route.page == QUEUE && lib->queue_count() > 0) /* D285 */
-        header_button(root, T("Save as playlist"), IC_ADD_PLAYLIST, (416 - SW), 44, A_NEW_PLAYLIST, 1, true); /* D285 */
+        header_button(heading_box, "...", IC_MORE, (416 - SW), 44, A_CONTEXT, packed((Item){ITEM_ARTIST, route.id}), true);
+    else if (route.page == ALBUMS || route.page == RECENTLY_ADDED || route.page == ARTISTS || route.page == ALL_ARTISTS) { /* D446 */
+        bool artists = route.page == ARTISTS || route.page == ALL_ARTISTS, covers = artists ? oasis.artists_covers : oasis.albums_covers;
+        header_button(heading_box, covers ? T("List") : T("Covers"), covers ? IC_LIST : IC_GRID, (416 - SW), 44, A_SKIP_STAYS_PAUSED,
+                      artists ? SWITCH_ARTISTS_COVERS : SWITCH_ALBUMS_COVERS, true);
+    }
+    else if (route.page == QUEUE && lib->queue_count() > 0) {
+        header_button(heading_box, T("Save as playlist"), IC_ADD_PLAYLIST, (416 - SW), 44, A_NEW_PLAYLIST, 1, true); /* D285 */
+    }
     bool ticked_page = ticking() || files_ticking();
     int body_top = immersive_page ? IMMERSIVE_TOP : HEAD_H;
     if (pocket_page) /* the whole screen, nothing to scroll */
@@ -13631,6 +14605,10 @@ static void build_screen(bool activate) {
         if (oasis_wifisync)
             wifisync_computer_page();
         break;
+    case WIFI_SYNC_DETAILS:
+        if (oasis_wifisync)
+            wifisync_details_page();
+        break;
     case PICK_PAGE:
         if (oasis_shared)
             pick_page();
@@ -13673,6 +14651,8 @@ static void build_screen(bool activate) {
     if (ticked_page && !ticking()) /* let go as the rows were built: the mini player's room again */
         lv_obj_set_height(body, bar_on_page(route.page) ? MINI_PLAYER_Y - 8 - HEAD_H : SCREEN_H - HEAD_H);
     bottom();
+    if (oasis.color_pages && !album_color_known && album_color_of >= 0 && browsing_page() && !bar_on_page(route.page))
+        lv_obj_set_hidden(cover(root, album_color_of, 0, 0, ROW_ART), true); /* no bar to learn its color from (D444) */
     album_color_apply();
     if (activate)
         modal_ui();
@@ -13691,6 +14671,19 @@ static void build_screen(bool activate) {
         icon_tile(n, notice_icon, 16, 18);
         bool two = notice_sub[0] != 0;
         lv_obj_t *words = label(n, notice, 70, two ? 12 : (76 - lv_font_get_line_height(normal)) / 2, (346 - WD), normal, ink);
+        if (undo.on) { /* the track taken out of Up next, offered back (D429) */
+            int undo_w = text_width(T("Undo"), bold) + 32, room = (432 - WD) - undo_w - 4 - 70 - 2;
+            lv_obj_t *back = quiet(button(n, "", (432 - WD) - undo_w - 4, 8, undo_w, 60, A_QUEUE_MENU, QUEUE_UNDO));
+            lv_obj_t *word = label(back, T("Undo"), 0, (60 - lv_font_get_line_height(bold)) / 2, undo_w, bold, accent);
+            lv_obj_set_style_text_align(word, LV_TEXT_ALIGN_CENTER, 0);
+            lv_font_t *f = fitting_any(notice, normal, small, room);
+            lv_obj_set_style_text_font(words, f, 0);
+            lv_obj_set_width(words, room);
+            lv_label_set_long_mode(words, LV_LABEL_LONG_WRAP);
+            lv_obj_set_height(words, LV_SIZE_CONTENT);
+            lv_obj_update_layout(words);
+            lv_obj_set_y(words, (76 - lv_obj_get_height(words)) / 2);
+        }
         if (two) {
             /* A size down below 360 wide where it needs it (D209). */
             lv_font_t *sub = WD > 120 ? fitting(notice_sub, small, tiny, 346 - WD) : small;
@@ -13728,17 +14721,29 @@ static void build_screen(bool activate) {
         files_art_free(&files_art_retired);
     if (activate && !flow.image && flow.owner != -2)
         flow_close();
-    /* Up next opens at the track that is playing. */
-    if (route.page == QUEUE && rows.on && !scroll && lib->queue_current() > 2)
-        scroll = rows.top + (lib->queue_current() - 1) * ROW_H;
+    /* Up next opens at the track that is playing; drawn again, as when a row is taken out, it stays where it was (D429). */
+    if (route.page == QUEUE && old_page != QUEUE && rows.on && !scroll && lib->queue_current() > 2)
+        scroll = rows.top + (lib->queue_current() - 1) * rows.pitch;
     /* And the places at the one chosen. */
     if (route.page == CLOCK_PLACE_PAGE && rows.on && !scroll && old_page != CLOCK_PLACE_PAGE && place_chosen > 2)
         scroll = row_y(place_chosen) - 3 * rows.pitch;
+    if (activate && rows_first >= 0) {
+        if (rows.on && rows_first < rows.count)
+            scroll = rows_first < rows.columns ? 0 : row_y(rows_first);
+        rows_first = -1;
+    }
     label_building = NULL;
     if (label_refresh_cb)
         label_release(root, lv_display_get_default());
+    if (bars.head && activate) {
+        lv_obj_add_event_cb(body, bars_scrolled, LV_EVENT_SCROLL, NULL);
+        if (folded)
+            bars_lay(folded);
+    } else if (folded) /* shown again: what was on screen stays where it was */
+        scroll += bars_up(folded);
     lv_obj_update_layout(body);
     lv_obj_scroll_to_y(body, scroll, LV_ANIM_OFF);
+    bars_note();
     rows_place();
     old_page = route.page;
     old_id = route.id;
@@ -13794,6 +14799,8 @@ static lv_draw_buf_t *snapshot_route(Route r) {
     Reorder saved_reorders[REORDERS]; /* and the rows a finger can lift */
     memcpy(saved_reorders, reorders, sizeof(reorders));
     __typeof__(lifted) saved_lifted = lifted;
+    __typeof__(swipe) saved_swipe = swipe;
+    int saved_key_lift = key_lift;
     lv_indev_t *saved_strip_input = strip_input;
     /* So are whatever its page points the globals at (the keyboard, the
      * search field and results, the mini player's progress, sliders' values). */
@@ -13837,6 +14844,8 @@ static lv_draw_buf_t *snapshot_route(Route r) {
     release_covers(shown, saved_shown, &shown_count);
     release_covers(result_shown, saved_results, &result_shown_count);
     rows = saved_rows;
+    swipe = saved_swipe;
+    key_lift = saved_key_lift;
     pl = saved_pl;
     strip_slot = saved_strip_slot;
     strip_input = saved_strip_input;
@@ -13923,7 +14932,7 @@ static bool move_slide(int x) {
          * which has none either: held still there, the keyboard's foot stayed on
          * the screen while the rest of it went (D151). */
         bool fixed_player =
-            bar_on_page(route.page) && !keyboard_up() && bar_on_page(history[depth - 1].page);
+            bar_on_page(route.page) && !keyboard_up() && bar_on_page(history[depth - 1].page) && !bars.fold; /* D448 */
         slide_layer = box(lv_layer_top(), 0, 32, SCREEN_W, fixed_player ? MINI_PLAYER_Y - 32 : SCREEN_H - 32, bg);
         lv_obj_set_clickable(slide_layer, false);
         lv_obj_t *rear = lv_image_create(slide_layer);
@@ -14197,6 +15206,7 @@ static void action(int a, int v) {
         }
         if (route.page == PLAYLIST)
             editing_list = -1;
+        name_rested = -1;
         modal = NONE;
         drop_open = DROP_NONE;
         if (depth)
@@ -14231,7 +15241,7 @@ static void action(int a, int v) {
         if (unpack(v).type == ITEM_GENRE) /* nothing to do with one but open it */
             break;
         context = unpack(v);
-        context_list = context_place = context_row = -1;
+        context_list = context_place = context_row = context_queue = -1;
         modal = CONTEXT;
         break;
     case A_PLAY: {
@@ -14245,7 +15255,16 @@ static void action(int a, int v) {
             if (shuffle)
                 lib->set_modes(false, repeat);
         }
-        bool ok = route.page == ALBUM      ? lib->play_list(LIST_ALBUM_TRACKS, route.id, from)
+        bool artist = route.page == ALBUMS && route.id >= 0 && v < 0; /* their page's Play (D447) */
+        if (artist) {
+            bool shuffle;
+            int repeat;
+            lib->modes(&shuffle, &repeat);
+            if (shuffle)
+                lib->set_modes(false, repeat);
+        }
+        bool ok = artist                   ? lib->play((Item){ITEM_ARTIST, route.id}, 0)
+                  : route.page == ALBUM    ? lib->play_list(LIST_ALBUM_TRACKS, route.id, from)
                   : route.page == PLAYLIST ? lib->play_list(LIST_PLAYLIST_TRACKS, route.id, from)
                   : route.page == FAVORITES ? lib->play_list(LIST_FAVORITES, -1, from)
                   : route.page == MOST_PLAYED ? lib->play_list(LIST_MOST_PLAYED, -1, from)
@@ -14256,7 +15275,10 @@ static void action(int a, int v) {
             tell(T("Could not start playback"));
             break;
         }
-        navigate(PLAYER, 0);
+        if (v < 0) /* Play */
+            navigate(PLAYER, 0);
+        else
+            track_tapped();
         break;
     }
     case A_PLAY_SHUFFLED: { /* D128: the playlist shown; v 1, Shuffle all, every track (D286) */
@@ -14269,14 +15291,15 @@ static void action(int a, int v) {
             navigate(PLAYER, 0);
             break;
         }
-        ListKind kind = v == 1 ? LIST_TRACKS : LIST_PLAYLIST_TRACKS;
+        ListKind kind = v == 1 ? LIST_TRACKS : v == 3 ? LIST_ARTIST_TRACKS : LIST_PLAYLIST_TRACKS; /* 3: an artist's page (D447) */
         int owner = v == 1 ? -1 : route.id;
         int count = lib->count(kind, owner);
         bool shuffle;
         int repeat;
         lib->modes(&shuffle, &repeat);
         lib->set_modes(true, repeat);
-        if (!count || !lib->play_list(kind, owner, (int)(((unsigned)time(NULL) * 2654435761u >> 8) % (unsigned)count))) {
+        int from = count ? (int)(((unsigned)time(NULL) * 2654435761u >> 8) % (unsigned)count) : 0;
+        if (!count || !(v == 3 ? lib->play((Item){ITEM_ARTIST, owner}, from) : lib->play_list(kind, owner, from))) {
             tell(count || v != 1 ? T("Could not start playback") : T("No tracks yet"));
             break;
         }
@@ -14367,8 +15390,8 @@ static void action(int a, int v) {
         while (i < n && BOOK_SPEEDS[i] != *speed)
             i++;
         *speed = BOOK_SPEEDS[(i + 1) % n];
-        lib->book_settings(oasis.book_speed, oasis.book_rewind ? 5 : 0);
-        lib->episode_settings(oasis.episode_speed, oasis.episode_rewind ? 5 : 0);
+        lib->book_settings(oasis.book_speed, oasis.book_rewind);
+        lib->episode_settings(oasis.episode_speed, oasis.episode_rewind);
         break;
     }
     case A_BOOK_SLEEP: {
@@ -14398,8 +15421,10 @@ static void action(int a, int v) {
         break;
     }
     case A_BOOK_REWIND:
-        oasis.book_rewind = !oasis.book_rewind;
-        lib->book_settings(oasis.book_speed, oasis.book_rewind ? 5 : 0);
+        if (v >= 0 && v < 4)
+            oasis.book_rewind = REWIND_SECONDS[v];
+        drop_open = DROP_NONE;
+        lib->book_settings(oasis.book_speed, oasis.book_rewind);
         break;
     case A_PODCAST_TAB:
         route.id = v;
@@ -14433,8 +15458,10 @@ static void action(int a, int v) {
         break;
     }
     case A_EPISODE_REWIND:
-        oasis.episode_rewind = !oasis.episode_rewind;
-        lib->episode_settings(oasis.episode_speed, oasis.episode_rewind ? 5 : 0);
+        if (v >= 0 && v < 4)
+            oasis.episode_rewind = REWIND_SECONDS[v];
+        drop_open = DROP_NONE;
+        lib->episode_settings(oasis.episode_speed, oasis.episode_rewind);
         break;
     case A_QUEUE:
         modal = NONE;
@@ -14701,7 +15728,7 @@ static void action(int a, int v) {
     case A_FLOW_NEXT:
         if (flow.image && flow.turning == TURN_NONE) {
             float to = flow_clamp((float)flow_centre() + (a == A_FLOW_NEXT ? 1 : -1));
-            flow_glide(to, oasis.reduced_motion ? 1 : 260, true);
+            flow_glide(to, oasis.reduced_motion ? 1 : 260, 0);
         }
         return;
     case A_CUSTOM_HOME:
@@ -14822,20 +15849,28 @@ static void action(int a, int v) {
         navigate(PLAYER, 0);
         break;
     case A_QUEUE_MENU:
+        if (v == QUEUE_EDIT) /* Edit is gone (D435) */
+            break;
+        if (v == QUEUE_UNDO) {
+            queue_put_back();
+            break;
+        }
         queue_selection = v;
         modal = QUEUE_CONTEXT;
         break;
     case A_QUEUE_UP:
+        undo_over();
         lib->queue_move(v, v - 1);
         modal = NONE;
         break;
     case A_QUEUE_DOWN:
+        undo_over();
         lib->queue_move(v, v + 1);
         modal = NONE;
         break;
     case A_QUEUE_REMOVE:
-        lib->queue_remove(v);
         modal = NONE;
+        queue_take(v);
         break;
     case A_FAVORITE:
         if (v >= RATE_V) { /* a star of the menu's track (D290): the menu stays, its stars as they are now */
@@ -14872,8 +15907,14 @@ static void action(int a, int v) {
         lib->set_modes(shuffle, repeat); /* the buttons' colour says it; no toast */
         break;
     }
-    case A_FLOW_ARTIST:
-        oasis.flow_artist = !oasis.flow_artist;
+    case A_FLOW_ARTIST: /* Music settings' drop-down, or the page's own (D447) */
+        if (v < 0 || v >= ARTIST_LOOKS)
+            break;
+        if (v == ARTIST_SLEEVES) /* no rows to tick there */
+            ticks_end();
+        oasis.flow_artist = v == ARTIST_SLEEVES;
+        oasis.artist_covers = v == ARTIST_COVERS;
+        drop_open = DROP_NONE;
         break;
     case A_ALBUM_ORDER: /* one of the drop-down's */
         if (v >= ORDER_YEAR_UP && v < ALBUM_ORDERS) {
@@ -14918,8 +15959,16 @@ static void action(int a, int v) {
             oasis.battery_view = v;
         drop_open = DROP_NONE;
         break;
-    case A_TRACK_NUMBERS:
-        oasis.track_numbers = !oasis.track_numbers;
+    case A_TRACK_NUMBERS: /* and the rows' other settings (D429), as every action's byte is taken */
+        if (v == ROWS_SET_QUEUE_NUMBERS)
+            oasis.queue_numbers = !oasis.queue_numbers;
+        else if (v == ROWS_SET_LENGTHS)
+            oasis.track_lengths = !oasis.track_lengths;
+        else if (v >= ROWS_SET_NAMES && v < ROWS_SET_NAMES + NAME_LOOKS) {
+            oasis.long_names = v - ROWS_SET_NAMES;
+            drop_open = DROP_NONE;
+        } else
+            oasis.track_numbers = !oasis.track_numbers;
         break;
     case A_DISC_VIEW: /* one of the drop-down's */
         if (v >= 0 && v < DISC_VIEWS)
@@ -15070,7 +16119,15 @@ static void action(int a, int v) {
         oasis.album_unshuffles = !oasis.album_unshuffles;
         break;
     case A_SKIP_STAYS_PAUSED:
-        oasis.skip_stays_paused = !oasis.skip_stays_paused;
+        if (v >= 0 && v < SWITCHES) {
+            bool *const set[SWITCHES] = {&oasis.skip_stays_paused, &oasis.track_opens, &oasis.color_pages, &oasis.artists_covers, &oasis.albums_covers, &oasis.artist_head, &oasis.artist_choice, &oasis.hide_bars,
+                                             &oasis.flow_own_shape};
+            *set[v] = !*set[v];
+            if (v == SWITCH_OWN_SHAPE) /* the ones held are of the other kind */
+                flow_slots_release();
+            if (rows.on && body && (v == SWITCH_ARTISTS_COVERS || v == SWITCH_ALBUMS_COVERS)) /* drawn again, still at what was at its top */
+                rows_first = LV_MIN(row_at_y(LV_MAX(lv_obj_get_scroll_y(body), rows.top)), rows.count - 1);
+        }
         break;
     case A_PLAY_SWITCH:
         if (v == PLAY_LINEOUT || v == LINEOUT_YES) { /* D193: a tap, off at once or asked about first; then the answer */
@@ -15100,7 +16157,7 @@ static void action(int a, int v) {
                     modal = LINEOUT_ASK;
             }
             lineout_seen = lib->play_setting(PLAY_LINEOUT);
-        } else if (v == PLAY_GAPLESS || v == PLAY_RESUME || ((v == PLAY_DRE || v == PLAY_REMOTE || v == PLAY_SHUFFLE_ALBUMS) && lib->play_setting(v) >= 0))
+        } else if (v == PLAY_GAPLESS || v == PLAY_RESUME || ((v == PLAY_DRE || v == PLAY_REMOTE || v == PLAY_SHUFFLE_ALBUMS || v == PLAY_NEXT_IN_ORDER) && lib->play_setting(v) >= 0))
             lib->play_setting_set(v, !lib->play_setting(v)); /* Shuffle albums (D407): what plays and is queued left alone */
         break;
     case A_PLAY_CHOICE: /* the open drop-down says which: the choices are drawn only while it is */
@@ -15112,6 +16169,12 @@ static void action(int a, int v) {
             lib->play_setting_set(PLAY_DSD_PCM, v);
         else if (drop_open == DROP_ARTISTS_PAGE && (v == 0 || v == 1)) /* D269 */
             oasis.artists_all = v == 1;
+        else if (drop_open == DROP_ARTISTS_AS && (v == 0 || v == 1)) /* D446 */
+            oasis.artists_covers = v == 1;
+        else if (drop_open == DROP_ALBUMS_AS && (v == 0 || v == 1))
+            oasis.albums_covers = v == 1;
+        else if (drop_open == DROP_COLUMNS && v >= 0 && v < 4)
+            oasis.cover_columns = v ? v + 1 : 0;
         drop_open = DROP_NONE;
         break;
     case A_VOLUME_TOUCH:
@@ -15328,6 +16391,7 @@ static void action(int a, int v) {
         break;
     }
     case A_CLEAR_CONFIRM:
+        undo_over();
         lib->queue_clear_upcoming();
         modal = NONE;
         break;
@@ -16002,7 +17066,7 @@ static void action(int a, int v) {
     /* Menus do not destroy the underlying page or the current touch target. */
     if (a == A_CONTEXT || a == A_SHADE || a == A_CLOSE || a == A_PREVIEW_GAIN || a == A_PICK_PLAYLIST ||
         a == A_TICKED_PLAYLIST || a == A_TICKED_DELETE ||
-        a == A_PICK_BACK || a == A_QUEUE_MENU || a == A_ADD_PIN || a == A_CLEAR_UPCOMING || a == A_ASK_DELETE ||
+        a == A_PICK_BACK || (a == A_QUEUE_MENU && v < QUEUE_EDIT) || a == A_ADD_PIN || a == A_CLEAR_UPCOMING || a == A_ASK_DELETE ||
         a == A_ASK_SCAN || a == A_ASK_CLEAR || a == A_CHAPTERS || a == A_ASK_CARD || a == A_USB_TRANSFER ||
         a == A_ASK_POWER || a == A_SOUND_ASK_DELETE || a == A_ASK_RESET || (a == A_BOOK_SLEEP && modal == CONTEXT) ||
         (a == A_PLAY_SWITCH && modal == LINEOUT_ASK) || (a == A_FILE_OPEN && v == FILE_OP_COVER_MENU) ||
@@ -16012,18 +17076,15 @@ static void action(int a, int v) {
     } else
         pending = true;
 }
-static lv_point_t down;
-static bool swipe_consumed, started_on_slider, down_on_button;
-static int down_page, down_modal;
 static unsigned presses, releases;
 /* Back (D36): from this near the left edge; it goes when pulled this far, or
  * flicked; vertical drift ends it before it has begun, but once begun only a
- * lot of it does. */
-#define BACK_EDGE 56
+ * lot of it does. How near (BACK_EDGE) is with the finger's own state, above. */
 #define BACK_COMMIT 40
 #define BACK_FLICK 20 /* a quick pull this long goes too */
 #define BACK_DRIFT 72
 static uint32_t down_at;
+static void key_lift_end(bool stays);
 static bool back_goes(int dx, int dy) {
     uint32_t held = lv_tick_get() - down_at;
     bool flick = dx >= BACK_FLICK && held > 0 && held < 300 && dx * 1000 / (int)held >= 300; /* 0.3 px/ms */
@@ -16327,12 +17388,14 @@ void oasis_pointer(lv_event_t *e) {
             !started_on_slider && (shade_started_open || (modal == NONE && down.y < heading));
         /* Now Playing: up from the player bar or the bottom edge; on it, down from below the heading (D66). */
         rise_up = route.page != PLAYER;
-        bool bar = bar_on_page(route.page) && !keyboard_up();
+        bool bar = bar_on_page(route.page) && !keyboard_up() && !bars_away(); /* folded away, the foot of the screen (D448) */
         rise_candidate = !started_on_slider && !modal && !rise_layer && !ticking() &&
                          !(route.page == SET_DAC && dac_on()) && /* the screen in Now Playing's place (D397) */
                          (rise_up ? down.y >= (bar ? MINI_PLAYER_Y : SCREEN_H - RISE_EDGE) : down.y >= heading);
         rise_claimed = false;
+        key_lift_end(false);
         select_clear(); /* a finger on the glass: the keys are the track's again (D258) */
+        swipe_press(down);
         presses++;
     } else if (lv_event_get_code(e) == LV_EVENT_LONG_PRESSED ||
                lv_event_get_code(e) == LV_EVENT_LONG_PRESSED_REPEAT ||
@@ -16350,7 +17413,10 @@ void oasis_pointer(lv_event_t *e) {
         } else if (art_claimed) {
             swipe_consumed = true;
             if (abs(dx) >= ART_COMMIT) {
-                if (!oasis.reduced_motion) {
+                bool again = dx > 0 && lib->previous_again(); /* the same cover: back to its place (D426) */
+                if (again && !oasis.reduced_motion)
+                    art_move(lv_obj_get_style_x(player_art, 0), player_art_x, 140);
+                else if (!oasis.reduced_motion) {
                     art_enter = dx < 0 ? 1 : -1;
                     art_enter_track = lib->now_track();
                     art_enter_at = lv_tick_get();
@@ -16366,6 +17432,9 @@ void oasis_pointer(lv_event_t *e) {
                 settle_slide(true);
             else
                 action(A_BACK, 0);
+        } else if (swipe.held) {
+            swipe_consumed = true;
+            swipe_release(-dx, p.x);
         } else if (forward_claimed) {
             swipe_consumed = true;
             bool commit = forward_commits(-dx); /* vertical drift no longer cancels a claimed pull */
@@ -16396,6 +17465,7 @@ void oasis_pointer(lv_event_t *e) {
         forward_candidate = forward_claimed = false;
         art_candidate = art_claimed = false;
         rise_candidate = rise_claimed = false;
+        swipe.may = false;
         printf("OASIS_TOUCH presses=%u releases=%u at=%d,%d\n", presses, releases, (int)down.x, (int)down.y); /* where (D207) */
     }
 }
@@ -16421,11 +17491,15 @@ static void swap_drop(void) {
     lv_obj_delete(big.coming);
     big.coming = NULL;
 }
+/* From Sleeves' row where it has been read (D418), as that is in memory: the library reads the rows around a place from
+ * the card, 1 to 1.5 s with the screen held while Sleeves' covers were being read from it (D454). */
 static int swap_album(void) {
     int albums = lib->count(LIST_ALBUMS, -1);
     unsigned start = (unsigned)time(NULL) * 2654435761u + ++swap_asked * 97u;
     for (int tries = 0; albums && tries < 16; tries++) { /* on from a place at random: a small library has few left */
-        int album = lib->at(LIST_ALBUMS, -1, (int)((start + (unsigned)tries) % (unsigned)albums));
+        int place = (int)((start + (unsigned)tries) % (unsigned)albums), album = lib->flow_album(place, albums);
+        if (album < 0)
+            album = lib->at(LIST_ALBUMS, -1, place);
         bool seen = album < 0;
         for (int i = 0; i < big.keep_count; i++)
             seen |= big.keep[i] == album;
@@ -16528,8 +17602,12 @@ static bool pocket_drift(uint32_t passed) {
 /* Each pass: what the wall should show large, and the drift. Nothing moves under a finger, a sheet or
  * a gesture, and on a dark screen nothing is drawn for no one: a change is made at once, with no fade. */
 static bool big_tick(void) {
+    if (oasis_screen_dark || oasis_frames_shown != big_page_frame || lv_tick_elaps(big_page_at) >= BIG_PAGE_WAIT_MS)
+        big_page_drawn = false;
     if (route.page != HOME || !big.view) {
         big_album = -1;
+        big_soon = false;
+        big_soon_ask(-1, 0);
         big_quiet_at = 0;
         big_scroll = 0;
         big_on_home = false;
@@ -16562,6 +17640,8 @@ static bool big_tick(void) {
                                (pointer_input && lv_indev_get_state(pointer_input) == LV_INDEV_STATE_PRESSED)))
         return false;
     menu_pictures_trim();
+    if (want < 0 || want == big_album)
+        big_soon_ask(-1, 0); /* waited for no longer */
     bool redraw = false;
     if (big.fade_at) {
         uint32_t spent = oasis_screen_dark ? BIG_FADE_MS : now - big.fade_at;
@@ -16581,6 +17661,7 @@ static bool big_tick(void) {
             big.cell = big.pan = NULL;
             big.leaving = false;
             big_album = -1;
+            big_soon = false;
             if (big.pane) {
                 lv_obj_delete(big.pane);
                 big.pane = big.pane_pan = NULL;
@@ -16595,6 +17676,8 @@ static bool big_tick(void) {
             big.pan = big.incoming;
             big.incoming = NULL;
             big_album = big.incoming_album;
+            big_soon = big.incoming_soon;
+            big.incoming_soon = false;
             big_column_under(true);
             if (big.pane_pan)
                 lv_obj_delete(big.pane_pan);
@@ -16604,11 +17687,12 @@ static bool big_tick(void) {
                 lv_obj_set_style_opa(big.pane_pan, LV_OPA_COVER, 0);
         }
         redraw = true;
-    } else if (want != big_album && !big_scroll) { /* not while looking down the column */
+    } else if ((want != big_album || (big_soon && want >= 0)) && !big_scroll) { /* not while looking down the column */
         if (big.incoming && big.incoming_album != want) { /* asked for, and no longer wanted */
             lv_obj_delete(big.incoming);
             shown_forget(big.incoming);
             big.incoming = NULL;
+            big.incoming_soon = false;
             if (!big.pan) {
                 lv_obj_delete(big.cell);
                 big.cell = NULL;
@@ -16632,12 +17716,24 @@ static bool big_tick(void) {
                 big.incoming_album = want;
                 lv_obj_set_hidden(big.incoming, true);
             }
-            if (lv_image_get_src(big.incoming)) {
+            /* Not made yet: the small one the card has, enlarged, in the meantime (D453). */
+            if (!lv_image_get_src(big.incoming) && want != big_album) { /* asked for in the pass that drew the page */
+                const lv_image_dsc_t *soon = big_soon_ask(want, big.size);
+                lv_obj_t *image = soon ? big_art_soon(want, soon) : NULL;
+                if (image) {
+                    lv_obj_delete(big.incoming);
+                    shown_forget(big.incoming);
+                    big.incoming = image;
+                    big.incoming_soon = true;
+                }
+            }
+            if (lv_image_get_src(big.incoming) && !big_page_drawn) {
+                big_soon_ask(-1, 0);
                 big_place(big.incoming, want);
                 lv_obj_set_style_opa(big.incoming, LV_OPA_TRANSP, 0);
                 lv_obj_set_hidden(big.incoming, false);
                 lv_obj_set_hidden(big.cell, false);
-                const lv_image_dsc_t *picture = menu_picture(want, lv_image_get_src(big.incoming));
+                const lv_image_dsc_t *picture = menu_picture(want, lv_image_get_src(big.incoming), big.incoming_soon);
                 if (picture) {
                     if (!big.pane)
                         big_pane_open();
@@ -16663,6 +17759,67 @@ static bool big_tick(void) {
     }
     redraw |= swap_tick(now);
     return redraw;
+}
+/* Long names' Scroll: the name moved on, while it can be seen. A pixel at a time at one speed, as the eye reads it
+ * (D122), so it draws about 24 times a second, and the name's own strip alone. */
+enum { RUN_STILL, RUN_MOVED, RUN_OVER };
+static int name_run_step(NameRun *r) {
+    uint32_t now = lv_tick_get(), went = now - r->seen;
+    r->seen = now;
+    if (oasis_screen_dark || modal || slide_layer || forward_layer || rise_layer || swipe_on() || saver)
+        return RUN_STILL;
+    r->ms += went > 100 ? 100 : went; /* a page slow to draw does not throw it on */
+    int x = r->ms <= NAME_PAUSE_MS ? 0 : (int)((r->ms - NAME_PAUSE_MS) * NAME_PX_S / 1000);
+    if (x >= r->w + NAME_GAP) {
+        x = 0;
+        r->ms = 0;
+        if (++r->passes >= NAME_PASSES)
+            return RUN_OVER;
+    }
+    if (x == r->x)
+        return RUN_STILL;
+    r->x = x;
+    for (int i = 0; i < 2; i++)
+        lv_obj_set_x(lv_obj_get_child(r->window, i), i * (r->w + NAME_GAP) - x);
+    return RUN_MOVED;
+}
+static bool name_tick(void) {
+    if (!rows.on || rows.name_slot < 0 || !rows.run.window)
+        return false;
+    int step = name_run_step(&rows.run);
+    if (step == RUN_OVER) {
+        int position = rows.bound[rows.name_slot];
+        name_rested = position >= 0 && position < rows.count ? packed(row_item(position)) : -1;
+        name_window_away();
+    }
+    return step != RUN_STILL;
+}
+/* Under Sleeves' middle cover, the album selected there (D442): both names where they are cut, once the row is still. */
+static bool flow_names_tick(void) {
+    if (!flow.name || oasis.long_names != NAMES_SCROLL)
+        return false;
+    bool may = flow.phase == FLOW_STILL && flow.turning == TURN_NONE && flow.named >= 0 && !oasis.reduced_motion && !oasis_screen_dark;
+    if (!may || flow.run_for != flow.named) {
+        bool shown = false;
+        for (int i = 0; i < 2; i++)
+            shown |= flow_name_rest(i);
+        flow.run_for = -1;
+        if (!may || modal)
+            return shown;
+        flow.run_for = flow.named;
+        for (int i = 0; i < 2; i++)
+            flow_name_run(i);
+        return true;
+    }
+    bool moved = false;
+    for (int i = 0; i < 2; i++)
+        if (flow.runs[i].window && !lv_obj_is_hidden(flow.runs[i].window)) {
+            int step = name_run_step(&flow.runs[i]);
+            if (step == RUN_OVER)
+                flow_name_rest(i);
+            moved |= step != RUN_STILL;
+        }
+    return moved;
 }
 bool oasis_update(unsigned left) {
     uint32_t t0 = clock_ms(), t_poll = 0, t_search = 0, t_covers = 0, t_render = 0, t;
@@ -16736,10 +17893,10 @@ bool oasis_update(unsigned left) {
     }
     { /* A track just begun has no format yet: the pill fills in when it has (D128). */
         static uint32_t chip_looked;
-        if (player_chip && lib != &lib_demo && lv_tick_get() - chip_looked >= 400) {
+        if (player_chip && (lib != &lib_demo || demo_format[0]) && lv_tick_get() - chip_looked >= 400) {
             chip_looked = lv_tick_get();
             char now[48];
-            lib->format(now, sizeof(now));
+            now_format(now, sizeof(now), true);
             if (strcmp(now, player_chip_shown)) {
                 snprintf(player_chip_shown, sizeof(player_chip_shown), "%s", now);
                 lv_label_set_text(player_chip_text, now);
@@ -16748,7 +17905,10 @@ bool oasis_update(unsigned left) {
                     lv_font_t *f = chip_words(chip_shown, sizeof(chip_shown), now, lv_obj_get_style_width(player_chip_text, 0));
                     lv_label_set_text(player_chip_text, chip_shown);
                     lv_obj_set_style_text_font(player_chip_text, f, 0);
-                    lv_obj_set_y(player_chip_text, 5 + (lv_font_get_line_height(small) - lv_font_get_line_height(f)) / 2);
+                    /* Now Playing's pill by its capitals (D437); Pocket's, with no edge, its line in its middle */
+                    lv_obj_set_y(player_chip_text, lv_obj_get_style_border_width(player_chip, 0)
+                                                       ? chip_words_y(f)
+                                                       : (lv_obj_get_style_height(player_chip, 0) - lv_font_get_line_height(f)) / 2);
                 }
                 lv_obj_set_hidden(player_chip, !now[0]);
                 redraw = true;
@@ -16980,18 +18140,32 @@ bool oasis_update(unsigned left) {
         if (rows.on && rows.kind == LIST_ALBUMS && rows.owner < 0 && !rows.has_slots) /* and the years (D50) */
             pending = true;
         if (rows.on && body)
-            for (int slot = 0; slot < POOL; slot++)
+            for (int slot = 0; slot < rows.pool; slot++)
                 if (rows.bound[slot] >= 0 && slot != rows.drag_slot)
                     row_fill(slot, rows.bound[slot]);
         redraw = true;
     }
+    if (oasis.track_lengths && lib->lengths_came() && rows.on && rows.lengths && body) /* those on screen that were waited for (D429) */
+        for (int slot = 0; slot < rows.pool; slot++) {
+            char length[16];
+            if (!rows.length[slot] || rows.bound[slot] < 0 || rows.bound[slot] >= rows.count || slot == rows.drag_slot)
+                continue;
+            length_words(row_item(rows.bound[slot]), length, sizeof(length));
+            if (strcmp(length, lv_label_get_text(rows.length[slot]))) {
+                row_fill(slot, rows.bound[slot]);
+                redraw = true;
+            }
+        }
+    redraw |= name_tick();
+    redraw |= bars_tick();
     t = clock_ms();
     bool covers_came = lib_covers_changed;
     if (lib_covers_changed) {
         lib_covers_changed = false;
+        covers_arrived++;
         flow_fill_waiting(); /* drawn at the row's next tick (D190) */
         bool filled = fill_waiting(shown, shown_count);
-        if (rows.on && fill_waiting(rows.art, POOL))
+        if (rows.on && fill_waiting(rows.art, rows.pool))
             filled = true;
         if (sheet_shown_count && fill_waiting(sheet_shown, sheet_shown_count))
             filled = true;
@@ -17013,7 +18187,7 @@ bool oasis_update(unsigned left) {
     seconds_remaining = left;
     t = clock_ms();
     /* Not under a finger on the letter strip: a new track waits until it lets go. */
-    if (pending && !slide_layer && !forward_layer && !rise_layer && !rise_claimed && !shade_settling && !shade_dragging && !strip_held() && !reorder_held() &&
+    if (pending && !slide_layer && !forward_layer && !rise_layer && !rise_claimed && !shade_settling && !shade_dragging && !strip_held() && !reorder_held() && !rows_held() &&
         !(flow_moving() && !modal && flow_owner_of_route() == flow.owner)) { /* not under a moving row (D190) */
         render();
         redraw = true;
@@ -17023,6 +18197,7 @@ bool oasis_update(unsigned left) {
     }
     t_render = clock_ms() - t;
     redraw |= big_tick();
+    lib_flow_own = oasis.flow_own_shape; /* D449 */
     if (oasis_session && oasis.flow_slider) { /* Sleeves' row read before it is opened, once the start is over (D418) */
         static bool asked;
         static uint32_t looked;
@@ -17032,6 +18207,7 @@ bool oasis_update(unsigned left) {
         }
     }
     redraw |= flow_tick();
+    redraw |= flow_names_tick();
     redraw |= bench_tick(); /* timed runs for measuring (D190) */
     if (oasis_session && clock_ms() - t0 >= 40)
         printf("OASIS_UPDATE_SLOW ms=%u poll=%u search=%u covers=%u render=%u page=%d\n", clock_ms() - t0, t_poll,
@@ -17079,6 +18255,7 @@ bool oasis_update(unsigned left) {
         pending = true; /* it is drawn with the page, and a sheet going does not redraw that */
     if (notice[0] && lv_tick_get() >= notice_until) {
         notice[0] = 0;
+        undo.on = false;
         if (toast) {
             lv_obj_delete(toast);
             toast = NULL;
@@ -17101,6 +18278,7 @@ bool oasis_update(unsigned left) {
     bool shade_redraw = update_shade_drag();
     bool forward_redraw = update_forward_drag();
     redraw |= update_art_drag();
+    redraw |= swipe_update();
     return shade_redraw || forward_redraw || rise_redraw ||
            (!shade_dragging && !shade_settling && !slide_settling && update_back_hint()) || redraw;
 }
@@ -17289,6 +18467,11 @@ static int select_collect(lv_obj_t *o, SelectTarget *t, int n, int top, int scro
         lv_obj_t *c = lv_obj_get_child(o, i);
         if (lv_obj_is_hidden(c))
             continue;
+        bool row = false; /* a row in editing answers no tap: its X and its grip do (D429) */
+        for (int r = 0; rows.on && rows.edit && r < rows.pool && !row; r++)
+            row = c == rows.row[r];
+        if (row)
+            continue;
         lv_area_t a;
         lv_obj_get_coords(c, &a);
         /* Something a tap answers: clickable, with an answer, and the size of a target, not a decoration's. */
@@ -17330,7 +18513,22 @@ static int select_first_shown(const SelectTarget *t, int n) {
             return i;
     return n ? 0 : -1;
 }
+/* The row the selection is on, for its name to scroll there (Long names, D429). */
+static void select_row_is(int position) {
+    int was = select_row;
+    if (position == was)
+        return;
+    select_row = position;
+    if (oasis.long_names != NAMES_SCROLL || !rows.on || !body)
+        return;
+    name_window_away();
+    for (int slot = 0; slot < rows.pool; slot++)
+        if (rows.bound[slot] >= 0 && slot != rows.drag_slot)
+            row_fill(slot, rows.bound[slot]);
+    hint_changed = true;
+}
 static void select_clear(void) {
+    select_row_is(-1);
     select_shown = select_back = false;
     if (select_mark)
         lv_obj_delete(select_mark);
@@ -17347,8 +18545,17 @@ static void select_draw(void) {
             return;
         }
         lv_obj_get_coords(t[i].o, &a);
-        a.x1 = 0, a.x2 = SCREEN_W - 1;
-    }
+        int at = -1;
+        for (int slot = 0; rows.on && slot < rows.pool; slot++)
+            if (t[i].o == rows.row[slot])
+                at = rows.bound[slot];
+        if (at < 0 || rows.columns == 1) /* a cover has others beside it: marked alone (D446) */
+            a.x1 = 0, a.x2 = SCREEN_W - 1;
+        else
+            a.x1 -= 4, a.x2 += 4;
+        select_row_is(at);
+    } else
+        select_row_is(-1);
     bool made = !select_mark;
     if (made) {
         select_mark = box(lv_layer_top(), 0, 0, 1, 1, accent);
@@ -17357,7 +18564,7 @@ static void select_draw(void) {
         lv_obj_set_clickable(box(select_mark, 0, 0, 3, LV_PCT(100), accent), false);
     }
     if (made || lv_obj_get_x(select_mark) != a.x1 || lv_obj_get_y(select_mark) != a.y1 ||
-        lv_obj_get_height(select_mark) != a.y2 - a.y1 + 1) { /* drawn again only when it moves */
+        lv_obj_get_height(select_mark) != a.y2 - a.y1 + 1 || lv_obj_get_width(select_mark) != a.x2 - a.x1 + 1) { /* drawn again only when it moves */
         lv_obj_set_pos(select_mark, a.x1, a.y1);
         lv_obj_set_size(select_mark, a.x2 - a.x1 + 1, a.y2 - a.y1 + 1);
         lv_obj_move_foreground(select_mark);
@@ -17365,6 +18572,7 @@ static void select_draw(void) {
     }
 }
 static bool select_move(int dir) {
+    bars_show(); /* what is lit, and the page's name (D448) */
     SelectTarget t[SELECT_MAX];
     int n = select_targets(t), i = -1;
     if (!n && !select_has_back())
@@ -17408,7 +18616,7 @@ static bool select_open(void) {
 }
 /* For the session (D258): whether a selection is showing, so a held skip key moves it rather than seeking and Play waits
  * for its release or its hold; and Play held, which opens the selected row's menu as a hold on it does. */
-bool oasis_selecting(void) { return select_shown && select_offered(); }
+bool oasis_selecting(void) { return key_lift >= 0 || (select_shown && select_offered()); }
 void oasis_select_hold(void) {
     lv_obj_t *target = NULL;
     if (oasis_selecting() && !select_back) {
@@ -17420,7 +18628,51 @@ void oasis_select_hold(void) {
     if (target)
         lv_obj_send_event(target, LV_EVENT_LONG_PRESSED, NULL);
 }
+/* A row picked up by the keys (D429): Previous and Next move it a place, Play puts it down there. A touch, or as long
+ * without a key as the selection stays, puts it back where it was. */
+static void key_lift_start(int slot) {
+    if (!rows.on || !(rows.edit || rows.grips) || rows.bound[slot] < 0 || rows.bound[slot] >= rows.count)
+        return;
+    lv_area_t a;
+    lv_obj_update_layout(body);
+    lv_obj_get_coords(rows.row[slot], &a);
+    drag_start(slot, (a.y1 + a.y2) / 2);
+    key_lift = slot;
+    key_lift_until = lv_tick_get() + SELECT_MS;
+}
+static void key_lift_move(int dir) {
+    int to = rows.drag_to + dir;
+    key_lift_until = lv_tick_get() + SELECT_MS;
+    if (to < 0 || to >= rows.count)
+        return;
+    rows.drag_to = to;
+    int y = rows.top + to * rows.pitch, seen = lv_obj_get_scroll_y(body), tall = lv_obj_get_height(body);
+    if (y < seen)
+        lv_obj_scroll_to_y(body, y, LV_ANIM_OFF);
+    else if (y + rows.pitch > seen + tall)
+        lv_obj_scroll_to_y(body, y + rows.pitch - tall, LV_ANIM_OFF);
+    row_at(key_lift, y);
+    drag_layout();
+    hint_changed = true;
+}
+static void key_lift_end(bool stays) {
+    if (key_lift < 0)
+        return;
+    int moved = stays ? rows.drag_to - rows.drag_from : 0;
+    if (!stays)
+        rows.drag_to = rows.drag_from;
+    key_lift = -1;
+    drag_finish();
+    if (stays) { /* the selection goes with it, on its grip */
+        select_cy += moved * rows.pitch;
+        select_shown = true;
+        select_page = route.page, select_id = route.id;
+        select_until = lv_tick_get() + SELECT_MS;
+    }
+}
 static void select_tick(void) {
+    if (key_lift >= 0 && (int32_t)(lv_tick_get() - key_lift_until) >= 0)
+        key_lift_end(false);
     if (!select_shown)
         return;
     if (!select_offered() || route.page != select_page || route.id != select_id || (int32_t)(lv_tick_get() - select_until) >= 0)
@@ -17429,6 +18681,13 @@ static void select_tick(void) {
         select_draw(); /* the page may have been drawn again under it */
 }
 void oasis_key(OasisKey key) {
+    if (key_lift >= 0 && !oasis_key_remote && (key == OASIS_KEY_NEXT || key == OASIS_KEY_PREV || key == OASIS_KEY_PLAY)) {
+        if (key == OASIS_KEY_PLAY)
+            key_lift_end(true);
+        else
+            key_lift_move(key == OASIS_KEY_NEXT ? 1 : -1);
+        return;
+    }
     if ((key == OASIS_KEY_NEXT || key == OASIS_KEY_PREV) && select_offered() && select_move(key == OASIS_KEY_NEXT ? 1 : -1))
         return;
     if (key == OASIS_KEY_PLAY && select_shown && select_offered() && select_open())
@@ -17975,6 +19234,25 @@ bool oasis_fonts(void) {
     font_ui_14 = *f;
     return use_fonts(false);
 }
+/* Show track numbers on, once, for a player already in use whatever it had saved (D433), as the user chose: a mark beside
+ * the settings says it is done. Not in the settings, so neither an older backup's prefs.txt nor a card's copy brings the
+ * question back; a reset leaves it, as track numbers are on at first anyway (D425). */
+#define TRACK_NUMBERS_DONE "track-numbers-on"
+static bool track_numbers_once(Model *m, const char *prefs) {
+    const char *slash = prefs ? strrchr(prefs, '/') : NULL;
+    char mark[700];
+    if (!slash || snprintf(mark, sizeof(mark), "%.*s/%s", (int)(slash - prefs), prefs, TRACK_NUMBERS_DONE) >= (int)sizeof(mark) ||
+        !access(mark, F_OK))
+        return false;
+    int fd = open(mark, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0)
+        return false; /* nowhere to mark it: not done, so it is not done again and again */
+    close(fd);
+    bool was = m->track_numbers;
+    m->track_numbers = true;
+    printf("OASIS_TRACK_NUMBERS on, once (D433)%s\n", was ? ": they were already" : "");
+    return true;
+}
 /* What a player gets at first, and once on settings from before them (prefs version 9, D167; 12 for the M1 Plus's
  * radios, D305): on a player with radios, their two tiles in the pull-down where there is room; on one with no
  * Previous button, Play pressed twice for it, as the stock R1 offers ("Single click: Play/Pause, double click:
@@ -17982,6 +19260,8 @@ bool oasis_fonts(void) {
  * Applied after the settings as read are noted, so the next save keeps them and they never come again. */
 static void player_defaults(int read_version) {
     const OasisDevice *d = oasis_device();
+    if (!read_version) /* a new setup, or every setting reset; one from before, or from its backup, stays as it was (D448) */
+        oasis.hide_bars = true;
     /* The radios' tiles once, on settings from before the row had them: version 9 (D167), or 12 on the M1 Plus, whose
      * row had no radio tiles until D305. */
     int radios[] = {QUICK_WIFI, QUICK_BLUETOOTH};
@@ -18030,6 +19310,7 @@ bool oasis_init(void) {
     model_init(&oasis);
     oasis.large_controls = oasis_device()->large_controls;
     oasis.keys_select = oasis_device()->pocket; /* on at first on Pocket, offered nowhere else yet (D258) */
+    oasis.long_names = oasis_device()->pocket ? NAMES_SCROLL : NAMES_WRAP; /* Wrap would show three rows there (D429) */
     oasis.screen_off = oasis_screen_off_default;
     oasis.standby = oasis_standby_default;
     oasis.charge_limit = oasis_charge_limit_default;
@@ -18050,6 +19331,7 @@ bool oasis_init(void) {
     }
     player_defaults(read_version);
     music_folder_start(read_version);
+    track_numbers_once(&oasis, prefs_file); /* after the settings as read are noted: the next save keeps it */
     if (pins_file[0]) {
         prefs_load(&oasis, pins_file);
     words_use(oasis.language);
@@ -18650,6 +19932,7 @@ static void flow_small_test(lv_indev_t *input, void (*capture)(const char *)) {
 }
 static int narrow_overflow_in(lv_obj_t *o, const char *page, int depth_now);
 static int low_overflow(const char *page);
+static void narrow_overflow(const char *page);
 /* A player's own screen with the slider on (D413): the stage with the bar and without, regular and Immersive. */
 static void flow_slider_here(void (*capture)(const char *), const char *prefix) {
     Route kept = route;
@@ -18795,8 +20078,12 @@ static void flow_gesture_test(lv_indev_t *input, void (*capture)(const char *)) 
     assert(route.page == ALBUMS && route.id == 1 && rows.on && !flow.image && !find_text(root, FLOW_LABEL));
     action(A_PAGE, SET_MUSIC);
     oasis_update(38);
-    tap_text(FLOW_LABEL " on artist pages");
-    assert(oasis.flow_artist);
+    tap_text("Albums on artist pages"); /* a drop-down since D447 */
+    oasis_update(38);
+    lv_obj_send_event(lv_obj_get_parent(find_text(root, "Covers")), LV_EVENT_SHORT_CLICKED, NULL);
+    assert(oasis.artist_covers && !oasis.flow_artist);
+    action(A_FLOW_ARTIST, ARTIST_SLEEVES);
+    assert(oasis.flow_artist && !oasis.artist_covers);
     action(A_BACK, 0);
     oasis_update(38);
     assert(route.page == ALBUMS && route.id == 1 && flow.image && flow.owner == 1 && flow.count == lib->count(LIST_ALBUMS, 1) &&
@@ -18809,7 +20096,7 @@ static void flow_gesture_test(lv_indev_t *input, void (*capture)(const char *)) 
     capture("flow-artist.ppm");
     action(A_PAGE, SET_MUSIC);
     oasis_update(38);
-    tap_text(FLOW_LABEL " on artist pages");
+    action(A_FLOW_ARTIST, ARTIST_LIST);
     action(A_BACK, 0);
     oasis_update(38);
     assert(!oasis.flow_artist && rows.on && !flow.image && flow.owner == -2);
@@ -18873,6 +20160,729 @@ static void now_year_test(void) {
     render();
     oasis_update(38);
     assert(find_text(body, said));
+}
+/* ---- Up next and the track lists (D429) ---- */
+static void test_device(const char *name);
+extern int demo_named_track; /* lib_demo.c: a track with a longer name, for a moment */
+extern const char *demo_named;
+static int test_order[QUEUE_MAX], test_order_n;
+static void queue_of(const int *ids, int n, int at) {
+    oasis.queue_count = 0;
+    for (int i = 0; i < n; i++)
+        oasis.queue[oasis.queue_count++] = (Entry){ids[i], oasis.next_key++};
+    oasis.current = at;
+    oasis.playing = true;
+    oasis.elapsed = 5;
+}
+static void order_note(void) {
+    test_order_n = lib->queue_count();
+    for (int i = 0; i < test_order_n; i++)
+        test_order[i] = lib->queue_track(i);
+}
+/* The queue is the one noted, with the row at `from` now at `to`; or with it gone, `to` below 0. */
+static bool order_is(int from, int to) {
+    int want[QUEUE_MAX], n = 0;
+    for (int i = 0; i < test_order_n; i++)
+        if (i != from)
+            want[n++] = test_order[i];
+    if (to >= 0) {
+        memmove(want + to + 1, want + to, (size_t)(n - to) * sizeof(int));
+        want[to] = test_order[from];
+        n++;
+    }
+    if (lib->queue_count() != n)
+        return false;
+    for (int i = 0; i < n; i++)
+        if (lib->queue_track(i) != want[i])
+            return false;
+    return true;
+}
+static void queue_open(void) {
+    modal = NONE;
+    notice[0] = 0;
+    undo.on = false;
+    depth = 1;
+    history[0] = (Route){HOME, -1, 0, 0, 0};
+    route = (Route){QUEUE, -1, 0, 0, 0};
+    render();
+    oasis_update(38);
+    lv_obj_scroll_to_y(body, 0, LV_ANIM_OFF);
+    rows_place();
+    lv_obj_update_layout(root);
+}
+static int row_middle(int position) { /* on the screen */
+    lv_area_t a;
+    lv_obj_update_layout(root);
+    lv_obj_get_coords(rows.row[position % rows.pool], &a);
+    assert(rows.bound[position % rows.pool] == position);
+    return (a.y1 + a.y2) / 2;
+}
+static void finger(lv_indev_t *input, int x, int y, bool down_now, int ms) {
+    test_touch = (lv_indev_data_t){.point = {x, y}, .state = down_now ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED};
+    lv_tick_inc((uint32_t)ms);
+    lv_indev_read(input);
+    oasis_update(38);
+}
+static void swipe_wait(void) {
+    for (int i = 0; i < 40 && swipe_on(); i++) {
+        lv_tick_inc(16);
+        lv_timer_handler();
+        oasis_update(38);
+    }
+    assert(!swipe_on());
+    oasis_update(38);
+}
+/* Left across a row, in steps of `ms`, and lifted. */
+static void row_swipe(lv_indev_t *input, int position, int from_x, int far, int steps, int ms) {
+    int y = row_middle(position);
+    finger(input, from_x, y, true, 10);
+    for (int i = 1; i <= steps; i++)
+        finger(input, from_x - far * i / steps, y + i % 2, true, ms);
+    finger(input, from_x - far, y, false, 5);
+    swipe_wait();
+}
+/* Each line of what a name was cut to is inside its room, begins as the name does and ends as it ends. */
+static void name_cut_test(void) {
+    static const char *const NAMES[] = {
+        "Symphony No. 3 in E minor, Op. 42 (1897 version): II. Andante con moto", "Weightless", "", "A", "Ab",
+        "Sunday, Slowly", "Donaudampfschifffahrtsgesellschaftskapitänsmütze", "Suite für Klavier: Präludium — Ménuet gracieux",
+        "交響曲第三番ホ短調作品四十二　第二楽章　アンダンテ・コン・モート", "Симфония № 3 ми минор, соч. 42: II. Анданте кон мото",
+        "a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f g h i j k l m n o p q r s t u v w x y z",
+        "Live in the Hall, 2019 remaster      (bonus)", "\xE2\x80", "x\xF0\x9F"};
+    char out[NAME_BYTES];
+    for (size_t k = 0; k < sizeof(NAMES) / sizeof(NAMES[0]); k++)
+        for (int w = 60; w <= 420; w += 12)
+            for (int lines = 1; lines <= 2; lines++) {
+                const char *name = NAMES[k];
+                int took = name_cut(name, bold, w, lines, out, sizeof(out)), whole = text_width(name, bold);
+                assert(took >= 1 && took <= lines);
+                if (whole <= w - 4)
+                    assert(took == 1 && !strcmp(out, name));
+                char *second = strchr(out, '\n');
+                assert((took == 2) == (second != NULL));
+                if (second)
+                    *second++ = 0;
+                if (text_width(out, bold) > w + 4 || (second && text_width(second, bold) > w + 4))
+                    printf("OASIS_ROWS name %zu in %d on %d: '%s' %d / '%s' %d\n", k, w, lines, out, text_width(out, bold), second ? second : "",
+                           second ? text_width(second, bold) : 0);
+                assert(text_width(out, bold) <= w + 4 && (!second || (second[0] && second[0] != ' ' && text_width(second, bold) <= w + 4)));
+                if (!name[0] || k >= sizeof(NAMES) / sizeof(NAMES[0]) - 2)
+                    continue; /* the last two are cut short themselves: only that nothing is read past them */
+                const char *end = second ? second : out, *dots = strstr(out, "…"), *tail = dots && !second ? dots + 3 : end;
+                size_t n = strlen(name), t = strlen(tail);
+                assert(!strncmp(out, name, dots ? (size_t)(dots - out) : strlen(out)));
+                if (whole > w)
+                    assert(t <= n && t > 0 && !strcmp(name + n - t, tail));
+            }
+    /* The movements of one work, told apart in the room a row has. */
+    char a[NAME_BYTES], b[NAME_BYTES];
+    for (int lines = 1; lines <= 2; lines++) {
+        name_cut("Symphony No. 3 in E minor, Op. 42 (1897 version): II. Andante con moto", bold, 190, lines, a, sizeof(a));
+        name_cut("Symphony No. 3 in E minor, Op. 42 (1897 version): III. Scherzo: Presto", bold, 190, lines, b, sizeof(b));
+        assert(strcmp(a, b) && strstr(a, "con moto") && strstr(b, "Presto"));
+    }
+}
+/* What is in a row keeps to its own room: on this player, in this type, on this page. */
+static void rows_apart(const char *where) {
+    int seen = 0;
+    lv_obj_update_layout(root);
+    for (int s = 0; s < rows.pool; s++) {
+        int p = rows.bound[s];
+        if (!rows.on || p < 0 || p >= rows.count || lv_obj_is_hidden(rows.row[s]))
+            continue;
+        seen++;
+        lv_obj_t *title = rows.title[s], *sub = rows.sub[s], *length = rows.length[s];
+        bool two = lv_label_get_text(sub)[0] != 0;
+        int title_end = lv_obj_get_y(title) + lv_obj_get_height(title), sub_top = lv_obj_get_y(sub);
+        if (lv_obj_get_y(title) < -1 || title_end > rows.row_h + 1 ||
+            (two && (title_end > sub_top + 4 || sub_top + lv_obj_get_height(sub) > rows.row_h + 2))) {
+            printf("OASIS_ROWS %s row %d: title %d..%d sub %d..%d in %d\n", where, p, (int)lv_obj_get_y(title), title_end, sub_top,
+                   sub_top + (int)lv_obj_get_height(sub), rows.row_h);
+            assert(!"a row's lines do not fit it");
+        }
+        int words_end = rows.text_x + rows.words_w;
+        if (length && lv_label_get_text(length)[0]) {
+            int x = lv_obj_get_x(length);
+            bool with_sub = two && abs((int)lv_obj_get_y(length) - sub_top) < 4;
+            lv_obj_t *beside = with_sub ? sub : title;
+            assert(x + lv_obj_get_width(length) <= words_end + 1 && lv_obj_get_x(beside) + lv_obj_get_width(beside) <= x);
+            assert(text_width(lv_label_get_text(length), small) <= lv_obj_get_width(length));
+        }
+        assert(lv_obj_get_x(title) + lv_obj_get_width(title) <= words_end + 1 && lv_obj_get_width(title) >= 40);
+        lv_obj_t *const END[] = {rows.more[s], rows.handle[s]};
+        for (int e = 0; e < 2; e++)
+            if (END[e] && !lv_obj_is_hidden(END[e])) { /* its mark, not its touch area, which may run under the words' clear end */
+                lv_area_t mark, row;
+                lv_obj_t *icon = NULL;
+                for (uint32_t c = 0; c < lv_obj_get_child_count(END[e]); c++)
+                    if (lv_obj_check_type(lv_obj_get_child(END[e], (int32_t)c), &lv_image_class))
+                        icon = lv_obj_get_child(END[e], (int32_t)c);
+                assert(icon);
+                lv_obj_get_coords(icon, &mark);
+                lv_obj_get_coords(rows.row[s], &row);
+                assert(mark.x1 >= row.x1 + words_end - 1 && mark.x2 < SCREEN_W);
+            }
+    }
+    assert(seen > 0);
+}
+/* Every page with a track's row, on every screen, in both sizes of type, with Wrap and Scroll. */
+static void rows_test(void (*capture)(const char *)) {
+    static const struct {
+        const char *device, *name;
+    } PLAYERS[] = {{"RS2 II", "480"}, {"R3 Pro II", "720"}, {"AP80 Pro Max", "360"}, {"M1 Plus", "320"}, {"V1", "240"}};
+    static const struct {
+        int page, id;
+        const char *name;
+    } PAGES[] = {{QUEUE, -1, "queue"}, {TRACKS, -1, "tracks"}, {ALBUM, 2, "album"}, {PLAYLIST, 0, "playlist"}, {FAVORITES, -1, "favorites"},
+                 {ALBUMS, -1, "albums"}, {ARTISTS, -1, "artists"}, {MOST_PLAYED, -1, "most-played"}};
+    static const int MIX[] = {17, 27, 34, 21, 12, 0, 30, 39, 4, 23, 7, 28, 33, 18, 2, 9};
+    extern int demo_long_track;
+    char file[80];
+    bool kept_itself = oasis_by_itself;
+    int pocket_cut = 0;
+    oasis_by_itself = true; /* as a player shows it from its image: no Exit in the heading */
+    demo_long_track = 27;
+    bool kept_numbers = oasis.queue_numbers, kept_lengths = oasis.track_lengths;
+    oasis.queue_numbers = oasis.track_lengths = true; /* off at first (D435): on, to see they fit */
+    for (size_t d = 0; d < sizeof(PLAYERS) / sizeof(PLAYERS[0]); d++) {
+        test_device(PLAYERS[d].device);
+        for (int big = 0; big < 2; big++)
+            for (int names = 0; names < NAME_LOOKS; names++) {
+                oasis.large_text = oasis.large_controls = big;
+                oasis.long_names = names;
+                queue_of(MIX, 16, 2);
+                for (size_t p = 0; p < sizeof(PAGES) / sizeof(PAGES[0]); p++) {
+                    depth = 1;
+                    route = (Route){PAGES[p].page, PAGES[p].id, 0, 0, 0};
+                    render();
+                    oasis_update(38);
+                    if (!rows.on || !rows.count)
+                        continue;
+                    snprintf(file, sizeof(file), "lists-%s-%s%s%s.ppm", PLAYERS[d].name, PAGES[p].name, names ? "-scroll" : "", big ? "-large" : "");
+                    rows_apart(file);
+                    narrow_overflow(file);
+                    if (p < 4)
+                        capture(file);
+                    if (PAGES[p].page != QUEUE)
+                        continue;
+                    if (!big && !names) { /* a hold's menu (D435), at its top and at its foot where it scrolls */
+                        int playing = lib->queue_current();
+                        lv_obj_send_event(rows.row[(playing + 1) % rows.pool], LV_EVENT_LONG_PRESSED, NULL);
+                        oasis_update(38);
+                        assert(modal == CONTEXT && queue_context() == playing + 1 && find_text(sheet, "Remove from Up next") &&
+                               find_text(sheet, "Move earlier") && find_text(sheet, "Move later") && find_text(sheet, "View album"));
+                        snprintf(file, sizeof(file), "lists-%s-queue-hold.ppm", PLAYERS[d].name);
+                        narrow_overflow(file);
+                        capture(file);
+                        if (lv_obj_get_scroll_bottom(sheet) > 0) {
+                            lv_obj_scroll_to_y(sheet, lv_obj_get_scroll_y(sheet) + lv_obj_get_scroll_bottom(sheet), LV_ANIM_OFF);
+                            oasis_update(38);
+                            snprintf(file, sizeof(file), "lists-%s-queue-hold-foot.ppm", PLAYERS[d].name);
+                            capture(file);
+                        }
+                        action(A_CLOSE, 0);
+                        oasis_update(38);
+                        lv_obj_send_event(rows.row[playing % rows.pool], LV_EVENT_LONG_PRESSED, NULL);
+                        oasis_update(38);
+                        assert(modal == CONTEXT && queue_context() == playing && !find_text(sheet, "Remove from Up next") &&
+                               find_text(sheet, "Move later"));
+                        action(A_CLOSE, 0);
+                        oasis_update(38);
+                        lv_obj_send_event(rows.row[0], LV_EVENT_LONG_PRESSED, NULL);
+                        oasis_update(38);
+                        assert(modal == CONTEXT && queue_context() == 0 && !find_text(sheet, "Move earlier"));
+                        action(A_CLOSE, 0);
+                        oasis_update(38);
+                    }
+                    if (!big && !names) { /* as it comes, numbers and lengths off (D435) */
+                        oasis.queue_numbers = oasis.track_lengths = false;
+                        render();
+                        oasis_update(38);
+                        snprintf(file, sizeof(file), "lists-%s-queue-at-first.ppm", PLAYERS[d].name);
+                        rows_apart(file);
+                        capture(file);
+                        oasis.queue_numbers = oasis.track_lengths = true;
+                        render();
+                        oasis_update(38);
+                    }
+                    assert(!strncmp(lv_label_get_text(rows.sub[0]), "1 · ", 5) && !strcmp(lv_label_get_text(rows.length[0]), "5:17"));
+                    assert(!strcmp(lv_label_get_text(rows.length[1]), "1:02:07"));
+                    /* The heading clear of its buttons, which it ran under on Pocket */
+                    lv_obj_t *head = NULL, *save = find_action(root, A_NEW_PLAYLIST);
+                    for (uint32_t c = 0; c < lv_obj_get_child_count(root) && !head; c++) {
+                        lv_obj_t *l = lv_obj_get_child(root, (int32_t)c);
+                        if (lv_obj_check_type(l, &lv_label_class) && !strcmp(lv_label_get_text(l), T("Up next")))
+                            head = l;
+                    }
+                    assert(head && save);
+                    lv_area_t h, b;
+                    lv_obj_get_coords(head, &h);
+                    lv_obj_get_coords(save, &b);
+                    assert(h.x1 + text_width(T("Up next"), lv_obj_get_style_text_font(head, 0)) <= b.x1);
+                    if (POCKET) { /* Clear upcoming in full, in every language on the PC */
+                        const WordLanguage *was = word_language;
+                        for (int l = -1; l < (getenv("OASIS_TEST_ALL_WORDS") ? WORD_LANGUAGE_COUNT : 0); l++) {
+                            word_language = l < 0 ? NULL : &WORD_LANGUAGES[l];
+                            render();
+                            oasis_update(38);
+                            lv_obj_t *clear = lv_obj_get_child(find_action(body, A_CLEAR_UPCOMING), 0);
+                            lv_area_t c;
+                            lv_obj_update_layout(root);
+                            lv_obj_get_coords(clear, &c);
+                            int cw = text_width(T("Clear upcoming"), lv_obj_get_style_text_font(clear, 0));
+                            if (cw > lv_obj_get_width(clear) || c.x2 >= SCREEN_W) {
+                                printf("OASIS_ROWS %s%s: Clear upcoming %d of %d\n", l < 0 ? "en" : word_language->code, big ? " large" : "", cw, (int)lv_obj_get_width(clear));
+                                pocket_cut++;
+                            }
+                        }
+                        word_language = was;
+                        render();
+                        oasis_update(38);
+                    }
+                    /* No Edit: a grip on every row but the one playing, where the ... was (D435) */
+                    assert(rows.grips && !rows.edit && !find_text(root, "Edit") && rows.length[0]);
+                    for (int s2 = 0; s2 < rows.pool; s2++)
+                        if (rows.bound[s2] >= 0 && rows.bound[s2] < rows.count)
+                            assert(!rows.more[s2] && rows.handle[s2] && lv_obj_is_hidden(rows.handle[s2]) == (rows.bound[s2] == lib->queue_current()));
+                }
+            }
+    }
+    assert(!pocket_cut);
+    oasis.queue_numbers = kept_numbers;
+    oasis.track_lengths = kept_lengths;
+    demo_long_track = -1;
+    oasis_by_itself = kept_itself;
+    test_device("RS2 II");
+}
+static void up_next_test(lv_indev_t *input, void (*capture)(const char *)) {
+    static Model kept;
+    static const int MIX[] = {17, 27, 34, 21, 12, 0, 30, 39, 4, 23, 7, 28, 33, 18, 2, 9, 17, 27};
+    Route kept_route = route;
+    int kept_depth = depth, kept_modal = modal;
+    kept = oasis;
+    memset(notice, 0, sizeof(notice));
+    oasis.reduced_motion = oasis.large_text = false;
+    {
+        static Model fresh;
+        model_init(&fresh); /* off at first, in every Oasis Core product (D435) */
+        assert(!fresh.queue_numbers && !fresh.track_lengths);
+    }
+    oasis.queue_numbers = oasis.track_lengths = true;
+    render();
+    name_cut_test();
+
+    /* ---- A swipe to the left takes the row out; Undo puts it back, by a finger on the notice. */
+    queue_of(MIX, 18, 2);
+    queue_open();
+    order_note();
+    int plays = lib->now_track();
+    row_swipe(input, 4, 420, 300, 6, 16);
+    assert(route.page == QUEUE && order_is(4, -1) && lib->now_track() == plays && !strcmp(notice, "Removed from Up next") && undo.on && toast);
+    assert(!strncmp(lv_label_get_text(rows.sub[4]), "5 · ", 5)); /* numbered again at once */
+    capture("up-next-undo.ppm");
+    lv_area_t a;
+    lv_obj_update_layout(root);
+    lv_obj_get_coords(lv_obj_get_parent(find_text(toast, "Undo")), &a);
+    swipe_test_input(input, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, 0, 0);
+    assert(order_is(0, 0) && !undo.on);
+    oasis_update(38);
+    assert(!toast && !notice[0]);
+    /* Half way there, as it looks; then back. */
+    int y = row_middle(4);
+    finger(input, 420, y, true, 10);
+    finger(input, 300, y, true, 60);
+    assert(swipe.held && swipe.x == 120 && lv_obj_get_style_x(rows.row[4], 0) == -120);
+    finger(input, 180, y, true, 60);
+    capture("up-next-swipe.ppm");
+    int root_was = (int)(uintptr_t)root;
+    action(A_NEXT, 0); /* the next track begins: the page waits for the finger */
+    oasis_update(38);
+    assert((int)(uintptr_t)root == root_was && swipe.held);
+    finger(input, 400, y, true, 60);
+    finger(input, 400, y, false, 60);
+    swipe_wait();
+    assert(order_is(0, 0) && route.page == QUEUE && lv_obj_get_style_x(rows.row[4], 0) == 0);
+    lib->queue_select(2);
+    queue_open();
+    /* Short of half way, slowly: it stays, and the track is not played. A flick past a quarter goes. */
+    row_swipe(input, 4, 420, 150, 5, 60);
+    assert(order_is(0, 0) && route.page == QUEUE);
+    row_swipe(input, 4, 420, 150, 3, 8);
+    assert(order_is(4, -1));
+    queue_put_back();
+    assert(order_is(0, 0));
+    /* Not the row playing; not up and down; not from Back's strip, which goes back; not to the right. */
+    queue_open();
+    row_swipe(input, 2, 420, 300, 6, 16);
+    assert(order_is(0, 0) && route.page == QUEUE);
+    queue_open();
+    drag_test_input(input, 300, row_middle(4), -60, -200, 8);
+    assert(order_is(0, 0) && route.page == QUEUE && lv_obj_get_scroll_y(body) > 0);
+    queue_open();
+    drag_test_input(input, 200, row_middle(4), 200, 0, 6);
+    assert(order_is(0, 0) && route.page == QUEUE);
+    queue_open();
+    drag_test_input(input, 20, row_middle(4), 200, 0, 6);
+    finish_test_slide();
+    oasis_update(38);
+    if (route.page != HOME || !order_is(0, 0))
+        printf("OASIS_ROWS back: page %d depth %d modal %d order %d\n", route.page, depth, modal, order_is(0, 0));
+    assert(order_is(0, 0) && route.page == HOME);
+    /* A hold first opens the row's menu, Up next's own (D435): the swipe that follows is nothing. */
+    queue_open();
+    y = row_middle(4);
+    finger(input, 300, y, true, 10);
+    finger(input, 300, y, true, 600);
+    oasis_update(38);
+    assert(modal == CONTEXT && queue_context() == 4 && find_text(sheet, "Remove from Up next") && find_text(sheet, "Move earlier") &&
+           find_text(sheet, "Move later") && find_text(sheet, "View album") && find_text(sheet, "Play next") && find_text(sheet, "Track details"));
+    capture("up-next-hold.ppm");
+    finger(input, 80, y, true, 60);
+    finger(input, 80, y, false, 60);
+    assert(!swipe_on() && order_is(0, 0));
+    action(A_CLOSE, 0);
+    oasis_update(38);
+    /* Reduced motion: the row stays still under the finger and goes as it lifts. */
+    oasis.reduced_motion = true;
+    queue_open();
+    y = row_middle(4);
+    finger(input, 420, y, true, 10);
+    finger(input, 120, y, true, 60);
+    assert(swipe.held && lv_obj_get_style_x(rows.row[4], 0) == 0);
+    finger(input, 120, y, false, 60);
+    assert(!swipe_on());
+    oasis_update(38);
+    assert(order_is(4, -1));
+    queue_put_back();
+    oasis.reduced_motion = false;
+    /* The finger down again while the row before still goes: that one is gone, and this touch is no swipe. */
+    queue_open();
+    y = row_middle(4);
+    finger(input, 420, y, true, 10);
+    finger(input, 120, y, true, 60);
+    finger(input, 120, y, false, 10);
+    assert(swipe.settling);
+    finger(input, 420, y, true, 10);
+    finger(input, 420, y, false, 10);
+    swipe_wait();
+    assert(order_is(4, -1));
+    queue_put_back();
+
+    /* ---- Undo: the first and the last row, the track moving on meanwhile, and when the offer is over. */
+    queue_of(MIX, 18, 3);
+    order_note();
+    static const int PLACES[] = {0, 17, 4, 2};
+    for (int i = 0; i < 4; i++) {
+        queue_open();
+        unsigned key = oasis.queue[oasis.current].key;
+        queue_take(PLACES[i]);
+        assert(order_is(PLACES[i], -1) && undo.on && oasis.queue[oasis.current].key == key);
+        queue_put_back();
+        assert(order_is(0, 0) && oasis.queue[oasis.current].key == key && oasis.current == 3);
+    }
+    queue_open();
+    queue_take(3); /* the one playing */
+    assert(order_is(0, 0) && !undo.on);
+    queue_take(17);
+    lib->enqueue((Item){ITEM_TRACK, 5}, false); /* one added after it was taken from the end: back where it was */
+    queue_put_back();
+    assert(lib->queue_count() == 19 && lib->queue_track(17) == MIX[17] && lib->queue_track(18) == 5);
+    queue_of(MIX, 18, 3);
+    queue_take(8);
+    lib->step(1);
+    queue_put_back();
+    assert(order_is(0, 0) && oasis.current == 4);
+    queue_of(MIX, 18, 3);
+    queue_take(4); /* the next one, and the music passes its place: straight after what plays now, so it is heard */
+    lib->step(1);
+    queue_put_back();
+    assert(lib->queue_count() == 18 && oasis.current == 4 && lib->queue_track(4) == MIX[5] && lib->queue_track(5) == MIX[4] &&
+           lib->queue_track(6) == MIX[6]);
+    queue_of(MIX, 18, 3);
+    queue_take(8);
+    oasis_update(38);
+    action(A_CLEAR_CONFIRM, 0);
+    assert(!undo.on);
+    queue_of(MIX, 18, 3);
+    queue_open();
+    queue_take(8);
+    queue_of((int[]){1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, 12, 0); /* another queue: nothing of the old one's goes in */
+    queue_put_back();
+    assert(lib->queue_count() == 12);
+    queue_of(MIX, 18, 3);
+    queue_open();
+    queue_take(8);
+    oasis_update(38);
+    oasis_frames_shown++;
+    oasis_update(38);
+    lv_tick_inc(UNDO_MS - 200);
+    oasis_update(38);
+    assert(undo.on && toast);
+    lv_tick_inc(400);
+    oasis_update(38);
+    assert(!undo.on && !toast);
+    queue_put_back();
+    assert(order_is(8, -1));
+    /* Two of one track stay two, each its own. */
+    queue_of(MIX, 18, 3);
+    order_note();
+    queue_take(16);
+    assert(lib->queue_track(0) == MIX[16] && lib->queue_count() == 17);
+    queue_put_back();
+    assert(order_is(0, 0));
+
+    /* ---- Always movable (D435): no Edit; dragged by the grip in the ...'s place, under a finger, the list scrolling near
+     * its foot though its rows are the same twelve. A tap on a row plays it. */
+    queue_open();
+    assert(rows.grips && !rows.edit && rows.handle[1] && !rows.more[1] && !find_text(root, "Edit") && !find_text(root, "Done"));
+    assert(lv_obj_is_hidden(rows.handle[3]) && !lv_obj_is_hidden(rows.handle[4])); /* none on the row playing */
+    int grip_x;
+    lv_obj_update_layout(root);
+    lv_obj_get_coords(rows.handle[1], &a);
+    grip_x = (a.x1 + a.x2) / 2;
+    {
+        lv_area_t r;
+        lv_obj_get_coords(rows.row[1], &r);
+        assert(a.x2 >= r.x2 - 2 && a.x2 < SCREEN_W); /* at the row's right */
+    }
+    y = row_middle(1);
+    swipe_test_input(input, 150, y, 0, 0); /* a tap on a row plays it */
+    oasis_update(38);
+    assert(lib->queue_current() == 1);
+    queue_of(MIX, 18, 3);
+    order_note();
+    queue_open();
+    y = row_middle(1);
+    finger(input, grip_x, y, true, 10);
+    if (rows.drag_slot != 1) {
+        lv_obj_t *hit = lv_indev_get_active_obj();
+        lv_obj_get_coords(rows.handle[1], &a);
+        printf("OASIS_ROWS grip: slot %d at %d,%d handle %d..%d %d..%d hit %p handle %p scroll %d modal %d\n", rows.drag_slot, grip_x, y, (int)a.x1, (int)a.x2,
+               (int)a.y1, (int)a.y2, (void *)hit, (void *)rows.handle[1], (int)lv_obj_get_scroll_y(body), modal);
+    }
+    assert(rows.drag_slot == 1);
+    finger(input, grip_x, y + rows.pitch, true, 30);
+    finger(input, grip_x, y + 2 * rows.pitch, true, 30);
+    assert(rows.drag_to == 3);
+    root_was = (int)(uintptr_t)root;
+    action(A_NEXT, 0); /* the next track begins: the page waits for the row to be put down */
+    oasis_update(38);
+    assert((int)(uintptr_t)root == root_was && rows.drag_slot == 1);
+    capture("up-next-drag.ppm");
+    finger(input, grip_x, y + 2 * rows.pitch, false, 10);
+    oasis_update(38);
+    assert(order_is(1, 3) && rows.grips && route.page == QUEUE);
+    queue_of(MIX, 18, 3);
+    queue_open();
+    y = row_middle(1);
+    finger(input, grip_x, y, true, 10);
+    lv_obj_get_coords(body, &a);
+    for (int i = 0; i < 400 && lv_obj_get_scroll_bottom(body) > 0; i++)
+        finger(input, grip_x, a.y2 - 10, true, 16);
+    finger(input, grip_x, a.y2 - 1, true, 16);
+    int to = rows.drag_to;
+    assert(to >= 16);
+    finger(input, grip_x, a.y2 - 1, false, 10);
+    oasis_update(38);
+    assert(order_is(1, to));
+    for (int s = 0; s < rows.pool; s++) /* every row says what is there now */
+        if (rows.bound[s] >= 0 && rows.bound[s] < rows.count)
+            assert(!strncmp(lv_label_get_text(rows.sub[s]), (char[]){(char)('0' + (rows.bound[s] + 1) / (rows.bound[s] >= 9 ? 10 : 1)), 0}, 1));
+    /* A queue that became another under the finger is left as it is. */
+    queue_of(MIX, 18, 3);
+    queue_open();
+    y = row_middle(1);
+    finger(input, grip_x, y, true, 10);
+    finger(input, grip_x, y + 2 * rows.pitch, true, 30);
+    queue_of((int[]){1, 2, 3, 4, 5, 6}, 6, 0);
+    order_note();
+    finger(input, grip_x, y + 2 * rows.pitch, false, 10);
+    assert(order_is(0, 0));
+    /* Remove from the menu a hold opens, with its notice; then Back, and Undo from the page under it. */
+    queue_of(MIX, 18, 3);
+    order_note();
+    queue_open();
+    lv_obj_send_event(rows.row[5], LV_EVENT_LONG_PRESSED, NULL);
+    oasis_update(38);
+    assert(modal == CONTEXT && queue_context() == 5);
+    tap_text("Remove from Up next");
+    oasis_update(38);
+    assert(order_is(5, -1) && undo.on && modal == NONE);
+    action(A_BACK, 0);
+    oasis_update(38);
+    finish_test_slide();
+    assert(route.page != QUEUE);
+    if (undo.on) { /* its notice is still up on the page under it, and still does what it says */
+        assert(toast && find_text(toast, "Undo"));
+        action(A_QUEUE_MENU, QUEUE_UNDO);
+        oasis_update(38);
+        assert(order_is(0, 0) && !undo.on);
+    }
+    queue_open();
+    assert(!rows.edit);
+    /* The menu: no Remove for the row playing. */
+    queue_of(MIX, 18, 3);
+    queue_open();
+    action(A_QUEUE_MENU, 3);
+    oasis_update(38);
+    assert(find_text(sheet, "Move later") && !find_text(sheet, "Remove from Up next"));
+    action(A_CLOSE, 0);
+    action(A_QUEUE_MENU, 4);
+    oasis_update(38);
+    tap_text("Remove from Up next");
+    oasis_update(38);
+    assert(order_is(4, -1) && undo.on && modal == NONE);
+    /* Emptied, and one row alone. */
+    queue_of(MIX, 1, 0);
+    queue_open();
+    assert(rows.count == 1);
+    queue_of(MIX, 0, 0);
+    oasis.playing = false;
+    queue_open();
+    assert(find_text(body, "Your queue is empty.") && !find_text(root, "Edit"));
+
+    /* ---- Settings: numbers and lengths off and on, and kept; a file from before them has them off (D435). */
+    queue_of(MIX, 18, 3);
+    action(A_TRACK_NUMBERS, ROWS_SET_QUEUE_NUMBERS);
+    action(A_TRACK_NUMBERS, ROWS_SET_LENGTHS);
+    queue_open();
+    assert(!oasis.queue_numbers && !oasis.track_lengths && !strcmp(lv_label_get_text(rows.sub[0]), artist_names[library[tracks[MIX[0]].album].artist]) &&
+           !rows.length[0]);
+    {
+        static char text[PREFS_MAX];
+        static Model back;
+        oasis.long_names = NAMES_SCROLL;
+        assert(prefs_write(&oasis, text, sizeof(text)) > 0);
+        model_init(&back);
+        assert(!back.queue_numbers && !back.track_lengths && back.long_names == NAMES_WRAP);
+        prefs_read(&back, text);
+        assert(!back.queue_numbers && !back.track_lengths && back.long_names == NAMES_SCROLL);
+        model_init(&back);
+        prefs_read(&back, "version=13\ntrack_numbers=0\nlong_names=9\n"); /* from before them: off, as at first (D435) */
+        assert(!back.queue_numbers && !back.track_lengths && back.long_names == NAMES_WRAP && !back.track_numbers);
+        prefs_read(&back, "version=13\nqueue_numbers=1\ntrack_lengths=1\n"); /* saved on by a build that had them on: kept */
+        assert(back.queue_numbers && back.track_lengths);
+    }
+    action(A_PAGE, SET_MUSIC);
+    oasis_update(38);
+    tap_text("Show track lengths");
+    tap_text("Show numbers in Up next");
+    assert(oasis.queue_numbers && oasis.track_lengths);
+    action(A_PAGE, SET_DISPLAY);
+    oasis_update(38);
+    tap_text("Long names");
+    oasis_update(38);
+    capture("long-names-setting.ppm");
+    tap_text("Wrap");
+    oasis_update(38);
+    assert(oasis.long_names == NAMES_WRAP && drop_open == DROP_NONE);
+
+    /* ---- Scroll: the playing row's name alone, a pause, then along; two passes and it rests. */
+    oasis.long_names = NAMES_SCROLL;
+    static const char *const LONG_NAME = "Symphony No. 3 in E minor, Op. 42 (1897 version): II. Andante con moto";
+    demo_named_track = 21;
+    demo_named = LONG_NAME;
+    queue_of(MIX, 18, 3);
+    queue_open();
+    assert(rows.name_slot == 3 && !lv_obj_is_hidden(rows.run.window) && lv_obj_is_hidden(rows.title[3]) && rows.run.x == 0);
+    for (int i = 0; i < 14; i++) {
+        lv_tick_inc(100);
+        oasis_update(38);
+    }
+    assert(rows.run.x == 0);
+    for (int i = 0; i < 20; i++) {
+        lv_tick_inc(50);
+        oasis_update(38);
+    }
+    assert(rows.run.x >= 20 && rows.run.x <= 26);
+    capture("up-next-scroll.ppm");
+    int x_was = rows.run.x;
+    action(A_QUEUE_MENU, 1); /* a sheet over it: it waits */
+    oasis_update(38);
+    lv_tick_inc(90);
+    oasis_update(38);
+    assert(rows.run.x <= x_was + 3);
+    action(A_CLOSE, 0);
+    oasis_update(38);
+    int steps = 0;
+    while (rows.name_slot >= 0 && steps++ < 4000) {
+        lv_tick_inc(50);
+        oasis_update(38);
+    }
+    assert(steps < 4000 && !lv_obj_is_hidden(rows.title[3]) && strstr(lv_label_get_text(rows.title[3]), "…"));
+    for (int i = 0; i < 60; i++) { /* at rest: nothing more to draw for it */
+        lv_tick_inc(50);
+        oasis_update(38);
+        assert(rows.name_slot < 0);
+    }
+    oasis.reduced_motion = true;
+    name_rested = -1;
+    queue_open();
+    assert(rows.name_slot < 0);
+    oasis.reduced_motion = false;
+    demo_named_track = -1;
+
+    /* ---- Pocket's keys: the selection stops at each row and its grip; Play on a grip picks the row up, and a hold on a
+     * row opens its menu (D435). */
+    test_device("V1");
+    oasis.large_controls = false;
+    oasis.keys_select = true;
+    queue_of(MIX, 18, 3);
+    order_note();
+    queue_open();
+    int at_grip = -1, at_row = -1;
+    for (int i = 0; i < 30 && at_grip < 0; i++) {
+        oasis_key(OASIS_KEY_NEXT);
+        oasis_update(38);
+        SelectTarget t[SELECT_MAX];
+        int n = select_targets(t), k = select_find(t, n);
+        for (int s = 0; s < rows.pool; s++) {
+            if (t[k].o == rows.handle[s] && rows.bound[s] == 1)
+                at_grip = s;
+            for (int j = 0; j < n; j++) /* the row itself is a stop too, for a tap that plays it and a hold for its menu */
+                if (t[j].o == rows.row[s] && rows.bound[s] == 1)
+                    at_row = s;
+        }
+    }
+    assert(at_row == 1 && at_grip == 1);
+    oasis_key(OASIS_KEY_PLAY);
+    assert(key_lift == 1 && rows.drag_slot == 1);
+    for (int i = 0; i < 6; i++) {
+        oasis_key(OASIS_KEY_NEXT);
+        oasis_update(38);
+    }
+    assert(rows.drag_to == 7 && order_is(0, 0));
+    capture("v1-up-next-lift.ppm");
+    oasis_key(OASIS_KEY_PREV);
+    oasis_key(OASIS_KEY_PLAY);
+    oasis_update(38);
+    assert(key_lift < 0 && order_is(1, 6) && select_shown);
+    order_note();
+    oasis_key(OASIS_KEY_PLAY); /* on its grip still */
+    assert(key_lift >= 0);
+    oasis_key(OASIS_KEY_NEXT);
+    lv_tick_inc(SELECT_MS + 100); /* left alone: back where it was */
+    oasis_update(38);
+    assert(key_lift < 0 && order_is(0, 0));
+    select_clear();
+    lv_obj_send_event(rows.row[4], LV_EVENT_LONG_PRESSED, NULL); /* Play held on a row, as the keys send it */
+    oasis_update(38);
+    assert(modal == CONTEXT && queue_context() == 4 && find_text(sheet, "Move later") && find_text(sheet, "View album"));
+    capture("v1-up-next-menu.ppm");
+    action(A_CLOSE, 0);
+    oasis_update(38);
+    test_device("RS2 II");
+
+    rows_test(capture);
+    oasis = kept;
+    route = kept_route;
+    depth = kept_depth;
+    modal = kept_modal;
+    notice[0] = 0;
+    undo.on = false;
+    render();
+    oasis_update(38);
+    puts("OASIS_UP_NEXT_OK off_at_first numbers grips hold drag swipe undo long_names lengths keys every_screen");
 }
 static void gesture_test(void (*capture)(const char *)) {
     /* The tiles this test reaches for, whatever the menu holds by default. */
@@ -19541,11 +21551,11 @@ static void gesture_test(void (*capture)(const char *)) {
         lv_draw_buf_t *behind = snapshot_route((Route){HOME, -1, 0, 0, 0});
         assert(behind && now_wait_from == first && album_color_full == full && !album_color_changed);
         lv_draw_buf_destroy(behind);
-        uint32_t wash_was = wash_top;
+        uint32_t wash_was = wash_now.top;
         lib_covers_changed = true;
         oasis_update(38);
         assert(now_wait_from < 0 && lv_image_get_src(player_art) && lv_image_get_src(player_art) != old);
-        assert(album_color_full == full || wash_top != wash_was); /* and the page takes the new color */
+        assert(album_color_full == full || wash_now.top != wash_was); /* and the page takes the new color */
         /* There turns out to be no cover: the letter at once, and the plain theme. */
         lib_demo_late_album = first;
         lib_demo_late_none = true;
@@ -19618,7 +21628,19 @@ static void gesture_test(void (*capture)(const char *)) {
         int was = lib->now_track();
         swipe_test_input(input, 300, 400, -120, 6); /* not from the edge: no queue, and it is on the art */
         assert(route.page == PLAYER && lib->now_track() != was);
-        action(A_PREV, 0);
+        /* The art pulled back well into a track starts it again: the same cover, so it goes back to its place rather than
+         * out of the way of another (D426). */
+        int next = lib->now_track();
+        for (int i = 0; i < 60; i++) { /* the next one's cover in, and still */
+            lv_tick_inc(16);
+            lv_timer_handler();
+            oasis_update(38);
+        }
+        assert(!art_enter);
+        lib->seek(40);
+        swipe_test_input(input, 180, 400, 120, 6);
+        assert(route.page == PLAYER && lib->now_track() == next && lib->elapsed() == 0 && !art_enter);
+        swipe_test_input(input, 180, 400, 120, 6);
         oasis_update(38);
         assert(lib->now_track() == was);
     }
@@ -19915,6 +21937,7 @@ static void gesture_test(void (*capture)(const char *)) {
     oasis.quick[1] = QUICK_SETTINGS;
     oasis.quick_count = 2;
     flow_gesture_test(input, capture);
+    up_next_test(input, capture);
     lv_anim_delete(input, NULL); /* a scroll throw still running would use the freed indev */
     lv_indev_delete(input);
     puts("OASIS_GESTURES_OK hold_release scroll_cancel edge_back history_scroll flow_priority "
@@ -20967,6 +22990,117 @@ static void test_device(const char *name) {
     if (lv_display_get_vertical_resolution(NULL) != SCREEN_H || lv_display_get_horizontal_resolution(NULL) != SCREEN_W)
         lv_display_set_resolution(lv_display_get_default(), SCREEN_W, SCREEN_H);
 }
+/* The rows of a snapshot where something other than the colour at (bx, by) is drawn, between x0 and x1 and y0 and y1. */
+static void ink_rows(const lv_draw_buf_t *shot, int x0, int x1, int y0, int y1, int bx, int by, int *first, int *last) {
+    const uint8_t *b = shot->data + by * shot->header.stride + bx * 2;
+    uint16_t bg = (uint16_t)(b[0] | b[1] << 8);
+    *first = *last = -1;
+    for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++) {
+            const uint8_t *q = shot->data + y * shot->header.stride + x * 2;
+            uint16_t c = (uint16_t)(q[0] | q[1] << 8);
+            if (2 * abs((c >> 11) - (bg >> 11)) + abs(((c >> 5) & 63) - ((bg >> 5) & 63)) + 2 * abs((c & 31) - (bg & 31)) > 12) {
+                if (*first < 0)
+                    *first = y;
+                *last = y;
+                break;
+            }
+        }
+}
+/* Now Playing's pill as drawn (D437): its words' ink in its middle, a row at most between the room over them and under
+ * them (an ascender over the capitals the row), and the times level with them. Their box in the middle had put the
+ * words 2 or 3 px low, 10 rows over the ink and 5 under on the RS2 II, as a tester's photo showed. */
+static void pill_level(const char *tag, const char *when) {
+    lv_obj_update_layout(root);
+    lv_area_t pill, times;
+    lv_obj_get_coords(player_chip, &pill);
+    lv_obj_get_coords(progress_text, &times);
+    lv_draw_buf_t *shot = lv_snapshot_take(root, LV_COLOR_FORMAT_RGB565);
+    assert(shot);
+    int top, bottom, t_top, t_bottom;
+    ink_rows(shot, pill.x1 + 16, pill.x2 - 16, pill.y1 + 1, pill.y2 - 1, (pill.x1 + pill.x2) / 2, pill.y1 + 1, &top, &bottom);
+    ink_rows(shot, times.x1, times.x1 + 60, times.y1, times.y2, times.x1 + 90, times.y1, &t_top, &t_bottom);
+    lv_draw_buf_destroy(shot);
+    int over = top - (pill.y1 + 1), under = (pill.y2 - 1) - bottom;
+    printf("OASIS_PILL %s %s over=%d under=%d words=%d..%d times=%d..%d\n", tag, when, over, under, top, bottom, t_top,
+           t_bottom);
+    if (!lv_obj_get_style_border_width(player_chip, 0))
+        return; /* Pocket's chip, no pill: its words on the times' line (D204) */
+    assert(top >= 0 && t_top >= 0);
+    assert(under - over >= -1 && under - over <= 2);
+    assert(abs((top + bottom) - (t_top + t_bottom)) <= 3); /* their middles within a row and a half */
+}
+/* An MQA track says so (D423), at the width of the player the checks are at: "MQA" in the codec's place on Now
+ * Playing's chip, no wider than "FLAC" was, followed as the track changes; both on the signal path's file line. */
+static void mqa_here(void (*capture)(const char *), const char *tag) {
+    Route kept_route = route;
+    int kept_depth = depth;
+    char name[64];
+    modal = NONE;
+    depth = 0;
+    lib->play((Item){ITEM_ALBUM, 0}, 0);
+    demo_format = "FLAC \xC2\xB7 24-bit \xC2\xB7 44.1 kHz";
+    demo_mqa = false;
+    route = (Route){PLAYER, -1, 0, 0, 0};
+    render();
+    char flac[48], mqa[48];
+    snprintf(flac, sizeof(flac), "%s", lv_label_get_text(player_chip_text));
+    assert(!strncmp(flac, "FLAC", 4) && !lv_obj_is_hidden(player_chip));
+    pill_level(tag, "drawn");
+    snprintf(mqa, sizeof(mqa), "MQA%s", flac + 4);
+    lv_point_t was, is;
+    lv_text_get_size(&was, flac, lv_obj_get_style_text_font(player_chip_text, 0), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    for (int i = 0; i < 2; i++) { /* the next track begins, MQA: the page still up; then the page drawn again */
+        demo_mqa = true;
+        if (i)
+            render();
+        else {
+            lv_tick_inc(500);
+            oasis_update(38);
+        }
+        assert(!strcmp(lv_label_get_text(player_chip_text), mqa));
+        pill_level(tag, i ? "drawn-again" : "followed");
+        lv_text_get_size(&is, mqa, lv_obj_get_style_text_font(player_chip_text, 0), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        assert(is.x <= was.x && is.x <= lv_obj_get_style_width(player_chip_text, 0));
+    }
+    snprintf(name, sizeof(name), "%s-mqa-player.ppm", tag);
+    capture(name);
+    demo_mqa = false; /* and the one after, not */
+    lv_tick_inc(500);
+    oasis_update(38);
+    assert(!strcmp(lv_label_get_text(player_chip_text), flac));
+    demo_mqa = true;
+    route = (Route){SIGNAL_PATH, -1, 0, 0, 0};
+    render();
+    oasis_update(38);
+    lv_obj_update_layout(body);
+    { /* on one line, or where that has no room in two, parted after MQA and nowhere inside a fact */
+        lv_text_get_size(&is, "FLAC \xC2\xB7 MQA \xC2\xB7 24-bit \xC2\xB7 44.1 kHz", normal, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        lv_obj_t *file = find_part(root, "FLAC \xC2\xB7 MQA");
+        assert(file && !strcmp(lv_label_get_text(file), is.x <= lv_obj_get_width(file) ? "FLAC \xC2\xB7 MQA \xC2\xB7 24-bit \xC2\xB7 44.1 kHz"
+                                                                                       : "FLAC \xC2\xB7 MQA\n24-bit \xC2\xB7 44.1 kHz"));
+    }
+    snprintf(name, sizeof(name), "%s-mqa-signal-path.ppm", tag);
+    narrow_overflow(name);
+    assert(!cut_labels(root, name));
+    capture(name);
+    demo_mqa = false;
+    render();
+    assert(find_text(root, demo_format) && !find_part(root, "MQA"));
+    demo_mqa = true; /* a format that can't be MQA, and none yet: as they were */
+    demo_format = "MP3 \xC2\xB7 44.1 kHz";
+    render();
+    assert(find_text(root, demo_format) && !find_part(root, "MQA"));
+    demo_format = "";
+    render();
+    assert(find_text(root, "Format not known yet") && !find_part(root, "MQA"));
+    demo_mqa = false;
+    route = kept_route;
+    depth = kept_depth;
+    render();
+    oasis_update(38);
+    printf("OASIS_MQA_SHOWN_OK %s\n", tag);
+}
 /* The phone's controls on the receiver's page: Previous, Play, Next from left to right, Play in the card's middle and the
  * others as far from it on either side, inside the card and clear of one another, at every width (D421). */
 static void receiver_controls_test(void (*capture)(const char *)) {
@@ -21479,6 +23613,7 @@ static void screen_pass(const char *env, const char *prefix, const char *tag, vo
 }
 /* The lists of D266 and D267 on a screen of this size: the cover's menu whole on the screen, a playlist with none, the
  * bar over Files, and the letter strip lit. Each goes by its own name in the captures. */
+static void files_rows_here(void (*capture)(const char *), const char *who); /* D438, below */
 static void list_changes_here(void (*capture)(const char *), const char *who) {
     char name[64];
     int one = lib->at(LIST_PLAYLISTS, -1, 0);
@@ -21539,6 +23674,58 @@ static void list_changes_here(void (*capture)(const char *), const char *who) {
     capture(name);
     strip_let_go();
     strip_clear();
+    files_rows_here(capture, who);
+}
+/* Files' rows as a track list's at this size (D438): a folder of a folder, a song with a long name and a text, each row
+ * a track list's height with its tile a cover's size, every word inside its row and the screen; who-files-rows.ppm.
+ * The folder is taken away after, so the checks that count the card's top see it as it was. */
+static void files_rows_here(void (*capture)(const char *), const char *who) {
+    extern const char *demo_files_root;
+    static const char *const MADE[] = {"Rows here/A folder/x.flac",
+                                       "Rows here/2018-04-20 - Eat the Elephant, the deluxe edition remastered.flac",
+                                       "Rows here/notes.txt"};
+    char name[64], path[700];
+    Route kept_route = route;
+    int kept_depth = depth, kept_modal = modal;
+    for (int k = 0; k < 3; k++)
+        test_files_put(MADE[k]);
+    test_files_top();
+    test_files_open("Rows here");
+    assert(route.page == FILES && files_list.count == 3 && files_built == 3);
+    lv_obj_update_layout(root);
+    int pitch = files_pitch();
+    printf("OASIS_FILES_ROWS %s rows=%d pitch=%d art=%d\n", who, files_built, pitch, ROW_ART);
+    for (uint32_t r = 0; r < lv_obj_get_child_count(files_group.card); r++) {
+        lv_obj_t *row = lv_obj_get_child(files_group.card, (int32_t)r);
+        lv_obj_t *tile = lv_obj_get_child(row, 1); /* after the button's own empty words */
+        lv_area_t at;
+        lv_obj_get_coords(row, &at);
+        assert(lv_obj_get_height(row) == pitch - 6 && tile && lv_obj_get_width(tile) == ROW_ART &&
+               lv_obj_get_height(tile) == ROW_ART && at.x2 <= SCREEN_W);
+        for (uint32_t c = 0; c < lv_obj_get_child_count(row); c++) {
+            lv_obj_t *l = lv_obj_get_child(row, (int32_t)c);
+            lv_area_t w;
+            lv_obj_get_coords(l, &w);
+            assert(w.x2 <= at.x2 && w.y2 <= at.y2 && w.y1 >= at.y1);
+            if (lv_obj_check_type(l, &lv_label_class) && !strncmp(lv_label_get_text(l), "2018", 4))
+                assert(strstr(lv_label_get_text(l), "\xE2\x80\xA6") && lv_obj_get_style_text_font(l, 0) == bold);
+        }
+    }
+    snprintf(name, sizeof(name), "%s-files-rows.ppm", who);
+    capture(name);
+    for (int k = 0; k < 3; k++) {
+        snprintf(path, sizeof(path), "%s/%s", demo_files_root, MADE[k]);
+        remove(path);
+    }
+    snprintf(path, sizeof(path), "%s/Rows here/A folder", demo_files_root);
+    rmdir(path);
+    snprintf(path, sizeof(path), "%s/Rows here", demo_files_root);
+    rmdir(path);
+    modal = kept_modal; /* back to the page it was on, as it was */
+    depth = kept_depth;
+    route = kept_route;
+    render();
+    oasis_update(38);
 }
 /* Whether a control is on the screen, and inside the sheet it is in where that does not scroll. */
 static bool on_screen(lv_obj_t *o) {
@@ -21713,7 +23900,12 @@ static void test_shade_foot(void) {
         }
     assert(32 + SHADE_HEIGHT <= SCREEN_H);
 }
+#include "parity_checks.inc"
 void oasis_offscreen_test(void (*capture)(const char *)) {
+    if (getenv("OASIS_PARITY_ONLY")) {
+        parity_checks(capture);
+        return;
+    }
     counts_check(); /* D314 */
     /* The RS2 II's pages wherever it runs, the R1's check included: the R1's are looked at where it is named (D145). */
     test_device("RS2 II");
@@ -22157,13 +24349,19 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     int ids[8];
     action(A_PAGE, SET_MUSIC);
     oasis_update(38);
-    assert(find_text(root, FLOW_LABEL " on artist pages") && find_text(root, "Immersive " FLOW_LABEL)); /* D192 */
+    assert(find_text(root, "Albums on artist pages") && find_text(root, "Immersive " FLOW_LABEL)); /* D192 */
     action(A_BACK, 0);
     oasis_update(38);
     assert(route.page == ALBUMS && route.id == 1 && albums_in_view(ids) == 2 && library[ids[1]].artist == 1);
     action(A_ITEM, packed((Item){ITEM_ALBUM, 3}));
     oasis_update(38);
+    /* Its tracks are numbered as Oasis comes (D425). Off from here on, until Music settings turns them on below. */
+    assert(rows.numbered && !rows.bare && !strcmp(lv_label_get_text(rows.number[0]), "1"));
     capture("album.ppm");
+    oasis.track_numbers = false;
+    render();
+    oasis_update(38);
+    capture("album-not-numbered.ppm");
     /* Not numbered: no pictures beside the tracks, the titles at the left, and
      * no line naming the album's own artist again (D64). */
     lv_obj_update_layout(root);
@@ -22214,17 +24412,22 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     action(A_QUEUE, 0);
     oasis_update(38);
     capture("queue.ppm");
-    { /* Every row of Up next names its track's artist under its title, the first to the last, as the list is
-       * scrolled through (D263). */
+    { /* Every row of Up next names its track's artist under its title, after its place (D429), the first to the last, as
+       * the list is scrolled through (D263). */
         assert(rows.on && rows.source == ROWS_QUEUE && rows.count == lib->queue_count() && rows.count > 1 &&
                !rows.album_artist[0]);
         int was = lv_obj_get_scroll_y(body);
         for (int position = 0; position < rows.count; position++) {
             lv_obj_scroll_to_y(body, row_y(position), LV_ANIM_OFF);
             rows_place();
-            int slot = position % POOL, t = lib->queue_track(position);
-            assert(rows.bound[slot] == position && t >= 0 &&
-                   !strcmp(lv_label_get_text(rows.sub[slot]), artist_names[library[tracks[t].album].artist]));
+            int slot = position % rows.pool, t = lib->queue_track(position);
+            char says[80];
+            const char *who = t >= 0 ? artist_names[library[tracks[t].album].artist] : "";
+            if (oasis.queue_numbers) /* its place only where that is on (D435) */
+                snprintf(says, sizeof(says), "%d · %s", position + 1, who);
+            else
+                snprintf(says, sizeof(says), "%s", who);
+            assert(rows.bound[slot] == position && t >= 0 && !strcmp(lv_label_get_text(rows.sub[slot]), says));
         }
         lv_obj_scroll_to_y(body, was, LV_ANIM_OFF);
         rows_place();
@@ -22261,7 +24464,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(cover_color(&test_cover, &found) && (found >> 16 & 255) == 255);
         test_cover.header.cf = LV_COLOR_FORMAT_ARGB8888; /* what it cannot read, it leaves alone */
         assert(!cover_color(&test_cover, &found));
-        assert(route.page == PLAYER && album_color_known && lv_obj_get_style_bg_image_src(root, 0) == &wash_image);
+        assert(route.page == PLAYER && album_color_known && lv_obj_get_style_bg_image_src(root, 0) == &wash_now.image);
         char place[32];
         snprintf(place, sizeof(place), "%d of %d", lib->queue_current() + 1, lib->queue_count());
         assert(lib->queue_count() < 2 || find_text(root, place)); /* D105 */
@@ -22276,7 +24479,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(!album_color_known && !lv_obj_get_style_bg_image_src(root, 0) && lv_obj_get_style_bg_opa(body, 0) == LV_OPA_COVER);
         render();
         oasis_update(38);
-        assert(album_color_known && lv_obj_get_style_bg_image_src(root, 0) == &wash_image); /* and back */
+        assert(album_color_known && lv_obj_get_style_bg_image_src(root, 0) == &wash_now.image); /* and back */
         oasis.album_color = false;
         render();
         assert(!lv_obj_get_style_bg_image_src(root, 0));
@@ -22465,6 +24668,42 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         action(A_NEXT, 0);
         assert(lib->playing());
         oasis.skip_stays_paused = true;
+        /* More than 3 seconds in, Previous starts the track again; within them, the track before (D426). The same from
+         * the screen, a key (a headphone remote's and Bluetooth headphones' too), and a button given Previous, as Play
+         * pressed twice is on the R1. */
+        route = (Route){PLAYER, 0, 0, 0, 0};
+        render();
+        oasis_update(38);
+        for (int way = 0; way < 3; way++) {
+#define PRESS_PREVIOUS() (way == 0 ? action(A_PREV, 0) : way == 1 ? oasis_key(OASIS_KEY_PREV) : oasis_fn_run(FN_PREV))
+            lib->play((Item){ITEM_ALBUM, 2}, 1);
+            int second = lib->now_track();
+            lib->seek(40);
+            PRESS_PREVIOUS();
+            assert(lib->now_track() == second && lib->elapsed() == 0 && lib->playing());
+            PRESS_PREVIOUS();
+            assert(lib->now_track() == track && lib->playing());
+            lib->play((Item){ITEM_ALBUM, 2}, 1);
+            lib->seek(3); /* not more than 3 */
+            PRESS_PREVIOUS();
+            assert(lib->now_track() == track);
+            /* Paused: the track's beginning, paused still; with the setting off it plays from there. */
+            lib->play((Item){ITEM_ALBUM, 2}, 1);
+            lib->seek(40);
+            lib->toggle();
+            PRESS_PREVIOUS();
+            assert(lib->now_track() == second && lib->elapsed() == 0 && !lib->playing());
+            PRESS_PREVIOUS();
+            assert(lib->now_track() == track && !lib->playing());
+            oasis.skip_stays_paused = false;
+            lib->play((Item){ITEM_ALBUM, 2}, 1);
+            lib->seek(40);
+            lib->toggle();
+            PRESS_PREVIOUS();
+            assert(lib->now_track() == second && lib->elapsed() == 0 && lib->playing());
+            oasis.skip_stays_paused = true;
+#undef PRESS_PREVIOUS
+        }
         /* Where they are set, and that they are kept. */
         route = (Route){SET_MUSIC, -1, 0, 0, 0};
         render();
@@ -22795,10 +25034,23 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             oasis.reduced_motion = false;
             oasis_update(38);
             assert(swap_due && !big.coming);
+            /* Chosen from Sleeves' row, which is in memory, with nothing asked of the library, whose read of the place
+             * holds the screen while the card is busy; from the library only before the row is read. */
+            lib_demo_flow_unread = true;
+            unsigned reads = lib_demo_album_reads;
+            lv_tick_inc(SWAP_EVERY_MS + 1);
+            oasis_update(38);
+            assert(big.coming && lib_demo_album_reads > reads);
+            lib_demo_flow_unread = false;
+            oasis_update(38);
+            lv_tick_inc(SWAP_FADE_MS + 1);
+            oasis_update(38);
+            assert(!big.coming);
+            reads = lib_demo_album_reads;
             /* One on its way goes when the music starts. */
             lv_tick_inc(SWAP_EVERY_MS + 1);
             oasis_update(38);
-            assert(big.coming);
+            assert(big.coming && lib_demo_album_reads == reads);
             lib->toggle();
             oasis_update(38);
             assert(!big.coming && lib->playing() && (big.fade_at || big.pan));
@@ -22816,6 +25068,9 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         /* Playing again: it fades in over the column and takes up the drift where it stopped. */
         action(A_TOGGLE_PLAY, 0);
         oasis_update(38);
+        assert(lib->playing() && !big.fade_at); /* the page first, the picture after its frame (D453) */
+        oasis_frames_shown++;
+        oasis_update(38);
         assert(lib->playing() && big.fade_at && big.incoming && !lv_obj_is_hidden(big.cell) && !big.under && !lv_obj_is_hidden(big.first));
         lv_tick_inc(BIG_FADE_MS / 2);
         oasis_update(38);
@@ -22832,6 +25087,9 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         pending = true; /* as a new track does */
         oasis_update(38);
         assert(big.playing == 3 && big.pan);
+        assert(big_album == 2 && big.incoming && !big.fade_at && lv_obj_is_hidden(big.incoming)); /* the title first (D453) */
+        oasis_frames_shown++;
+        oasis_update(38);
         assert(big_album == 2 && big.incoming && big.fade_at && big.incoming_album == 3 && big_pan_ms == 0);
         assert(big.pane_pan && big.pane_incoming && menu_pictures_held() == 2);
         lv_tick_inc(BIG_FADE_MS + 1);
@@ -22861,11 +25119,13 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_update(38);
         assert(!big.cell && big_album == -1);
         lib_demo_large_wait = true;
+        lib_demo_uncached_album = 4; /* nor in the card's cache, so no stand-in (D453) */
         lib->play((Item){ITEM_ALBUM, 4}, 0);
         pending = true;
         oasis_update(38);
         assert(big.playing == 4 && big.cell && lv_obj_is_hidden(big.cell) && big.incoming && !big.fade_at && !big.under && big_album == -1);
         assert(!lv_obj_is_hidden(big.first));
+        oasis_frames_shown++;
         lib_demo_large_wait = false;
         lib_covers_changed = true;
         oasis_update(38);
@@ -22873,6 +25133,67 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         lv_tick_inc(BIG_FADE_MS + 1);
         oasis_update(38);
         assert(big_album == 4 && big.pan && big.under);
+        lib_demo_uncached_album = -1;
+        /* The next one late, and small in the card's cache: that, enlarged, comes in at once, and the sharp one over it
+         * when it is made (D453). */
+        lib_demo_large_wait = true;
+        lib->play((Item){ITEM_ALBUM, 1}, 0);
+        pending = true;
+        oasis_update(38);
+        assert(big.playing == 1 && !big.fade_at);
+        lv_tick_inc(400); /* and a page slow to draw is waited for as well */
+        oasis_update(38); /* the session updates twice a frame: not until the page is on the screen */
+        assert(!big.fade_at);
+        oasis_frames_shown++;
+        oasis_update(38);
+        assert(big.playing == 1 && big.fade_at && big.incoming && big.incoming_album == 1 && !lv_obj_is_hidden(big.incoming));
+        const lv_image_dsc_t *stand_in = lv_image_get_src(big.incoming);
+        assert(stand_in && (int)stand_in->header.w == wall_h && big.incoming_soon);
+        lv_tick_inc(BIG_FADE_MS + 1);
+        oasis_update(38);
+        assert(big_album == 1 && big.pan && big_soon && lv_image_get_src(big.pan) == stand_in);
+        lv_refr_now(NULL);
+        capture("home-wall-soon.ppm");
+        oasis_update(38);
+        render(); /* a page drawn again keeps it, with no fade */
+        oasis_update(38);
+        assert(big_album == 1 && big.pan && big_soon && !big.fade_at && lv_image_get_src(big.pan) == stand_in && big.under);
+        int soon_ms = (int)big_pan_ms;
+        oasis_frames_shown++;
+        lib_demo_large_wait = false;
+        lib_covers_changed = true;
+        oasis_update(38);
+        assert(big.fade_at && big.incoming && !big.incoming_soon && lv_image_get_src(big.incoming) != stand_in);
+        assert((int)big_pan_ms >= soon_ms); /* the drift goes on, not from its left again */
+        lv_tick_inc(BIG_FADE_MS + 1);
+        oasis_update(38);
+        assert(big_album == 1 && big.pan && !big_soon && !big.incoming && lv_image_get_src(big.pan) != stand_in);
+        for (int i = 0; i < shown_count; i++)
+            assert(shown[i].size < LIB_COVER_SOON); /* the stand-in let go */
+        /* The next track's, made ahead of the change: once nothing on the screen is waited for, on any page, and not a
+         * second before (D453). */
+        oasis.queue[oasis.current + 1].track = lib->at(LIST_ALBUM_TRACKS, 5, 0);
+        next_cover_keep(true);
+        assert(lib_demo_large_refs[5] == 0);
+        lib_demo_covers_busy = true;
+        for (int i = 0; i < 4; i++)
+            oasis_update(38);
+        assert(lib_demo_large_refs[5] == 0);
+        route = (Route){ALBUMS, -1, 0, 0, 0};
+        render();
+        oasis_update(38);
+        lib_demo_covers_busy = false;
+        for (int i = 0; i < 4; i++)
+            oasis_update(38);
+        assert(route.page == ALBUMS && lib_demo_large_refs[5] == 1 && lib_demo_large_refs[1] >= 1);
+        oasis.home_wall = false; /* and none with no wall to show it */
+        for (int i = 0; i < 4; i++)
+            oasis_update(38);
+        assert(lib_demo_large_refs[5] == 0 && lib_demo_large_refs[1] == 0);
+        oasis.home_wall = true;
+        action(A_HOME, 0);
+        oasis_update(38);
+        puts("OASIS_WALL_SOON_OK");
         /* Reduced motion, and the other views: only the column, or nothing of this. */
         oasis.reduced_motion = true;
         render();
@@ -23954,6 +26275,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             action(A_BACK, 0);
             oasis_update(38);
             printf("OASIS_SIGNAL_PATH_OK\n");
+            mqa_here(capture, "rs2ii"); /* D423 */
         }
         { /* Star ratings (D290): five in a track's menu, a tap for that many, the menu kept; the same again, none */
             int t = lib->at(LIST_TRACKS, -1, 2);
@@ -24484,7 +26806,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         lv_obj_t *it = find_text(root, item_name((Item){ITEM_TRACK, playing}));
         assert(it && lv_color_eq(lv_obj_get_style_text_color(it, 0), lv_color_hex(accent)));
         int marked = 0;
-        for (int slot = 0; slot < POOL; slot++)
+        for (int slot = 0; slot < rows.pool; slot++)
             if (rows.bound[slot] >= 0 && lv_color_eq(lv_obj_get_style_text_color(rows.title[slot], 0), lv_color_hex(accent)))
                 marked++;
         assert(marked == 1);
@@ -24496,11 +26818,11 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_update(38);
         it = find_text(root, item_name((Item){ITEM_TRACK, playing}));
         int slot_now = -1;
-        for (int slot = 0; slot < POOL; slot++)
+        for (int slot = 0; slot < rows.pool; slot++)
             if (rows.title[slot] == it)
                 slot_now = slot;
         assert(slot_now >= 0 && rows.mark[slot_now] && !lv_obj_is_hidden(rows.mark[slot_now]) && lv_obj_is_hidden(rows.number[slot_now]));
-        for (int slot = 0; slot < POOL; slot++)
+        for (int slot = 0; slot < rows.pool; slot++)
             assert(slot == slot_now || rows.bound[slot] < 0 || lv_obj_is_hidden(rows.mark[slot]));
         capture("album-playing-numbers.ppm");
         oasis.track_numbers = numbers_were;
@@ -24512,7 +26834,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(it && lv_color_eq(lv_obj_get_style_text_color(it, 0), lv_color_hex(accent)) &&
                lv_obj_get_style_bg_opa(lv_obj_get_parent(it), 0) == LV_OPA_COVER);
         marked = 0;
-        for (int slot = 0; slot < POOL; slot++)
+        for (int slot = 0; slot < rows.pool; slot++)
             if (rows.bound[slot] >= 0 && lv_obj_get_style_bg_opa(rows.row[slot], 0) == LV_OPA_COVER)
                 marked++;
         assert(marked == 1);
@@ -24524,7 +26846,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(it && lv_color_eq(lv_obj_get_style_text_color(it, 0), lv_color_hex(accent)) &&
                lv_obj_get_style_bg_opa(lv_obj_get_parent(it), 0) == LV_OPA_COVER);
         marked = 0;
-        for (int slot = 0; slot < POOL; slot++)
+        for (int slot = 0; slot < rows.pool; slot++)
             if (rows.bound[slot] >= 0 && lv_obj_get_style_bg_opa(rows.row[slot], 0) == LV_OPA_COVER)
                 marked++;
         assert(marked == 1);
@@ -24741,6 +27063,43 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(fresh.rg_measure && prefs_write(&fresh, a, sizeof(a)) > 0 && strstr(a, "\nrg_measure=1\n"));
         prefs_read(&fresh, "version=13\nrg_measure=0\n");
         assert(!fresh.rg_measure);
+        /* Track numbers turned on once for a player already in use, whatever it saved (D433), and never again: not after
+         * the listener turns them off, nor after an older backup brings back the off it had. */
+        mkdir("/tmp/oasis-track-numbers", 0755);
+        unlink("/tmp/oasis-track-numbers/" TRACK_NUMBERS_DONE);
+        model_init(&fresh);
+        prefs_read(&fresh, "version=13\ntrack_numbers=0\n");
+        assert(track_numbers_once(&fresh, "/tmp/oasis-track-numbers/prefs.txt") && fresh.track_numbers);
+        assert(!access("/tmp/oasis-track-numbers/" TRACK_NUMBERS_DONE, F_OK));
+        fresh.track_numbers = false; /* turned off since */
+        assert(!track_numbers_once(&fresh, "/tmp/oasis-track-numbers/prefs.txt") && !fresh.track_numbers);
+        prefs_read(&fresh, "version=13\ntrack_numbers=0\n"); /* an older backup, restored */
+        assert(!track_numbers_once(&fresh, "/tmp/oasis-track-numbers/prefs.txt") && !fresh.track_numbers);
+        assert(!track_numbers_once(&fresh, "")); /* no settings file: nothing done, nothing marked */
+        unlink("/tmp/oasis-track-numbers/" TRACK_NUMBERS_DONE);
+        /* Rewind after a pause (D430), each its own length, 5 seconds at first. Saved as the switch it was, on is 5
+         * seconds and off is off, in a settings file or an older backup's; what is no length of it is passed over. */
+        model_init(&fresh);
+        assert(fresh.book_rewind == 5 && fresh.episode_rewind == 5);
+        prefs_read(&fresh, "version=13\nbook_rewind=0\nepisode_rewind=1\n");
+        assert(fresh.book_rewind == 0 && fresh.episode_rewind == 5);
+        prefs_read(&fresh, "version=13\nbook_rewind=1\nepisode_rewind=0\n");
+        assert(fresh.book_rewind == 5 && fresh.episode_rewind == 0);
+        fresh.book_rewind = 3;
+        fresh.episode_rewind = 10;
+        assert(prefs_write(&fresh, a, sizeof(a)) > 0 && strstr(a, "\nbook_rewind=3\n") && strstr(a, "\nepisode_rewind=10\n"));
+        model_init(&fresh);
+        prefs_read(&fresh, a);
+        assert(fresh.book_rewind == 3 && fresh.episode_rewind == 10);
+        prefs_read(&fresh, "version=13\nbook_rewind=7\nepisode_rewind=x\n");
+        assert(fresh.book_rewind == 3 && fresh.episode_rewind == 10);
+        /* Track numbers on album pages: on at first, and a saved choice kept either way (D425). */
+        model_init(&fresh);
+        assert(fresh.track_numbers && prefs_write(&fresh, a, sizeof(a)) > 0 && strstr(a, "\ntrack_numbers=1\n"));
+        prefs_read(&fresh, "version=13\ntrack_numbers=0\n");
+        assert(!fresh.track_numbers && prefs_write(&fresh, a, sizeof(a)) > 0 && strstr(a, "\ntrack_numbers=0\n"));
+        prefs_read(&fresh, "version=13\ntrack_numbers=1\n");
+        assert(fresh.track_numbers);
         /* Screen off: seconds or minutes, typed or slid, held to the range, and off. */
         int before = oasis.screen_off;
         action(A_SCREEN_OFF, 0);
@@ -26430,6 +28789,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                 assert(out);
                 fclose(out);
             }
+            oasis.track_opens = false; /* Files' own pages here; on, the song's Now Playing comes (D443, parity_track_opens) */
             action(A_NAV, NAV_FILES);
             oasis_update(38);
             finish_test_slide();
@@ -26460,7 +28820,8 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             finish_test_slide();
             oasis_update(38);
             assert(route.id == 0 && files_list.count == 8);
-            { /* A name that wraps, the last row, inside its card (D348): the card was sized for one line a row. */
+            { /* A long name, the last row, inside its card (D348): the card was sized for one line a row. Since D438 the
+               * name is cut as a track's, at most two lines on Wrap, every row as tall as a track list's. */
                 char made2[300];
                 snprintf(made2, sizeof(made2), "%s/Wrapped", demo_files_root);
                 mkdir(made2, 0755);
@@ -26487,13 +28848,27 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                 oasis_update(38);
                 assert(route.page == FILES && files_list.count == 2 && files_built == 2);
                 lv_obj_update_layout(files_group.card);
-                int card_h = lv_obj_get_height(files_group.card), deepest = 0, tallest = 0;
+                int card_h = lv_obj_get_height(files_group.card), deepest = 0, tallest = 0, shortest = 10000;
                 for (uint32_t c = 0; c < lv_obj_get_child_count(files_group.card); c++) {
                     lv_obj_t *o = lv_obj_get_child(files_group.card, (int32_t)c);
                     deepest = LV_MAX(deepest, lv_obj_get_y(o) + lv_obj_get_height(o));
                     tallest = LV_MAX(tallest, lv_obj_get_height(o));
+                    shortest = LV_MIN(shortest, lv_obj_get_height(o));
                 }
-                assert(tallest > 64 && deepest <= card_h && card_h == files_group.y + 4);
+                assert(tallest == files_pitch() - 6 && shortest == tallest && deepest <= card_h && card_h == files_group.y + 4);
+                const char *cut = NULL; /* the long name's title: its start, an ellipsis and its end, in the bold type */
+                for (uint32_t r = 0; r < lv_obj_get_child_count(files_group.card) && !cut; r++) {
+                    lv_obj_t *row = lv_obj_get_child(files_group.card, (int32_t)r);
+                    for (uint32_t c = 0; c < lv_obj_get_child_count(row); c++) {
+                        lv_obj_t *l = lv_obj_get_child(row, (int32_t)c);
+                        if (lv_obj_check_type(l, &lv_label_class) && !strncmp(lv_label_get_text(l), "2018-04-20", 10)) {
+                            cut = lv_label_get_text(l);
+                            assert(lv_obj_get_style_text_font(l, 0) == bold &&
+                                   lv_obj_get_height(l) <= 2 * lv_font_get_line_height(bold));
+                        }
+                    }
+                }
+                assert(cut && strstr(cut, "\xE2\x80\xA6") && strstr(cut, "remastered"));
                 capture("files-wrapped.ppm");
                 action(A_BACK, 0);
                 finish_test_slide();
@@ -26610,9 +28985,10 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             oasis_update(38);
             assert(route.id == 1 && files_list.count == 200 && files_built < 200 && files_built > 0);
             int first_built = files_built;
-            lv_obj_scroll_to_y(body, 3000, LV_ANIM_OFF);
+            int forty = 40 * files_pitch(); /* forty rows down, in rows as tall as a track list's (D438) */
+            lv_obj_scroll_to_y(body, forty, LV_ANIM_OFF);
             oasis_update(38);
-            assert(files_built > first_built && files_group.y > 3000 && find_text(root, "050.flac"));
+            assert(files_built > first_built && files_group.y > forty && find_text(root, "050.flac"));
             capture("files-many.ppm");
             action(A_BACK, 0);
             finish_test_slide();
@@ -27023,7 +29399,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                            !lv_obj_is_hidden(files_art.tile[song]) && lv_image_get_src(files_art.tile[song]));
                     assert(files_art.album[text] == FILES_ALBUM_UNKNOWN && !files_art.held[text] && !files_art.tile[text]); /* never looked up */
                     lv_obj_update_layout(files_art.row[song]);
-                    assert(lv_obj_get_width(files_art.tile[song]) == 40 && lv_obj_get_height(files_art.row[song]) == 76);
+                    assert(lv_obj_get_width(files_art.tile[song]) == ROW_ART && lv_obj_get_height(files_art.row[song]) == files_pitch() - 6); /* D438 */
                     capture("files-covers.ppm");
                     /* no look in a frame where the list moved */
                     int calls = lib_demo_file_album_calls;
@@ -27037,7 +29413,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                     test_files_settle();
                     song = test_files_at("a.flac");
                     assert(files_art.album[song] == 1 && lv_obj_is_hidden(files_art.tile[song]) &&
-                           !lib->cover_none(1, 40));
+                           !lib->cover_none(1, FILES_ART));
                     lib_demo_uncached_album = -1;
                     files_art.retried_ms = clock_ms() - FILES_COVER_RETRY_MS - 1;
                     test_files_settle();
@@ -27139,7 +29515,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                     assert(files_art.album[artist] == -1 && !files_art.held[artist]);
                     assert(files_art.album[pics] == -1 && files_art.album[long_one] == -1); /* Long: 000 and 199 differ */
                     lv_obj_update_layout(files_art.row[one]);
-                    assert(lv_obj_get_height(files_art.row[one]) == 64); /* a folder's row, as it was */
+                    assert(lv_obj_get_height(files_art.row[one]) == files_pitch() - 6); /* a folder's row, as a song's (D438) */
                     capture("files-folder-covers.ppm");
                     /* finding a folder for a move: the folders are what is chosen, and keep their icons */
                     snprintf(file_moving, sizeof(file_moving), "%s/Covers/Pics/only.jpg", demo_files_root);
@@ -27816,7 +30192,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         rows_place();
         oasis_update(38);
         {
-            int at = clock_place_find("Europe/Berlin", "Munich"), slot = at % POOL;
+            int at = clock_place_find("Europe/Berlin", "Munich"), slot = at % rows.pool;
             assert(rows.bound[slot] == at && !strcmp(lv_label_get_text(rows.title[slot]), "Munich") && !strcmp(lv_label_get_text(rows.sub[slot]), "UTC+1"));
             assert(!ticks_start(at)); /* nothing to tick, nor a menu on a hold */
             lv_obj_send_event(rows.row[slot], LV_EVENT_LONG_PRESSED, NULL);
@@ -27832,8 +30208,8 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         capture("clock-place.ppm");
         tap_text("Munich"); /* the list opens at the one chosen */
         oasis_update(38);
-        assert(route.page == CLOCK_PLACE_PAGE && rows.bound[place_chosen % POOL] == place_chosen &&
-               !strcmp(clock_place_name(place_chosen), "Munich") && !lv_obj_is_hidden(rows.mark[place_chosen % POOL]));
+        assert(route.page == CLOCK_PLACE_PAGE && rows.bound[place_chosen % rows.pool] == place_chosen &&
+               !strcmp(clock_place_name(place_chosen), "Munich") && !lv_obj_is_hidden(rows.mark[place_chosen % rows.pool]));
         capture("clock-place-chosen.ppm");
         action(A_CLOCK_ZONE, PLACE_FIRST + clock_place_find("America/Vancouver", "Vancouver")); /* one with no change */
         oasis_update(38);
@@ -28341,9 +30717,23 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     tap_text("15 seconds");
     assert(oasis.book_back == 15 && drop_open == DROP_NONE);
     capture("music-settings-books.ppm");
+    /* Rewind after a pause: off, or 3, 5 or 10 seconds, 5 at first, and it is what a paused book goes back (D430). */
+    assert(oasis.book_rewind == 5 && oasis.episode_rewind == 5 && find_text(root, "5 seconds"));
     tap_text("Rewind after a pause");
-    assert(!oasis.book_rewind);
-    tap_text("Rewind after a pause");
+    assert(find_text(root, "Off") && find_text(root, "3 seconds") && find_text(root, "10 seconds"));
+    capture("music-settings-books-rewind.ppm");
+    tap_text("10 seconds");
+    assert(oasis.book_rewind == 10 && oasis.episode_rewind == 5 && drop_open == DROP_NONE && find_text(root, "10 seconds"));
+    static const int rewinds[] = {0, 3, 5, 10};
+    for (int i = 0; i < 4; i++) {
+        action(A_BOOK_REWIND, i);
+        assert(oasis.book_rewind == rewinds[i] && lib->book_play(0, 0));
+        lib->seek(100);
+        lib->toggle();
+        lib->toggle();
+        assert(lib->elapsed() == 100 - rewinds[i]);
+    }
+    action(A_BOOK_REWIND, 2);
     oasis.book_back = 30;
     /* The Audiobooks folder scanned from Library scan. */
     action(A_NAV, NAV_LIBRARY);
@@ -28494,6 +30884,37 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     action(A_PIN, packed((Item){ITEM_SHOW, 1}));
     action(A_PIN, packed((Item){ITEM_BOOK, 2}));
     oasis_update(38);
+    /* A show whose every episode has a number is told in order: first to last, and Play starts the first not heard, or
+     * the first again once all are (D427). Small Rooms is one, its first episode the oldest; all are heard here. */
+    action(A_ITEM, packed((Item){ITEM_SHOW, 1}));
+    oasis_update(38);
+    assert(route.page == SHOW && rows.count == 3 && row_item(0).id == 6 && row_item(1).id == 5 && row_item(2).id == 4 &&
+           find_text(root, "Play") && !find_text(root, "Play latest"));
+    capture("show-in-order.ppm");
+    for (int heard = 0; heard < 3; heard++) { /* none heard, then one, then two */
+        static const int told[] = {6, 5, 4};
+        BookNow now;
+        for (int i = 0; i < 3; i++)
+            lib->episode_mark(told[i], i < heard);
+        action(A_ITEM, packed((Item){ITEM_SHOW, 1}));
+        oasis_update(38);
+        tap_text("Play");
+        lib->book_now(&now);
+        assert(route.page == PLAYER && now.episode == told[heard]);
+    }
+    {
+        bool in_order = false;
+        lib->show_mark(1, true);
+        assert(lib->show_from(1, &in_order) == 6 && in_order);
+        assert(lib->show_from(2, &in_order) == 7 && !in_order); /* its newest, heard or not */
+        assert(lib->show_from(-1, &in_order) == -1);
+    }
+    /* And the newest of them all are the newest, its episodes among them. */
+    action(A_NAV, NAV_PODCASTS);
+    action(A_PODCAST_TAB, 1);
+    oasis_update(38);
+    assert(row_item(0).id == 7 && row_item(1).id == 0 && row_item(2).id == 4);
+    action(A_PODCAST_TAB, 0);
     /* A long title is whole on Now Playing, on two lines. */
     action(A_ITEM, packed((Item){ITEM_EPISODE, 6}));
     oasis_update(38);
@@ -28689,8 +31110,16 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     oasis_update(38);
     assert(oasis.episode_back == 30 && oasis.episode_ahead == 60 && oasis.book_back == 30);
     action(A_EPISODE_REWIND, 0);
-    assert(!oasis.episode_rewind);
-    action(A_EPISODE_REWIND, 0);
+    assert(oasis.episode_rewind == 0 && oasis.book_rewind == 5);
+    action(A_EPISODE_REWIND, 1);
+    assert(oasis.episode_rewind == 3 && lib->play((Item){ITEM_EPISODE, 5}, 0));
+    lib->seek(100);
+    lib->toggle();
+    lib->toggle();
+    assert(lib->elapsed() == 97);
+    action(A_EPISODE_REWIND, 2);
+    lib->episode_restart(5); /* no place left in it, so Continue is as it was */
+    lib->toggle();
     oasis.episode_back = 15;
     oasis.episode_ahead = 30;
     /* Library scan says how many, and reads the folder again. */
@@ -30729,6 +33158,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         saver_away_here(capture, "ap80"); /* D409 */
         clock_places_here(capture, "ap80"); /* D410 */
         clock_half_here(capture, "ap80"); /* D416 */
+        mqa_here(capture, "ap80"); /* D423 */
         saver_fits_here(capture, "ap80"); /* D417 */
         screen_pass("OASIS_AP80_PASS", "ap80pass", "AP80_PASS", capture);
         oasis.large_controls = kept_large;
@@ -30829,7 +33259,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                 assert(mini_bar && lv_obj_get_x(mini_bar) + lv_obj_get_width(mini_bar) == 308);
             if (PAGES[i].page == COVER_FLOW_PAGE) { /* the stage the screen's width under the compact heading (D214) */
                 printf("OASIS_M1PLUS_FLOW w=%d h=%d cover=%d\n", flow.w, flow.h, flow.shape.cover);
-                assert(flow.image && flow.w == 320 && flow.shape.cover >= 140);
+                assert(flow.image && flow.w == 320 && flow.shape.cover >= 128);
                 flow_slider_here(capture, "m1plus");
             }
             if (PAGES[i].page == SETTINGS) /* no DAC mode where Sonix's cannot start (D226) */
@@ -30969,6 +33399,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(!ticking());
         clock_places_here(capture, "m1plus"); /* D410 */
         clock_half_here(capture, "m1plus"); /* D416 */
+        mqa_here(capture, "m1plus"); /* D423 */
         saver_fits_here(capture, "m1plus"); /* D417 */
         screen_pass("OASIS_M1PLUS_PASS", "m1pluspass", "M1PLUS_PASS", capture);
         /* An audiobook playing (D201): its art the room left, no card at the foot, its place between the times the way
@@ -31207,6 +33638,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                lv_obj_get_y(volume_pill) + lv_obj_get_height(volume_pill) <= 240);
         capture("v1-volume.ppm");
         lv_obj_set_hidden(volume_pill, true);
+        mqa_here(capture, "v1"); /* D423 */
         { /* The skip keys' selection (D258) */
             bool kept_select = oasis.keys_select;
             oasis.keys_select = true;
@@ -31456,6 +33888,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(!find_text(root, name) && find_shown(root, name) == cut && !find_shown(root, "Northbound"));
         lv_obj_delete(cut);
     }
+    parity_checks(capture);
     assert(!binds_unfit); /* every button drawn above carries its value whole (D367) */
     puts("OASIS_UI_TEST_OK native_callbacks scoped_flow pins queue playlists placement themes "
          "240_navigation_cycles words_in_full audiobooks podcasts wifi bluetooth services converter large_controls status_volume "
@@ -31473,7 +33906,7 @@ static int wait_for_covers(void (*service)(void), int ms) {
         for (int i = 0; i < shown_count; i++)
             if (!shown[i].ready && shown[i].album >= 0)
                 waiting = true;
-        for (int i = 0; rows.on && i < POOL; i++)
+        for (int i = 0; rows.on && i < rows.pool; i++)
             if (!rows.art[i].ready && rows.art[i].album >= 0 && rows.bound[i] >= 0)
                 waiting = true;
         oasis_update(38);
@@ -31650,7 +34083,7 @@ static bool flow_all_sharp(void) {
         return false;
 #endif
     for (int i = 0; i < flow.slot_count; i++)
-        if (!flow.slots[i].image && !lib->cover_none(flow.slots[i].album, flow.slots[i].size))
+        if (!flow.slots[i].image && !lib->cover_none(flow.slots[i].album, flow.slots[i].ask))
             return false;
     return flow.slot_count > 0;
 }
@@ -31853,7 +34286,7 @@ static void check_letters(void (*service)(void), void (*capture)(const char *), 
         }
     char first = name[0] >= 'a' && name[0] <= 'z' ? (char)(name[0] - 32) : name[0];
     const char *letter = rows.slot_word[strip_slot];
-    bool found = rows.bound[position % POOL] == position && !lv_obj_is_hidden(strip_bubble) &&
+    bool found = rows.bound[position % rows.pool] == position && !lv_obj_is_hidden(strip_bubble) &&
                  !strcmp(lv_label_get_text(lv_obj_get_child(strip_bubble, 0)), letter);
     printf("OASIS_LETTERS %s letter=%s first=\"%s\" place=%d of %d shown=%d\n", list, letter,
            item_name(row_item(position)), position, rows.count, found);
@@ -32197,7 +34630,7 @@ void oasis_backend_test(void (*capture)(const char *), void (*service)(void)) {
             lv_obj_scroll_to_y(body, row_y(second) - DISC_HEAD - rows.pitch, LV_ANIM_OFF);
             rows_place();
             show_page(service, capture, "live-album-disc-two.ppm");
-            int slot = second % POOL;
+            int slot = second % rows.pool;
             assert(rows.bound[slot] == second &&
                    (rows.by_place || atoi(lv_label_get_text(rows.number[slot])) == number) &&
                    lv_obj_get_y(rows.row[slot]) == rows.top + second * rows.pitch + 2 * DISC_HEAD);

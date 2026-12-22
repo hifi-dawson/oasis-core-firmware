@@ -18,6 +18,9 @@
  * cover_release and cover_none take it. Past any album a library can have. */
 #define LIB_ART_PLAYLIST 0x10000000
 #define LIB_ART_IS_PLAYLIST(album) ((album) >= LIB_ART_PLAYLIST)
+/* A stand-in for a large cover (D453): cover_cached asked for this much over a size gives the largest cover the card's
+ * cache has of every album, stretched to that size, soon and whatever else is being made. Let go by the same number. */
+#define LIB_COVER_SOON 10000
 /* A picture being made for a playlist. DONE and FAILED are said once. */
 enum { PLAYLIST_ART_IDLE, PLAYLIST_ART_WORKING, PLAYLIST_ART_DONE, PLAYLIST_ART_FAILED };
 
@@ -51,7 +54,8 @@ typedef enum {
     LIST_EPISODES,
     LIST_EPISODES_LATEST,
     LIST_EPISODES_STARTED,
-    LIST_RECENT_ALBUMS /* every album, the newest on the card first by its first file, whatever order Albums is in (D323) */
+    LIST_RECENT_ALBUMS, /* every album, the newest on the card first by its first file, whatever order Albums is in (D323) */
+    LIST_ARTIST_TRACKS /* owner = artist id: what play() of the artist plays, counted for their page (D447) */
 } ListKind;
 #define LIST_IS_BOOKS(kind) ((kind) >= LIST_BOOKS && (kind) <= LIST_SERIES_BOOKS)
 #define LIST_IS_PODCASTS(kind) ((kind) >= LIST_SHOWS && (kind) <= LIST_EPISODES_STARTED)
@@ -216,9 +220,10 @@ enum { LIB_OUTPUT_PHONES, LIB_OUTPUT_BALANCED, LIB_OUTPUT_USB, LIB_OUTPUTS };
  * 2 the sound on Bluetooth, 3 the 4.4 mm socket in use, which only a player whose stock offers it allows, 4 the sound on
  * USB-C. PLAY_REMOTE: the buttons on the headphones' cable (D390), 1 on, as it is until turned off, 0 off, -1 on a player that
  * cannot read them. PLAY_SHUFFLE_ALBUMS (D407): when an album or a Files folder ends, another at random, 1 on, 0 off
- * (as it is until turned on), -1 where the engine has none; the engine's own key, kept as gapless is. */
+ * (as it is until turned on), -1 where the engine has none; the engine's own key, kept as gapless is. PLAY_NEXT_IN_ORDER
+ * (D450): the next in the Album order, or the next folder, in the same way; turning either on turns the other off. */
 enum { PLAY_GAPLESS, PLAY_CROSSFADE, PLAY_RESUME, PLAY_START_VOLUME, PLAY_DRE, PLAY_DSD_PCM, PLAY_LINEOUT, PLAY_LINEOUT_BLOCK,
-       PLAY_REMOTE, PLAY_SHUFFLE_ALBUMS, PLAY_SETTINGS };
+       PLAY_REMOTE, PLAY_SHUFFLE_ALBUMS, PLAY_NEXT_IN_ORDER, PLAY_SETTINGS };
 #define LIB_BALANCE_MOST 200 /* tenths of a dB */
 /* What a track's file says about it, a line at a time (D113). */
 #define LIB_DETAILS_MAX 16
@@ -321,6 +326,10 @@ typedef struct {
     /* Where the track at a place of an album's list sits on the record, as
      * tagged: its disc (1 without a disc tag) and number (0 without one). */
     void (*track_place)(int album, int position, int *disc, int *number);
+    /* How long a track is, in seconds, at once (D429): 0 where its file does not say, below 0 while it is not read yet;
+     * lengths_came says when some have been since. */
+    int (*track_seconds)(int track);
+    bool (*lengths_came)(void);
     /* How many albums each year has, years ascending, the undated left out
      * (D50). 0 until the library has been counted (the subtitles then say so). */
     int (*album_years)(int *years, int *counts, int max);
@@ -418,6 +427,8 @@ typedef struct {
      * music file's picture. One not in the cache is not a failure: cover_none stays false, nothing is said when it is
      * missed, and asked again later it is looked for again. */
     const lv_image_dsc_t *(*cover_cached)(int album, int size);
+    /* No cover that something holds is still to be made: the time to ask for one ahead of its need (D453). */
+    bool (*covers_quiet)(void);
     /* Sleeves (D418): every album of the whole library in the order its list has now, read behind the screen, and the
      * cover of each kept packed on the card, to draw until its own is here. flow_ready asks for both, the covers from
      * `here` outwards; false while they cannot be begun (a scan), so ask again. flow_album is the album at a place of a
@@ -425,7 +436,7 @@ typedef struct {
      * being drawn, NULL while there is none; packed_coming has those of the next frame read meanwhile, not waited for. */
     bool (*flow_ready)(int here);
     int (*flow_album)(int position, int count);
-    const uint8_t *(*cover_packed)(int album);
+    const uint8_t *(*cover_packed)(int album, int *w, int *h); /* and the shape it was: square, but with lib_flow_own */
     void (*packed_coming)(const int *albums, int n);
     /* Playback */
     bool (*playing)(void);
@@ -436,6 +447,7 @@ typedef struct {
     int (*elapsed)(void);
     int (*duration)(void);
     void (*format)(char *out, size_t size); /* "FLAC · 24-bit · 96 kHz", "" when unknown */
+    bool (*now_mqa)(void); /* the track loaded is MQA by its tags (D423): nothing about whether it is unfolded */
     /* Where the queue came from: kind is "Album", "Playlist", "Artist"... */
     void (*playing_from)(char *kind, size_t kind_size, char *title, size_t title_size);
     /* Shuffle on or off, repeat REPEAT_OFF/ALL/ONE. */
@@ -449,6 +461,8 @@ typedef struct {
     bool (*play_random_album)(ListKind kind, int owner);
     bool (*toggle)(void); /* false when refused (DAC mode, D400) or there is nothing to play or pause */
     void (*step)(int direction);
+    /* Whether Previous now starts the track again: more than 3 seconds in, by where it really is (D426). */
+    bool (*previous_again)(void);
     void (*seek)(int seconds);
     int (*enqueue)(Item item, bool next);
     /* And played as the whole queue, or queued, one after another (D155). */
@@ -457,6 +471,7 @@ typedef struct {
     bool (*queue_select)(int index); /* false when refused (DAC mode, D400) or not there */
     void (*queue_move)(int from, int to);
     void (*queue_remove)(int index);
+    void (*queue_insert)(int track, int index); /* one put back where it was; what plays goes on (D429) */
     int (*queue_clear_upcoming)(void); /* everything after the current track; how many went */
     /* Called once per UI loop; true when what is playing or its state changed. */
     bool (*poll)(unsigned seconds_left);
@@ -565,6 +580,9 @@ typedef struct {
     bool (*episode_info)(int episode, EpisodeInfo *out);
     /* A show's episodes, and those not yet heard or begun. */
     bool (*show_counts)(int show, int *episodes, int *fresh);
+    /* The episode a show's Play starts, -1 for none: its newest; in a show whose every episode has a track number, which
+     * is told in order, the first not heard, and the first again once all are (D427). */
+    int (*show_from)(int show, bool *in_order);
     bool (*episode_play)(int episode); /* where it was left, or its start */
     void (*episode_mark)(int episode, bool played);
     void (*episode_restart)(int episode);
@@ -594,6 +612,7 @@ extern bool demo_as_r3p2;      /* for the test: the demo as the R3 Pro II, its t
 extern bool demo_as_m1plus;    /* for the test: the demo as the M1 Plus, its ES9069Q (D208) */
 extern bool demo_as_f28;       /* for the test: the demo as the Surfans F28, its ES9018K2M (D261) */
 extern char demo_scanned[256]; /* the folders the demo's last scan was asked to read, ";" between */
+extern const char *demo_format; extern bool demo_mqa; /* for the test: what the track loaded is, in place of no format */
 extern bool demo_no_podcasts;  /* for the test: a card with no Podcast folder */
 extern bool demo_refuses_play; /* for the test: playback refused, as DAC mode refuses it on a player (D400) */
 extern bool demo_album_artists_fewer; /* for the test: an artist who only guests, in All artists and not Artists (D269) */
@@ -611,6 +630,8 @@ bool lib_sonix_open(const char *card_root, const char *data_dir);
 /* Alone (D72): the settings file Oasis keeps, begun from Sonix's; NULL in a
  * session, which takes a fresh copy of Sonix's each time and gives its level back. */
 extern const char *lib_sonix_kept_config;
+/* A player with no settings yet, as it is set up: its library is filed as the other products file it (D431). */
+extern bool lib_sonix_new_setup;
 /* Where the library goes if it will not open on the card, and whether it had to (D106). */
 extern const char *lib_sonix_fallback_dir;
 extern bool lib_sonix_fell_back;
@@ -635,6 +656,9 @@ void lib_sonix_count_plays(void);
 bool lib_sonix_sync_snapshot(const char *card);
 bool lib_sonix_sync_who(char *id, size_t id_size, char *model, size_t model_size, char *firmware, size_t fw_size); /* D297 */
 int lib_sonix_sync_take_in(const char *card);
+extern struct SyncTook {
+    int plays, favorites, places;
+} lib_sonix_sync_took; /* what the last take-in changed here */
 /* Sync with Oasis (D224): the computer asked to sync the card, written after the snapshot; the request's "written" in
  * written, "" when it couldn't be (no player ID, or the card wouldn't take it). */
 bool lib_sonix_sync_request(const char *card, char *written, size_t size);
@@ -645,6 +669,11 @@ bool lib_sonix_restore_queue(const char *file);
 bool lib_sonix_queue_selftest(const char *file);
 /* Shuffle albums through the engine (D407): the backend check on the PC's made-up card, OASIS_CHECK_SHUFFLE set. */
 bool lib_sonix_shuffle_selftest(void);
+bool lib_sonix_in_order_selftest(void); /* Next album in order (D450): the same, OASIS_CHECK_IN_ORDER set */
+bool lib_sonix_shapes_selftest(void (*service)(void)); /* covers in their own shape, and packed so (D449) */
+bool lib_sonix_enqueue_selftest(void); /* D422: Play next and Add to queue, in the engine's own queue; D429: moves, Undo */
+bool lib_sonix_lengths_selftest(const char *data_dir); /* D429: every track's length read, on the PC's made-up card */
+bool lib_sonix_previous_selftest(void); /* D426 */
 void lib_sonix_perf(char *out, size_t size); /* scroll costs since the last call (the device check) */
 void lib_sonix_perf_us(char *out, size_t size); /* the same in microseconds (the check's timed pages) */
 void lib_sonix_cover_check(int size, int albums); /* Now Playing's cover made twice for a few albums (the check) */
@@ -666,7 +695,11 @@ extern bool lib_demo_small_wait; /* and the column's */
 extern int lib_demo_late_album; /* this album's covers are not ready yet, */
 extern bool lib_demo_late_none; /* or are known not to exist */
 extern int lib_demo_file_album_calls; /* file_album asked, for the checks (D406) */
+extern bool lib_demo_flow_unread;     /* Sleeves' row not read yet: flow_album knows none */
+extern unsigned lib_demo_album_reads; /* places of the whole library's albums asked of the library itself */
 extern bool lib_demo_flow_late, lib_demo_flow_small; /* Sleeves' covers still on their way; its small ones there (D418) */
+extern bool lib_demo_covers_busy; /* covers_quiet says no */
+extern int lib_demo_large_refs[]; /* how often each album's cover over 480 px is held */
 extern int lib_demo_uncached_album;   /* cover_cached finds this album not in the cache */
 extern volatile bool lib_covers_changed;
 /* Set (on the UI thread) when subtitles say more than before: the artists'
@@ -694,4 +727,7 @@ extern volatile uint32_t lib_list_fast_ms;
 /* Cover Flow moving (D190): the passes making covers ahead and measuring replay gain wait for it, as for a list,
  * but the covers the row asks for are made as it moves. */
 extern volatile uint32_t lib_flow_moved_ms;
+/* Sleeves' covers in their own shape (D449): asked for at a size below 0, -164 say, they come whole, their longest side at
+ * least that and the other shorter; one within 1.5 % of square comes as the square. This says which the packed ones are. */
+extern volatile bool lib_flow_own;
 #endif

@@ -27,6 +27,10 @@ cd "$OUT/run" && OASIS_TEST_ALL_WORDS=1 ASAN_OPTIONS=detect_leaks=0 timeout 300 
 rc=$?
 grep -A30 "ERROR: AddressSanitizer" "$OUT/run.log" | head -40
 grep -E "OASIS_UI_TEST_OK|OASIS_GESTURES_OK" "$OUT/run.log"
+# flow.c on its own (D190): the row's shape, taps, ends, reflections and throws.
+gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/flow-test.c" "$HERE/src/flow.c" -lm \
+  -o "$OUT/flow-test" && "$OUT/flow-test" "$HERE/package/art" > "$OUT/flow-test.log" 2>&1 || { cat "$OUT/flow-test.log"; rc=1; }
+tail -1 "$OUT/flow-test.log"
 # wifi_rest.c on its own (D420).
 gcc -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/wifi-rest-test.c" "$HERE/src/wifi_rest.c" -o "$OUT/wifi-rest-test" && "$OUT/wifi-rest-test" || rc=1
 # clock_ask.c on its own (D393).
@@ -139,11 +143,17 @@ gcc -g -O1 -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address,unde
   '-DPD_PORT_TYPE="/tmp/oasis-pd-test/port_type"' \
   -I "$HERE/src" "$HERE/tools/pd-watch-test.c" "$HERE/src/pd_watch.c" "$HERE/src/device.c" \
   -o "$OUT/pd-watch-test" && "$OUT/pd-watch-test" || rc=1
-# ratings.c on its own (D290).
-gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -pthread -I "$HERE/src" "$HERE/tools/ratings-test.c" "$HERE/src/ratings.c" \
+# ratings.c on its own (D290), a sync's take-in written once (D439).
+gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -pthread -Wl,--wrap=fsync,--wrap=rename -I "$HERE/src" "$HERE/tools/ratings-test.c" "$HERE/src/ratings.c" \
   -o "$OUT/ratings-test" && mkdir -p "$OUT/ratings-dir" && "$OUT/ratings-test" "$OUT/ratings-dir" || rc=1
 # Statistics and Duplicates (D291): lib_tools.c and lib_tools_db.c, on a made-up library and card.
 [ -f "$OUT/sqlite3.o" ] || gcc -g -O1 -fsanitize=address,undefined -I "$SONIX" -c "$SONIX/src/system/db/sqlite3_impl.c" -o "$OUT/sqlite3.o"
+# How long each track is (track_lengths.c, D429): read once, kept, on a made-up library.
+gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/track-lengths-test.c" \
+  "$HERE/src/track_lengths.c" "$OUT/sqlite3.o" -lpthread -ldl -lm -o "$OUT/track-lengths-test" &&
+  rm -rf "$OUT/track-lengths" && mkdir -p "$OUT/track-lengths" && "$OUT/track-lengths-test" "$OUT/track-lengths" > "$OUT/track-lengths-test.log" 2>&1 ||
+  { cat "$OUT/track-lengths-test.log"; rc=1; }
+tail -1 "$OUT/track-lengths-test.log"
 gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/lib-tools-test.c" \
   "$HERE/src/lib_tools.c" "$HERE/src/lib_tools_db.c" "$OUT/sqlite3.o" -lpthread -ldl -lm -o "$OUT/lib-tools-test" &&
   rm -rf "$OUT/lib-tools-dir" && mkdir -p "$OUT/lib-tools-dir" && "$OUT/lib-tools-test" "$OUT/lib-tools-dir" || rc=1
@@ -219,6 +229,17 @@ gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HE
   mkdir -p "$OUT/remote-default" && "$OUT/remote-default-test" "$OUT/remote-default" > "$OUT/remote-default-test.log" 2>&1 ||
   { cat "$OUT/remote-default-test.log"; rc=1; }
 tail -1 "$OUT/remote-default-test.log"
+# Gapless playback on unless it was turned off (D425), with Sonix's own config.c.
+gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/gapless-default-test.c" \
+  "$HERE/src/gapless_default.c" "$SONIX/src/system/core/config.c" -o "$OUT/gapless-default-test" &&
+  mkdir -p "$OUT/gapless-default" && "$OUT/gapless-default-test" "$OUT/gapless-default" || rc=1
+# How a new setup files the library (D431), on Sonix's own library.c and config.c and a made-up card.
+[ -f "$OUT/sqlite3.o" ] || gcc -g -O1 -fsanitize=address,undefined -I "$SONIX" -c "$SONIX/src/system/db/sqlite3_impl.c" -o "$OUT/sqlite3.o"
+gcc -std=gnu11 -g -O1 -Wall -Wextra -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/organize-start-test.c" \
+  "$HERE/src/organize_start.c" "$SONIX/src/system/library/library.c" "$SONIX/src/system/core/utils.c" "$SONIX/src/system/core/config.c" \
+  "$OUT/sqlite3.o" -lpthread -ldl -lm -o "$OUT/organize-start-test" && rm -rf "$OUT/organize-start" && mkdir -p "$OUT/organize-start" &&
+  "$OUT/organize-start-test" "$OUT/organize-start" > "$OUT/organize-start-test.log" 2>&1 || { cat "$OUT/organize-start-test.log"; rc=1; }
+tail -1 "$OUT/organize-start-test.log"
 # Slow roll-off kept on the AP80 Pro Max (D387): Sonix's own filterhold.c and alsa-controls.c against a converter whose
 # driver puts it back on Fast 100 ms into every stream. Only where the Sonix checkout has it (the fork's filter-hold).
 if [ -f "$SONIX/src/system/audio/filterhold.c" ]; then

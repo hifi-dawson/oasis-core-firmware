@@ -459,6 +459,16 @@ void oasis_wifisync_demo_sync(const char *computer, int written, int of) {
     ws_now.serial++;
 }
 int oasis_wifisync_demo_answered(void) { return ws_answer; }
+void oasis_wifisync_demo_progress(const WifiSyncProgress *p) {
+    ws_now.progress = *p;
+    ws_now.serial++;
+}
+static WifiSyncLast ws_last_sync;
+void oasis_wifisync_demo_last(const WifiSyncLast *l) { ws_last_sync = l ? *l : (WifiSyncLast){0}; }
+static bool ws_last(WifiSyncLast *out) {
+    *out = ws_last_sync;
+    return out->computer[0] != 0;
+}
 static void ws_state(WifiSyncState *out) { *out = ws_now; }
 static int ws_computers(WifiSyncComputer *out, int max) {
     int n = ws_count < max ? ws_count : max;
@@ -512,7 +522,7 @@ static bool ws_sync_now(void) {
 static void ws_problem(char *out, size_t size) { snprintf(out, size, "%s", ""); }
 static void ws_name(char *out, size_t size) { snprintf(out, size, "%s", "HiBy R1"); }
 const OasisWifiSyncOps oasis_wifisync_demo = {ws_state, ws_computers, ws_pair_answer, ws_forget, ws_disconnect,
-                                              ws_reconnect, ws_sync_now, ws_problem, ws_name};
+                                              ws_reconnect, ws_sync_now, ws_problem, ws_name, ws_last};
 
 /* A shared library's stand-in (D327): a made-up library of 240 artists, two computers on the network, one of them paired,
  * and a made-up card in /tmp for what is picked. Nothing is sent or listened for. */

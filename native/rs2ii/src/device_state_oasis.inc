@@ -16,6 +16,13 @@ bool device_state_step_paused(int direction) {
 #ifdef DEVICE_STATE_HAS_SHUFFLE_ALBUMS
 	/* D407: Shuffle albums takes this step to another album or folder, as only the usual way can. */
 	const char *album = playlist_album();
+#ifdef DEVICE_STATE_HAS_ALBUMS_IN_ORDER
+	/* D450: Next album in order as well. */
+	if (edge && (direction > 0 ? device_state_albums_in_order() && ((album && album[0]) || !playlist_is_custom())
+							   : device_state_in_order_back_ready())) {
+		return false;
+	}
+#endif
 	if (edge && (direction > 0 ? device_state_shuffle_albums() && ((album && album[0]) || !playlist_is_custom())
 							   : device_state_shuffle_back_ready())) {
 		return false;

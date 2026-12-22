@@ -638,6 +638,60 @@ bool tag_read_gains(const char *path, TagGains *out) {
     return ok;
 }
 
+/* ---- MQA (D423) ---- */
+
+/* One VORBIS_COMMENT block's comments, each looked at by its first bytes alone, so long lyrics or a picture kept as text
+ * cost nothing. A length past the block ends it. */
+#define COMMENTS_MAX 1024
+static bool mqa_comments(int fd, off_t at, uint32_t left) {
+    static const char KEY[] = "MQAENCODER=", NAMED[] = "ENCODER=MQAEncode";
+    uint8_t n[4];
+    if (left < 8 || !read_at(fd, at, n, 4) || le32(n) > left - 8)
+        return false;
+    at += 8 + (off_t)le32(n); /* the vendor, and how many there are: the block's end says it better */
+    left -= 8 + le32(n);
+    for (int i = 0; i < COMMENTS_MAX && left >= 4; i++) {
+        if (!read_at(fd, at, n, 4) || le32(n) > left - 4)
+            return false;
+        uint32_t len = le32(n);
+        char start[sizeof(NAMED)] = "";
+        if (!read_at(fd, at + 4, start, len < sizeof(start) - 1 ? len : sizeof(start) - 1))
+            return false;
+        if (!strncasecmp(start, KEY, sizeof(KEY) - 1) || !strncasecmp(start, NAMED, sizeof(NAMED) - 1))
+            return true;
+        at += 4 + (off_t)len;
+        left -= 4 + len;
+    }
+    return false;
+}
+bool tag_mqa(const char *path) {
+    if (!ends_with(path, ".flac"))
+        return false;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    uint8_t h[10];
+    off_t at = 0;
+    bool told = false;
+    if (read_at(fd, 0, h, 10) && !memcmp(h, "ID3", 3)) /* put in front by a tagger that did not know FLAC */
+        at = 10 + (off_t)syncsafe(h + 6) + (h[5] & 0x10 ? 10 : 0);
+    if (read_at(fd, at, h, 4) && !memcmp(h, "fLaC", 4)) {
+        at += 4;
+        for (int i = 0; i < BLOCKS_MAX && read_at(fd, at, h, 4); i++) {
+            uint32_t len = (uint32_t)h[1] << 16 | h[2] << 8 | h[3];
+            if ((h[0] & 0x7f) == 4) {
+                told = mqa_comments(fd, at + 4, len);
+                break;
+            }
+            if (h[0] & 0x80 || (h[0] & 0x7f) == 127)
+                break;
+            at += 4 + (off_t)len;
+        }
+    }
+    close(fd);
+    return told;
+}
+
 /* ---- What it should do ---- */
 
 static Buf slurp(const char *path) {
@@ -711,6 +765,72 @@ static bool count_key(const Buf *b, const char *key, int want) {
         if (!strncasecmp((const char *)b->p + i, key, strlen(key)))
             n++;
     return n == want;
+}
+/* A FLAC of its tags and a little audio: `id3` bytes of an ID3v2 tag in front, `picture` bytes of one before the
+ * comments, then those comments, the block saying there are `claimed` of them. */
+static bool mqa_told(const char *dir, const char *name, const char *const *comments, int n, uint32_t claimed, uint32_t id3,
+                     uint32_t picture) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    Buf f = {0}, vc = {0};
+    if (id3) {
+        add(&f, "ID3\x03\x00\x00", 6);
+        add_syncsafe(&f, id3);
+        add_zeros(&f, id3);
+    }
+    add(&f, "fLaC", 4);
+    add_block_head(&f, false, 0, 34);
+    add_zeros(&f, 34);
+    if (picture) {
+        add_block_head(&f, false, 6, picture);
+        add_zeros(&f, picture);
+    }
+    add_le32(&vc, 9);
+    add(&vc, "reference", 9);
+    add_le32(&vc, claimed);
+    for (int i = 0; i < n; i++)
+        vc_add(&vc, comments[i]);
+    add_block_head(&f, true, 4, (uint32_t)vc.len);
+    add(&f, vc.p, vc.len);
+    add_zeros(&f, 100);
+    put_file(path, &f);
+    free(vc.p);
+    free(f.p);
+    return tag_mqa(path);
+}
+static int mqa_self_test(const char *dir) {
+    int bad = 0;
+    char *lyrics = malloc(100001);
+    if (!lyrics)
+        return 1;
+    memset(lyrics, 'x', 100000);
+    memcpy(lyrics, "LYRICS=", 7);
+    lyrics[100000] = 0;
+#define TOLD(n, id3, picture, ...) mqa_told(dir, "mqa.flac", (const char *const[]){__VA_ARGS__}, n, n, id3, picture)
+    bad += check(TOLD(2, 0, 0, "TITLE=Arcadia", "MQAENCODER=MQAEncode v1.1, 2.3.3+800"), "mqa: MQAENCODER");
+    bad += check(TOLD(1, 0, 0, "mqaEncoder="), "mqa: MQAENCODER in any case, with nothing in it");
+    bad += check(TOLD(2, 0, 0, "Encoder=mqaencode v1.1, 2.4.0+0", "TITLE=Arcadia"), "mqa: ENCODER naming MQAEncode");
+    bad += check(TOLD(3, 0, 200000, "TITLE=Arcadia", lyrics, "MQAENCODER=x"), "mqa: after a picture and long lyrics");
+    bad += check(TOLD(1, 3000, 0, "MQAENCODER=x"), "mqa: behind an ID3 tag");
+    bad += check(!TOLD(2, 0, 0, "ENCODER=reference libFLAC 1.3.2", "TITLE=MQAENCODER=x"), "mqa: another encoder");
+    bad += check(!TOLD(3, 0, 0, "COMMENT=ENCODER=MQAEncode", "MQAENCODERS=x", "MQAENCODER"), "mqa: names that are near it");
+    bad += check(!mqa_told(dir, "mqa.flac", NULL, 0, 0, 0, 0), "mqa: no comments");
+    bad += check(!mqa_told(dir, "mqa.flac", NULL, 0, 0xffffffffu, 0, 0), "mqa: a count past the block");
+    bad += check(!mqa_told(dir, "mqa.mp3", (const char *const[]){"MQAENCODER=x"}, 1, 1, 0, 0), "mqa: not a FLAC by name");
+#undef TOLD
+    free(lyrics);
+    char path[512];
+    snprintf(path, sizeof(path), "%s/none.flac", dir);
+    bad += check(!tag_mqa(path) && !tag_mqa(""), "mqa: no file");
+    Buf zeros = {0}; /* "fLaC" and nothing but zeros: blocks with no end to them */
+    add(&zeros, "fLaC", 4);
+    add_zeros(&zeros, 100000);
+    put_file(path, &zeros);
+    bad += check(!tag_mqa(path), "mqa: a damaged file");
+    free(zeros.p);
+    if (!bad)
+        puts("OASIS_MQA_TAGS_OK");
+    return bad;
 }
 int tagwrite_self_test(const char *dir) {
     int bad = 0;
@@ -860,6 +980,7 @@ int tagwrite_self_test(const char *dir) {
     free(utf16.p);
     snprintf(path, sizeof(path), "%s/song.m4a", dir);
     bad += check(tag_write_gains(path, &both, &copied) == TAGW_FORMAT && !tag_writable(path), "m4a: not written");
+    bad += mqa_self_test(dir);
     if (!bad)
         puts("OASIS_TAGWRITE_OK flac mp3 in-place copy odd");
     return bad;

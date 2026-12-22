@@ -15,6 +15,8 @@
  * Music settings' heading is the name in capitals, a word of its own as every heading is. Each language has its own. */
 #define FLOW_LABEL "Sleeves"
 #define FLOW_HEADING "SLEEVES"
+/* Long names (D429), as the Launcher and the iPhone have it: two lines, or one that scrolls on the row playing. */
+enum { NAMES_WRAP, NAMES_SCROLL, NAME_LOOKS };
 typedef struct {
     const char *title;
     int artist, year;
@@ -119,12 +121,16 @@ typedef struct {
     bool black; /* of the two dark themes, Night and not Oasis Core (D94) */
     bool theme_auto; /* the theme by the clock: Day from 7:00 to 19:00, Oasis Core outside them (D282) */
     int wall_every;  /* seconds between the cover wall's changes, 0 Automatic: 5 s (D284) */
+    bool flow_own_shape; /* a cover that isn't square keeps its shape in Sleeves (D449) */
+    bool hide_bars;   /* the heading and the player bar fold away as a list for finding music is scrolled down (D448) */
     bool album_color; /* Now Playing and the bottom bar take the album's color (D96) */
     bool pins_tip_gone; /* the tip on Home about pinning, learned or sent away (D100) */
     bool log_to_card; /* the log kept on the card too, for finding faults (D115) */
     bool home_wall; /* Home as a list beside a wall of covers (D102); else sections_tiles says */
     bool music_tiles, music_counts, reduced_motion, next_bar, darwin_card;
     bool album_unshuffles, skip_stays_paused; /* D128 */
+    bool color_pages;  /* the playing album's color behind the pages for finding music too (D444); Now Playing's is album_color */
+    bool track_opens;  /* a track tapped to play it in a list goes to Now Playing; off, the page stays (D443) */
     bool volume_touch; /* the volume bar moves by a finger as well as the wheel (D132) */
     bool quick_foot;   /* Home and Close as wide buttons at the pull-down's foot, not icons in its heading (D391) */
     bool keys_select;  /* Pocket: the skip keys move a selection over a list, Play opens it (D258) */
@@ -137,6 +143,12 @@ typedef struct {
     int quick[QUICK_MAX], quick_count; /* the pull-down's tiles, in the user's order (D84) */
     int prefs_version; /* the settings file's version as read, 0 with none (D167) */
     bool artist_counts;  /* artists say how many albums they have */
+    bool artists_covers; /* Artists and All artists as covers side by side, not a list (D446) */
+    bool albums_covers;  /* and Albums and Recently added */
+    int cover_columns;   /* how many side by side: 2, 3 or 4, 0 Automatic */
+    bool artist_covers;  /* an artist's albums as covers too (D447); flow_artist, before it, as Sleeves */
+    bool artist_head;    /* their page begins with a cover, the name, the counts, Play and Shuffle; off, as it was */
+    bool artist_choice;  /* and has List, Covers and Sleeves above the albums */
     bool artists_all;    /* the Artists page lists everyone named on the tracks, as All artists does, not album artists (D269) */
     bool album_genre;    /* a detailed album page names the genre */
     bool album_year;     /* album rows say the year (D64) */
@@ -147,11 +159,14 @@ typedef struct {
     /* Audiobooks (D67): the speed (in thousandths), the two skips (seconds),
      * and a few seconds back when a paused book plays again. */
     int book_speed, book_back, book_ahead;
-    bool book_rewind;
+    int book_rewind; /* that rewind: 0 off, 3, 5 or 10 seconds (D430) */
     /* Podcasts' own (D68): listened to otherwise, so set apart. */
     int episode_speed, episode_back, episode_ahead;
-    bool episode_rewind;
+    int episode_rewind;
     bool track_numbers;  /* an album page numbers its tracks, as tagged */
+    bool queue_numbers;  /* Up next says each track's place in the queue (D429) */
+    bool track_lengths;  /* and track lists, album pages and Up next how long each is */
+    int long_names;      /* NAMES_*: a name too long for its row */
     int disc_view;       /* DISCS_*: an album of more than one disc as one list, or a disc at a time */
     bool standby;        /* the player sleeps after a while dark with nothing playing (D51) */
     bool dark_lock;      /* with the screen dark, the chosen buttons do nothing (D52) */
@@ -209,6 +224,7 @@ int enqueue(Model *m, Item item, bool next);
 void play_item(Model *m, Item item, int index);
 void queue_move(Model *m, int from, int to);
 void queue_remove(Model *m, int index);
+void queue_insert(Model *m, int track, int index); /* one put back where it was (D429) */
 int playlist_add(Model *m, int playlist, Item item);
 void advance(Model *m, int direction);
 #endif

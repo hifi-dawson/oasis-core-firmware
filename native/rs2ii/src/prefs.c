@@ -85,6 +85,9 @@ int prefs_write(const Model *m, char *out, size_t size) {
     } flags[] = {{"home_player", m->home_player},     {"bottom_player", m->bottom_player},
                  {"next_bar", m->next_bar},           {"detailed", m->detailed},
                  {"album_unshuffles", m->album_unshuffles}, {"skip_stays_paused", m->skip_stays_paused},
+                 {"track_opens", m->track_opens},
+                 {"color_pages", m->color_pages},
+                 {"hide_bars", m->hide_bars}, {"flow_own_shape", m->flow_own_shape},
                  {"volume_touch", m->volume_touch},
                  {"keys_select", m->keys_select},
                  {"quick_foot", m->quick_foot},
@@ -109,11 +112,13 @@ int prefs_write(const Model *m, char *out, size_t size) {
                  {"status_volume", m->status_volume},
                  {"status_time", m->status_time},
                  {"artist_counts", m->artist_counts}, {"artists_all", m->artists_all},
+                 {"artists_covers", m->artists_covers}, {"albums_covers", m->albums_covers},
+                 {"artist_covers", m->artist_covers}, {"artist_head", m->artist_head}, {"artist_choice", m->artist_choice},
                  {"album_genre", m->album_genre},
                  {"album_year", m->album_year},        {"pins_list", m->pins_list},
-                 {"sections_tiles", m->sections_tiles},   {"book_rewind", m->book_rewind},
-                 {"episode_rewind", m->episode_rewind},
+                 {"sections_tiles", m->sections_tiles},
                  {"track_numbers", m->track_numbers},     {"standby", m->standby},
+                 {"queue_numbers", m->queue_numbers},     {"track_lengths", m->track_lengths},
                  {"dark_lock", m->dark_lock},
                  {"charge_limit", m->charge_limit},   {"charge_slow", m->charge_slow},
                  {"scan_auto", m->scan_auto},         {"scan_retagged", m->scan_retagged},
@@ -121,6 +126,7 @@ int prefs_write(const Model *m, char *out, size_t size) {
     for (size_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++)
         at = put(out, size, at, "%s=%d\n", flags[i].name, flags[i].value);
     at = put(out, size, at, "album_order=%d\n", m->album_order);
+    at = put(out, size, at, "cover_columns=%d\n", m->cover_columns);
     at = put(out, size, at, "screen_off=%d\n", m->screen_off);
     at = put(out, size, at, "playlist_order=%d\n", m->playlist_order);
     at = put(out, size, at, "fn=%d\n", m->fn_action);
@@ -136,6 +142,7 @@ int prefs_write(const Model *m, char *out, size_t size) {
     at = put(out, size, at, "battery_view=%d\n", m->battery_view);
     at = put(out, size, at, "wall_menu=%d\n", m->wall_menu);
     at = put(out, size, at, "wall_every=%d\n", m->wall_every);
+    at = put(out, size, at, "long_names=%d\n", m->long_names);
     at = put(out, size, at, "update_online=%d\n", m->update_online);
     at = put(out, size, at, "book_speed=%d\nbook_back=%d\nbook_ahead=%d\n", m->book_speed, m->book_back,
              m->book_ahead);
@@ -144,6 +151,7 @@ int prefs_write(const Model *m, char *out, size_t size) {
     at = put_list(out, size, at, "home", m->home, m->home_count);
     at = put_list(out, size, at, "music", m->music, m->music_count);
     at = put_list(out, size, at, "quick", m->quick, m->quick_count);
+    at = put(out, size, at, "book_rewind=%d\nepisode_rewind=%d\n", m->book_rewind, m->episode_rewind);
     return prefs_pins_apart ? at : put_pins(m, out, size, at);
 }
 
@@ -178,6 +186,10 @@ static void read_line(Model *m, char *line, bool *pins_cleared) {
                  : !strcmp(name, "next_bar")       ? &m->next_bar
                  : !strcmp(name, "album_unshuffles") ? &m->album_unshuffles
                  : !strcmp(name, "skip_stays_paused") ? &m->skip_stays_paused
+                 : !strcmp(name, "track_opens")    ? &m->track_opens
+                 : !strcmp(name, "color_pages")    ? &m->color_pages
+                 : !strcmp(name, "hide_bars")      ? &m->hide_bars
+                 : !strcmp(name, "flow_own_shape") ? &m->flow_own_shape
                  : !strcmp(name, "volume_touch")   ? &m->volume_touch
                  : !strcmp(name, "keys_select")    ? &m->keys_select
                  : !strcmp(name, "quick_foot")     ? &m->quick_foot
@@ -191,6 +203,11 @@ static void read_line(Model *m, char *line, bool *pins_cleared) {
                  : !strcmp(name, "detailed")       ? &m->detailed
                  : !strcmp(name, "flow_all")       ? &m->flow_all
                  : !strcmp(name, "flow_artist")    ? &m->flow_artist
+                 : !strcmp(name, "artists_covers") ? &m->artists_covers
+                 : !strcmp(name, "albums_covers")  ? &m->albums_covers
+                 : !strcmp(name, "artist_covers")  ? &m->artist_covers
+                 : !strcmp(name, "artist_head")    ? &m->artist_head
+                 : !strcmp(name, "artist_choice")  ? &m->artist_choice
                  : !strcmp(name, "flow_immersive") ? &m->flow_immersive
                  : !strcmp(name, "flow_slider")    ? &m->flow_slider
                  : !strcmp(name, "day")            ? &m->day
@@ -219,9 +236,9 @@ static void read_line(Model *m, char *line, bool *pins_cleared) {
                  : !strcmp(name, "album_year")     ? &m->album_year
                  : !strcmp(name, "pins_list")      ? &m->pins_list
                  : !strcmp(name, "sections_tiles") ? &m->sections_tiles
-                 : !strcmp(name, "book_rewind")    ? &m->book_rewind
-                 : !strcmp(name, "episode_rewind") ? &m->episode_rewind
                  : !strcmp(name, "track_numbers")  ? &m->track_numbers
+                 : !strcmp(name, "queue_numbers")  ? &m->queue_numbers
+                 : !strcmp(name, "track_lengths")  ? &m->track_lengths
                  : !strcmp(name, "standby")        ? &m->standby
                  : !strcmp(name, "dark_lock")      ? &m->dark_lock
                  : !strcmp(name, "charge_limit")   ? &m->charge_limit
@@ -235,6 +252,8 @@ static void read_line(Model *m, char *line, bool *pins_cleared) {
     bool number = v[0] >= '0' && v[0] <= '9';
     if (flag && (!strcmp(v, "0") || !strcmp(v, "1")))
         *flag = v[0] == '1';
+    else if (!strcmp(name, "cover_columns") && strchr("0234", v[0]) && v[0] && !v[1]) /* D446 */
+        m->cover_columns = v[0] - '0';
     else if (!strcmp(name, "album_order") && v[0] >= '0' && v[0] < '0' + ALBUM_ORDERS && !v[1]) /* D191 */
         m->album_order = v[0] - '0';
     else if (!strcmp(name, "playlist_order") && number && x < PLAYLIST_ORDERS)
@@ -251,6 +270,8 @@ static void read_line(Model *m, char *line, bool *pins_cleared) {
         m->battery_view = x;
     else if (!strcmp(name, "wall_menu") && number && x < MENU_LOOKS)
         m->wall_menu = x;
+    else if (!strcmp(name, "long_names") && number && x < NAME_LOOKS) /* D429 */
+        m->long_names = x;
     else if (!strcmp(name, "wall_every") && number && x >= 0 && x <= 60) /* D284 */
         m->wall_every = x;
     else if (!strcmp(name, "update_online") && number && x >= ONLINE_AUTO_DOWNLOAD && x <= ONLINE_AUTO_NONE) /* D339 */
@@ -259,6 +280,9 @@ static void read_line(Model *m, char *line, bool *pins_cleared) {
         m->book_speed = x;
     else if ((!strcmp(name, "book_back") || !strcmp(name, "book_ahead")) && number && x >= 5 && x <= 120)
         *(!strcmp(name, "book_back") ? &m->book_back : &m->book_ahead) = x;
+    else if ((!strcmp(name, "book_rewind") || !strcmp(name, "episode_rewind")) &&
+             (!strcmp(v, "0") || !strcmp(v, "1") || !strcmp(v, "3") || !strcmp(v, "5") || !strcmp(v, "10")))
+        *(!strcmp(name, "book_rewind") ? &m->book_rewind : &m->episode_rewind) = x == 1 ? 5 : x; /* D430: 1 is the switch it was, on */
     else if (!strcmp(name, "episode_speed") && number && x >= 500 && x <= 3000)
         m->episode_speed = x;
     else if ((!strcmp(name, "episode_back") || !strcmp(name, "episode_ahead")) && number && x >= 5 && x <= 120)

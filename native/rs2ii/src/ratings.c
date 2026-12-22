@@ -10,9 +10,14 @@ typedef struct {
     char *path;
     int stars;
 } Rated;
+typedef struct { /* one a take-in brings: its place in what was given, for one said twice */
+    char *path;
+    int stars, at;
+} Taken;
 static Rated *rated;
 static int rated_n, rated_cap;
 static char file_name[600];
+static bool unsaved; /* the last save failed: the next change's, or a take-in's, writes it */
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* Where path is, or where it would go (as -1 - place). */
@@ -62,6 +67,7 @@ static void forget(void) {
 static void save(void) {
     if (!file_name[0])
         return;
+    unsaved = true;
     char tmp[620];
     snprintf(tmp, sizeof(tmp), "%s.part", file_name);
     FILE *f = fopen(tmp, "w");
@@ -73,11 +79,14 @@ static void save(void) {
     ok = !fclose(f) && ok;
     if (!ok || rename(tmp, file_name))
         unlink(tmp);
+    else
+        unsaved = false;
 }
 bool ratings_load(const char *file) {
     pthread_mutex_lock(&lock);
     snprintf(file_name, sizeof(file_name), "%s", file);
     forget();
+    unsaved = false;
     FILE *f = fopen(file, "r");
     if (f) {
         char line[700];
@@ -109,6 +118,78 @@ bool ratings_set(const char *path, int stars) {
         save();
     pthread_mutex_unlock(&lock);
     return ok;
+}
+static int by_place(const void *a, const void *b) {
+    const Taken *x = a, *y = b;
+    int c = strcmp(x->path, y->path);
+    return c ? c : x->at - y->at;
+}
+int ratings_take(const char *root, const RatingTaken *given, int n) {
+    if (!root || !given || n <= 0)
+        return 0;
+    pthread_mutex_lock(&lock);
+    int changed = 0, fresh_n = 0;
+    Taken *fresh = NULL; /* those with no line yet, put in together: one by one, each would move all after it */
+    for (int i = 0; i < n; i++) {
+        const char *path = given[i].path;
+        int stars = given[i].stars;
+        if (!path || !path[0] || strchr(path, '\n') || stars < 0 || stars > 5)
+            continue;
+        size_t len = strlen(root) + strlen(path) + 2;
+        char *full = malloc(len);
+        if (!full)
+            continue;
+        snprintf(full, len, "%s/%s", root, path);
+        int at = find(full);
+        if (at >= 0 || !stars) {
+            if (at >= 0 && rated[at].stars != stars) {
+                rated[at].stars = stars;
+                changed++;
+            }
+            free(full);
+            continue;
+        }
+        if (!fresh && !(fresh = malloc((size_t)(n - i) * sizeof(*fresh)))) {
+            free(full);
+            break;
+        }
+        fresh[fresh_n] = (Taken){full, stars, fresh_n};
+        fresh_n++;
+    }
+    if (fresh_n)
+        qsort(fresh, (size_t)fresh_n, sizeof(*fresh), by_place);
+    int kept = 0;
+    for (int i = 0; i < fresh_n; i++) /* one said twice: the last stands */
+        if (i + 1 < fresh_n && !strcmp(fresh[i].path, fresh[i + 1].path))
+            free(fresh[i].path);
+        else
+            fresh[kept++] = fresh[i];
+    if (kept && rated_n + kept > rated_cap) {
+        Rated *r = realloc(rated, (size_t)(rated_n + kept) * sizeof(*r));
+        if (r) {
+            rated = r;
+            rated_cap = rated_n + kept;
+        } else {
+            while (kept)
+                free(fresh[--kept].path);
+        }
+    }
+    changed += kept;
+    /* Both are in order: the two run together from their ends. */
+    int old = rated_n - 1, to = rated_n + kept - 1;
+    rated_n += kept;
+    for (int in = kept - 1; in >= 0; to--)
+        if (old >= 0 && strcmp(rated[old].path, fresh[in].path) > 0)
+            rated[to] = rated[old--];
+        else {
+            rated[to] = (Rated){fresh[in].path, fresh[in].stars};
+            in--;
+        }
+    free(fresh);
+    if (changed || unsaved)
+        save();
+    pthread_mutex_unlock(&lock);
+    return changed;
 }
 int ratings_count(void) {
     pthread_mutex_lock(&lock);

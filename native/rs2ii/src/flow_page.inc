@@ -16,14 +16,12 @@
 #define FLOW_FRAME_MS 16  /* a frame in 16 ms at most: 60 a second */
 #define FLOW_DRAG_PX 100  /* a finger's travel for one album */
 #define FLOW_TAP_PX 12    /* less than this either way is a tap */
-#define FLOW_CARRY 0.45f  /* a throw goes on as far as its speed would take it in this many seconds */
-#define FLOW_SPEED_MAX 36.0f /* albums a second */
 #define FLOW_HINT_MS 900  /* the letter stays this long once the row is still, then fades */
 #define FLOW_FADE_MS 250
 #define FLOW_TURN_MS 180  /* each half of the turn to the tracks */
 #define FLOW_EDGE 56      /* Back's edge (BACK_EDGE): a drag from there is Back's */
 #define FLOW_HINT_H (COMPACT ? 36 : 44) /* the pill with the letter or decade, at the stage's top (D192); a step smaller in the compact size (D214) */
-#define FLOW_NAMES_H (COMPACT ? 48 : 62) /* the album and artist, at the stage's foot, under the compact size's smaller type (D204, D214) */
+#define FLOW_NAMES_LEAST (COMPACT ? 48 : 62) /* the album and artist, at the stage's foot, under the compact size's smaller type (D204, D214) */
 #define FLOW_EDGE_GAP 10  /* between them and the stage's edges */
 #define FLOW_CARD_ROW 52
 #define FLOW_STAND_INS 1  /* a packed cover stands in for one on its way (D418) */
@@ -40,6 +38,7 @@
 
 typedef struct {
     int index, album, size;
+    int ask; /* what it was asked for as: the size, below 0 in its own shape (D449) */
     const lv_image_dsc_t *image;
 } FlowSlot;
 enum { FLOW_STILL, FLOW_DRAG, FLOW_GLIDE, FLOW_SLIDE };
@@ -65,7 +64,7 @@ static struct {
     int phase;
     float from, to;
     uint32_t glide_at, glide_ms;
-    bool ease_in;
+    int ease; /* the power of a glide's slowing; 0: slow at both ends */
     /* the finger */
     lv_point_t down;
     float down_pos;
@@ -86,6 +85,8 @@ static struct {
     int w, h;
     lv_image_dsc_t dsc;
     lv_obj_t *panel, *image, *name, *by, *hint, *hint_text;
+    NameRun runs[2]; /* the names going by (Long names' Scroll, D442): the album's, the artist's */
+    int run_for, names_y, name_lines; /* whose they are, a place in the row; where the names stand, and the album's lines */
     float drawn_pos, drawn_flip;
     bool redraw, whole; /* whole: the card is drawn too, so all of the picture changes */
     uint32_t drawn_at;
@@ -104,7 +105,7 @@ static struct {
     FlowMotion motion;
     unsigned blanks_now, soft_now; /* grey cards in the frame being drawn, and packed covers (D418) */
     uint32_t came_at, asked_at;    /* a cover came to the row at rest, not drawn yet; what is behind the screen asked for */
-} flow = {.owner = -2, .named = -1, .hinted = -1, .card_album = -1};
+} flow = {.owner = -2, .named = -1, .hinted = -1, .run_for = -1, .card_album = -1};
 
 static uint64_t flow_us(void) {
     struct timespec t;
@@ -195,9 +196,10 @@ static void flow_ids_ahead(void) {
 
 /* ---- the covers held: the side size either way of the middle, the middle size for it and its neighbours ---- */
 
+static int flow_ask(int size) { return oasis.flow_own_shape ? -size : size; }
 static void flow_slots_release(void) {
     for (int i = 0; i < flow.slot_count; i++)
-        lib->cover_release(flow.slots[i].album, flow.slots[i].size);
+        lib->cover_release(flow.slots[i].album, flow.slots[i].ask);
     flow.slot_count = 0;
 }
 static FlowSlot *flow_slot(int index, int size) {
@@ -243,7 +245,7 @@ static void flow_take(int index, int size) {
         return;
     int album = flow_album_at(index);
     if (album >= 0)
-        flow.slots[flow.slot_count++] = (FlowSlot){index, album, size, lib->cover(album, size)};
+        flow.slots[flow.slot_count++] = (FlowSlot){index, album, size, flow_ask(size), lib->cover(album, flow_ask(size))};
 }
 /* The covers held (D190): those either way of the middle and, while a throw glides, either way of where it will
  * land, asked for the moment it is thrown. The cover thread makes the newest asked first, so they are asked for
@@ -260,7 +262,7 @@ static void flow_window(void) {
     for (int i = 0; i < flow.slot_count;) {
         FlowSlot *s = &flow.slots[i];
         if (!flow_wanted(s->index, s->size, c, middle)) {
-            lib->cover_release(s->album, s->size);
+            lib->cover_release(s->album, s->ask);
             *s = flow.slots[--flow.slot_count];
             continue;
         }
@@ -268,7 +270,7 @@ static void flow_window(void) {
     }
     for (int k = 0; k < 5 && flow_under_way(); k++) { /* where they are made; else the row's own, as they come */
         int at = flow_album_at(c + (k & 1 ? -(k + 1) / 2 : k / 2)); /* the middle album may have no cover at all */
-        if (at >= 0 && lib->cover_packed(at))
+        if (at >= 0 && lib->cover_packed(at, NULL, NULL))
             return;
     }
     for (int k = FLOW_AHEAD; land >= 0 && k >= 0; k--) {
@@ -299,8 +301,8 @@ static bool flow_fill_waiting(void) {
         FlowSlot *s = &flow.slots[i];
         if (s->image)
             continue;
-        s->image = lib->cover(s->album, s->size);
-        lib->cover_release(s->album, s->size); /* the extra reference just taken */
+        s->image = lib->cover(s->album, s->ask);
+        lib->cover_release(s->album, s->ask); /* the extra reference just taken */
         came |= s->image != NULL;
         middle |= s->image && s->index == c;
         if (!s->image)
@@ -315,8 +317,8 @@ static bool flow_fill_waiting(void) {
             }
     for (int i = 0; i < n; i++) {
         FlowSlot *s = &flow.slots[waiting[i]];
-        const lv_image_dsc_t *image = lib->cover(s->album, s->size); /* asked again: now the newest */
-        lib->cover_release(s->album, s->size);
+        const lv_image_dsc_t *image = lib->cover(s->album, s->ask); /* asked again: now the newest */
+        lib->cover_release(s->album, s->ask);
         if (image) {
             s->image = image;
             came = true;
@@ -330,6 +332,17 @@ static bool flow_fill_waiting(void) {
         flow.came_at = lv_tick_get() | 1;
     return came;
 }
+/* A picture as the row draws it, and a packed one, w by h before it was packed: in its own shape where it came so (D449). */
+static FlowCover flow_picture(const lv_image_dsc_t *d) {
+    FlowCover c = {(const uint16_t *)d->data, (int)d->header.w, (int)d->header.h, (int)d->header.stride / 2, NULL, 0, 0};
+    flow_shares(c.w, c.h, &c.wide, &c.tall);
+    return c;
+}
+static FlowCover flow_from_packed(const uint8_t *packed, int w, int h) {
+    FlowCover c = {.w = FLOW_PACK_SIDE, .h = FLOW_PACK_SIDE, .packed = packed};
+    flow_shares(w, h, &c.wide, &c.tall);
+    return c;
+}
 static bool flow_get(int index, FlowCover *out, void *user) {
     (void)user;
     bool middle = fabsf((float)index - flow.pos) < 0.5f;
@@ -337,17 +350,17 @@ static bool flow_get(int index, FlowCover *out, void *user) {
     FlowSlot *use = middle && big && big->image ? big : small && small->image ? small : big && big->image ? big : NULL;
     if (!use) {
         int album = flow_album_at(index); /* its packed cover until its own is here (D418) */
-        const uint8_t *packed = album >= 0 ? lib->cover_packed(album) : NULL;
+        int w, h;
+        const uint8_t *packed = album >= 0 ? lib->cover_packed(album, &w, &h) : NULL;
         if (packed) {
             flow.soft_now++;
-            *out = (FlowCover){.w = FLOW_PACK_SIDE, .h = FLOW_PACK_SIDE, .packed = packed};
+            *out = flow_from_packed(packed, w, h);
             return true;
         }
         flow.blanks_now++; /* a grey card drawn: counted for the motion's line */
         return false;
     }
-    const lv_image_dsc_t *d = use->image;
-    *out = (FlowCover){(const uint16_t *)d->data, (int)d->header.w, (int)d->header.h, (int)d->header.stride / 2, NULL};
+    *out = flow_picture(use->image);
     return true;
 }
 
@@ -403,8 +416,16 @@ static void flow_names(void) {
         char artist[100] = "";
         if (album >= 0)
             lib->subtitle(item, artist, sizeof(artist));
-        lv_label_set_text(flow.name, album >= 0 ? item_name(item) : "");
-        lv_label_set_text(flow.by, artist);
+        /* As Long names says (D442): Wrap gives the album two lines, cut in the middle past them, Scroll one; the artist has
+         * one, cut in the middle, either way. */
+        char cut[NAME_BYTES];
+        int w = flow.w - 48, line = lv_font_get_line_height(bold);
+        int lines = name_cut(album >= 0 ? item_name(item) : "", bold, w, flow.name_lines, cut, sizeof(cut));
+        lv_label_set_text(flow.name, cut);
+        lv_obj_set_height(flow.name, lines * line);
+        name_cut(artist, normal, w, 1, cut, sizeof(cut));
+        lv_label_set_text(flow.by, cut);
+        lv_obj_set_y(flow.by, flow.names_y + lines * line + 2);
     }
     if (c != flow.hinted && flow.hint_text) {
         flow.hinted = c;
@@ -412,6 +433,28 @@ static void flow_names(void) {
         flow_hint_words(c, words, sizeof(words));
         lv_label_set_text(flow.hint_text, words);
     }
+}
+/* Scroll: one of them whole and going by, where it was cut; and cut again. */
+static bool flow_name_rest(int which) {
+    if (!flow.runs[which].window || lv_obj_is_hidden(flow.runs[which].window))
+        return false;
+    name_run_away(&flow.runs[which]);
+    lv_obj_set_hidden(which ? flow.by : flow.name, false);
+    return true;
+}
+static void flow_name_run(int which) {
+    int album = flow_album_at(flow.named), w = flow.w - 48;
+    char artist[100] = "";
+    if (album < 0)
+        return;
+    lib->subtitle((Item){ITEM_ALBUM, album}, artist, sizeof(artist));
+    const char *whole = which ? artist : item_name((Item){ITEM_ALBUM, album});
+    const lv_font_t *f = which ? normal : bold;
+    lv_obj_t *cut = which ? flow.by : flow.name;
+    if (text_width(whole, f) <= w)
+        return;
+    name_run_start(&flow.runs[which], flow.panel, whole, 24, lv_obj_get_style_y(cut, 0), w, f, which ? 0x98989f : 0xf2f2f7);
+    lv_obj_set_hidden(cut, true);
 }
 /* ---- the slider (D413): the whole row's length along the stage's foot, the thumb where the row is ---- */
 
@@ -451,7 +494,7 @@ static void flow_slide_to(int x) {
         flow.slide_moved = lv_tick_get();
     flow.slide_to = to;
 }
-static void flow_glide(float to, uint32_t ms, bool ease_in);
+static void flow_glide(float to, uint32_t ms, int ease);
 static void flow_slide_end(void) {
     if (!flow.sliding)
         return;
@@ -461,7 +504,7 @@ static void flow_slide_end(void) {
     flow.slid = true;
     flow.slide_share = flow.thumb_share;
     float way = fabsf(flow.slide_to - flow.pos);
-    flow_glide(flow.slide_to, oasis.reduced_motion ? 1 : 120 + (uint32_t)(12 * way), false);
+    flow_glide(flow.slide_to, oasis.reduced_motion ? 1 : 120 + (uint32_t)(12 * way), 3);
 }
 static void flow_slider_touch(lv_event_t *e) {
     lv_event_code_t code = lv_event_get_code(e);
@@ -708,33 +751,23 @@ static void flow_paint(void) {
 static float flow_clamp(float p) {
     return p < 0 ? 0 : p > (float)(flow.count - 1) ? (float)(flow.count - 1) : p;
 }
-static void flow_glide(float to, uint32_t ms, bool ease_in) {
+static void flow_glide(float to, uint32_t ms, int ease) {
     flow.from = flow.pos;
     flow.to = to;
     flow.glide_at = lv_tick_get();
     flow.glide_ms = ms ? ms : 1;
-    flow.ease_in = ease_in;
+    flow.ease = ease;
     flow.phase = FLOW_GLIDE;
     flow_motion_begin();
 }
 /* A throw at `speed` albums a second: on to the album it would carry to, slowing all the way (an ease-out
- * that leaves at the finger's own speed), or back to the nearest one when it was hardly moving. */
+ * that leaves at the finger's own speed), or back to the nearest one when it was hardly moving. FLOW_THROW_BEFORE here
+ * is the feel before D441. */
 static void flow_throw(float speed) {
-    if (speed > FLOW_SPEED_MAX)
-        speed = FLOW_SPEED_MAX;
-    if (speed < -FLOW_SPEED_MAX)
-        speed = -FLOW_SPEED_MAX;
-    float to = flow_clamp(roundf(flow_clamp(flow.pos + speed * FLOW_CARRY)));
-    float way = to - flow.pos;
-    uint32_t ms = 300;
-    if (fabsf(speed) > 0.5f && way * speed > 0) {
-        float seconds = 3.0f * fabsf(way) / fabsf(speed);
-        seconds = seconds < 0.25f ? 0.25f : seconds > 2.0f ? 2.0f : seconds;
-        ms = (uint32_t)(seconds * 1000);
-    }
-    if (oasis.reduced_motion)
-        ms = 1;
-    flow_glide(to, ms, false);
+    float to;
+    uint32_t ms;
+    int ease = flow_throw_plan(&FLOW_THROW_NOW, flow.pos, speed, flow.count, &to, &ms);
+    flow_glide(to, oasis.reduced_motion ? 1 : ms, ease);
 }
 /* Past either end the row gives a little, less the further it is pulled. */
 static float flow_rubber(float p) {
@@ -1053,7 +1086,7 @@ static void flow_touch(lv_event_t *e) {
     /* A side cover comes to the middle: quicker for the near ones. */
     float way = fabsf((float)hit - flow.pos);
     uint32_t ms = (uint32_t)(220 + 45 * (way > 10 ? 10 : way));
-    flow_glide((float)hit, oasis.reduced_motion ? 1 : ms, true);
+    flow_glide((float)hit, oasis.reduced_motion ? 1 : ms, 0);
 }
 
 /* ---- the page ---- */
@@ -1082,6 +1115,8 @@ static void flow_detach(void) {
     flow.sliding = flow.slid = false;
     flow.slider = flow.thumb = NULL;
     flow.panel = flow.image = flow.name = flow.by = flow.hint = flow.hint_text = flow.card = NULL;
+    flow.runs[0].window = flow.runs[1].window = NULL;
+    flow.run_for = -1;
 }
 static uint16_t flow_floor(void) {
     /* The covers stand on the theme's own dark, or on black where the theme is light, as the iPod's did. */
@@ -1096,14 +1131,15 @@ static bool flow_preview_get(int index, FlowCover *out, void *user) {
     int owner = *(int *)user, album = lib->at(LIST_ALBUMS, owner, index);
     if (album < 0)
         return false;
-    const lv_image_dsc_t *d = lib->cover(album, FLOW_SIDE);
-    lib->cover_release(album, FLOW_SIDE); /* drawn now; the picture keeps it */
-    const uint8_t *packed = d ? NULL : lib->cover_packed(album);
+    int w, h;
+    const lv_image_dsc_t *d = lib->cover(album, flow_ask(FLOW_SIDE));
+    lib->cover_release(album, flow_ask(FLOW_SIDE)); /* drawn now; the picture keeps it */
+    const uint8_t *packed = d ? NULL : lib->cover_packed(album, &w, &h);
     if (packed)
-        *out = (FlowCover){.w = FLOW_PACK_SIDE, .h = FLOW_PACK_SIDE, .packed = packed};
+        *out = flow_from_packed(packed, w, h);
     if (!d)
         return packed != NULL;
-    *out = (FlowCover){(const uint16_t *)d->data, (int)d->header.w, (int)d->header.h, (int)d->header.stride / 2, NULL};
+    *out = flow_picture(d);
     return true;
 }
 /* What stands with the covers (D192): the pill with the letter or decade on Music's Cover Flow only, the names
@@ -1114,19 +1150,33 @@ static bool flow_hint_shown(int owner) {
 static bool flow_names_shown(void) {
     return !oasis.flow_immersive;
 }
+/* The room the names have: with Long names' Wrap the album's may take two lines, so there is room for them (D442); and what
+ * their type needs where it is larger. */
+static int flow_names_room(int lines) {
+    int need = lines * lv_font_get_line_height(bold) + lv_font_get_line_height(normal) + 6;
+    return need > FLOW_NAMES_LEAST ? need : FLOW_NAMES_LEAST;
+}
 /* The row's geometry for a stage of this size (D192): the pill at the stage's top, the names at its foot, and the
  * covers as large as the room between them allows, up to FLOW_MIDDLE. The room holds the covers and the first
  * quarter of their reflections; the rest of a reflection may run on under the names, faded nearly to nothing. Room
  * to spare goes under the covers first, until the whole reflection (0.42 of a cover, flow_shape's) clears the names,
  * and only what is left is shared above and below: on the R3 Pro II's 720 the names stood on the reflection's end
- * (D237). A stage with more than that to spare, as the RS2 II's, is as it was. */
-static void flow_layout(FlowShape *s, int w, int h, int owner, int count) {
+ * (D237). A stage with more than that to spare, as the RS2 II's, is as it was. Returns the lines the album's name may
+ * take: one with Wrap too where a second would leave covers too small to know, as with everything on at the V1's 240. */
+#define FLOW_LEAST_COVER 60
+static int flow_layout(FlowShape *s, int w, int h, int owner, int count) {
     int above = flow_hint_shown(owner) ? FLOW_EDGE_GAP + FLOW_HINT_H + 14 : 16;
     int slider = flow_slider_room(count); /* it has its own air about it, in place of the gap under the names (D413) */
-    int below = flow_names_shown() ? FLOW_NAMES_H + (slider ? slider : FLOW_EDGE_GAP) : slider ? slider + 8 : 16;
-    int room = h - above - below, cover = FLOW_MIDDLE * w / FLOW_SCREEN_W;
-    if (cover + cover / 4 > room)
-        cover = room * 4 / 5;
+    int lines = oasis.long_names == NAMES_WRAP ? 2 : 1, room, cover;
+    for (;; lines = 1) {
+        int below = flow_names_shown() ? flow_names_room(lines) + (slider ? slider : FLOW_EDGE_GAP) : slider ? slider + 8 : 16;
+        room = h - above - below;
+        cover = FLOW_MIDDLE * w / FLOW_SCREEN_W;
+        if (cover + cover / 4 > room)
+            cover = room * 4 / 5;
+        if (lines == 1 || !flow_names_shown() || cover >= FLOW_LEAST_COVER)
+            break;
+    }
     cover &= ~1;
     int spare = room - (cover + cover / 4), rest = cover * 42 / 100 - cover / 4; /* the reflection past its quarter */
     int over = spare / 2;
@@ -1134,10 +1184,11 @@ static void flow_layout(FlowShape *s, int w, int h, int owner, int count) {
         over = spare > rest ? spare - rest : 0;
     flow_shape(s, w, h, cover, above + over + cover / 2);
     s->floor = flow_floor();
+    return lines;
 }
 static void flow_build(int owner, int top, int bottom) {
     int w = SCREEN_W, h = bottom - top; /* the screen's width: 360 on the AP80 Pro Max, 320 on the M1 Plus (D214) */
-    if (h < 200)
+    if (h < 160) /* Pocket's with the choice above it has 170 (D447) */
         return;
     int count = lib->count(LIST_ALBUMS, owner);
     lv_obj_t *panel = box(root, 0, top, w, h, 0);
@@ -1193,7 +1244,7 @@ static void flow_build(int owner, int top, int bottom) {
         flow.w = w;
         flow.h = h;
     }
-    flow_layout(&flow.shape, w, h, owner, count);
+    flow.name_lines = flow_layout(&flow.shape, w, h, owner, count);
     flow.dsc = (lv_image_dsc_t){.header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = (uint32_t)w,
                                            .h = (uint32_t)h, .stride = (uint32_t)w * 2},
                                 .data_size = (uint32_t)(w * h * 2),
@@ -1218,7 +1269,8 @@ static void flow_build(int owner, int top, int bottom) {
     /* The words: white and grey on the dark floor whatever the theme; the names at the stage's foot, the pill at
      * its top (D192). */
     if (flow_names_shown()) {
-        int slider = flow_slider_room(count), names_y = h - (slider ? slider : FLOW_EDGE_GAP) - FLOW_NAMES_H;
+        int slider = flow_slider_room(count), names_y = h - (slider ? slider : FLOW_EDGE_GAP) - flow_names_room(flow.name_lines);
+        flow.names_y = names_y;
         flow.name = label(panel, "", 24, names_y, w - 48, bold, 0xf2f2f7);
         lv_obj_set_style_text_align(flow.name, LV_TEXT_ALIGN_CENTER, 0);
         flow.by = label(panel, "", 24, names_y + lv_font_get_line_height(bold) + 2, w - 48, normal, 0x98989f);
@@ -1260,7 +1312,7 @@ static bool flow_tick(void) {
             flow.still_at = now ? now : 1;
             flow.redraw = true; /* the middle size, asked for now it is still */
         } else {
-            float e = flow.ease_in ? t * t * (3 - 2 * t) : 1 - (1 - t) * (1 - t) * (1 - t);
+            float left = 1 - t, e = !flow.ease ? t * t * (3 - 2 * t) : 1 - left * left * (flow.ease > 2 ? left : 1);
             flow.pos = flow.from + (flow.to - flow.from) * e;
         }
     }
@@ -1528,7 +1580,8 @@ static bool bench_tick(void) {
     if (modal || (int32_t)(now - bench.next) < 0)
         return false;
     if (bench.kind == BENCH_FLOW && flow.image && flow.phase == FLOW_STILL && flow.turning == TURN_NONE) {
-        /* About eight albums a throw, the other way at either end, then a moment's rest. */
+        /* About eight albums a throw, the other way at either end, then a moment's rest: six in 1.3 s until D441, so a
+         * run's frames compare with one from before, its throws do not. */
         if ((bench.way > 0 && flow.pos >= (float)(flow.count - 1)) || (bench.way < 0 && flow.pos <= 0))
             bench.way = -bench.way;
         flow_throw((float)bench.way * 14.0f);

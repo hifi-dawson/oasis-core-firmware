@@ -39,6 +39,7 @@ static const struct {
 #define FRESH SETTINGS_ROOT "/oasis/settings-fresh" /* made with no card, after an erase */
 #define FILE_COUNT (sizeof(FILES) / sizeof(FILES[0]))
 
+static bool none_found; /* the last settings_copy_restore(): none here and none on the card */
 /* What is known to be on the card, so an unchanged file costs no card access. */
 static uint64_t kept_sum[FILE_COUNT];
 static bool kept_known[FILE_COUNT];
@@ -92,6 +93,7 @@ bool settings_copy_restore(const char *data_dir) {
     bool fresh = !access(FRESH, F_OK);
     bool erased = fresh || (access(FILES[0].live, F_OK) && access(FILES[1].live, F_OK));
     bool back = false;
+    none_found = false;
     for (size_t i = 0; i < FILE_COUNT; i++) {
         if (!erased && (!FILES[i].own || !access(FILES[i].live, F_OK)))
             continue;
@@ -110,7 +112,21 @@ bool settings_copy_restore(const char *data_dir) {
     }
     if (fresh)
         unlink(FRESH);
+    none_found = erased && !back;
     return back;
+}
+void settings_copy_forget(const char *data_dir) {
+    static const char *const GOES[] = {"prefs.txt", "config.ini", "artist_exceptions.txt"};
+    for (size_t i = 0; i < sizeof(GOES) / sizeof(GOES[0]); i++) {
+        char path[600];
+        snprintf(path, sizeof(path), "%s/%s/%s", data_dir, folder_name, GOES[i]);
+        unlink(path);
+    }
+}
+bool settings_copy_new_setup(const char *data_dir) {
+    char library[600];
+    snprintf(library, sizeof(library), "%s/library.db", data_dir);
+    return none_found && access(library, F_OK);
 }
 void settings_copy_keep(const char *data_dir) {
     static bool told;

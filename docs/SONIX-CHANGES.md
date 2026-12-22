@@ -2,7 +2,7 @@
 
 `sonix-player/` and `sonix-packer/` are [Sonix Player](https://github.com/Tartarus6/sonix-player), by M4ttiA and contributors, under the GNU General Public License, version 3. Each starts from the upstream commit named below and was changed for the players Oasis Core runs on and for Oasis Core. These are the files changed, with lines added and taken out.
 
-## `sonix-player/`, as of `edc7aaf`, last changed 2026-12-18
+## `sonix-player/`, as of `947b232`, last changed 2026-12-21
 
 From upstream `3f72a85` (2026-10-26).
 
@@ -226,9 +226,10 @@ From upstream `3f72a85` (2026-10-26).
 | 133 | 13 | `sonix-player/src/system/net/wifi.c` |
 | 48 | 3 | `sonix-player/src/system/net/wifitransfer.c` |
 | 1 | 1 | `sonix-player/src/system/net/wifitransfer.h` |
-| 429 | 36 | `sonix-player/src/system/playback/device_state.c` |
-| 17 | 0 | `sonix-player/src/system/playback/device_state.h` |
-| 2 | 2 | `sonix-player/src/system/playback/playlist.c` |
+| 733 | 29 | `sonix-player/src/system/playback/device_state.c` |
+| 43 | 0 | `sonix-player/src/system/playback/device_state.h` |
+| 51 | 2 | `sonix-player/src/system/playback/playlist.c` |
+| 6 | 0 | `sonix-player/src/system/playback/playlist.h` |
 | 2 | 3 | `sonix-player/src/system/playback/sleeptimer.h` |
 | 1 | 1 | `sonix-player/src/system/remote/sonixlink.c` |
 | 10 | 2 | `sonix-player/src/system/streaming/podcastdl.c` |
