@@ -3,7 +3,7 @@
 #include "library.inc"
 const char *const nav_names[NAV_COUNT] = {"Music",      "Albums",    "Artists", "Playlists",
                                           "All tracks", "Favorites", "Up next", "Settings",
-                                          "Darwin", "Music settings", "USB DAC", "Library scan", "Audiobooks", "Podcasts", "Files", "Equalizer", "Parametric EQ", "MSEB",
+                                          "Darwin", "Settings", "USB DAC", "Library scan", "Audiobooks", "Podcasts", "Files", "Equalizer", "Parametric EQ", "MSEB",
                                           "All artists", "Genres", "Most played", "History", FLOW_LABEL,
                                           "Shuffle all", "Recently added"};
 const char *const fn_names[FN_COUNT] = {"Nothing",     "Key lock",       "Screen on/off",  "Vertical flip (180°)",
@@ -53,8 +53,8 @@ void model_init(Model *m) {
     m->preview_brightness = 50;
     m->next_key = 1;
     int home[] = {NAV_MUSIC,  NAV_PLAYLISTS,      NAV_ALBUMS,  NAV_ARTISTS,
-                  NAV_AUDIOBOOKS, NAV_PODCASTS, NAV_DARWIN, NAV_MUSIC_SETTINGS, NAV_FILES, NAV_SETTINGS};
-    /* All artists starts among the hidden, a tap away in Music settings (D268). A saved list stays as it was. */
+                  NAV_AUDIOBOOKS, NAV_PODCASTS, NAV_DARWIN, NAV_FILES, NAV_SETTINGS};
+    /* All artists starts among the hidden, a tap away in Music page's Categories (D268). A saved list stays as it was. */
     /* So does Recently added (D323). */
     int music[] = {NAV_ALBUMS, NAV_COVER_FLOW, NAV_ARTISTS, NAV_PLAYLISTS, NAV_TRACKS, NAV_SHUFFLE_ALL,
                    NAV_FAVORITES, NAV_QUEUE, NAV_AUDIOBOOKS, NAV_PODCASTS,

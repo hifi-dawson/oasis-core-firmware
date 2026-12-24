@@ -54,38 +54,77 @@ static void sign(const char *feed, int key, char *sig) {
     strcat(sig, "\n");
 }
 
-/* A release's text: version, build, then its files as "program" or "program:kind", and "withdrawn" if it is. */
+/* Text added at *at in `to`, which holds `room` bytes. A text that doesn't fit ends the test: none is judged cut. */
+static void put(char *to, size_t room, size_t *at, const char *format, ...) {
+    va_list ap;
+    va_start(ap, format);
+    int n = vsnprintf(to + *at, room - *at, format, ap);
+    va_end(ap);
+    if (n < 0 || (size_t)n >= room - *at) {
+        printf("FAIL  a text of the test's was cut: %zu bytes of room\n", room);
+        exit(1);
+    }
+    *at += (size_t)n;
+}
+
+#define RELEASE_TEXT 12000
+#define FEED_TEXT (FEED_LONGEST + 4096) /* room to write a list just past the longest, were one asked for */
+
+/* A release's text: version, build, then its files as "program" or "program:kind", and "withdrawn" if it is. A file of
+ * kind image is named as firmware_feed.py names an image, `program` being the player's key, and has a size and a SHA-256
+ * that are no update file's. `note_padding` letters lengthen its note. */
+static int note_padding;
 static char *release(const char *version, unsigned long long build, const char *programs, bool withdrawn) {
-    static char out[8][2000];
+    static char out[16][RELEASE_TEXT];
     static int next;
-    char *r = out[next++ % 8], files[1400] = "", list[200];
-    snprintf(list, sizeof(list), "%s", programs);
+    static char files[4000], padding[RELEASE_TEXT];
+    char *r = out[next++ % 16], list[200];
+    size_t at = 0, listed = 0;
+    int count = 0;
+    files[0] = 0;
+    put(list, sizeof(list), &listed, "%s", programs);
     for (char *p = strtok(list, ","); p; p = strtok(NULL, ",")) {
         char program[40], kind[40] = "firmware", *colon = strchr(p, ':');
         snprintf(program, sizeof(program), "%.*s", colon ? (int)(colon - p) : (int)strlen(p), p);
         if (colon)
             snprintf(kind, sizeof(kind), "%s", colon + 1);
-        size_t at = strlen(files);
-        snprintf(files + at, sizeof(files) - at,
-                 "%s{\"arch\": \"%s\", \"kind\": \"%s\", \"name\": \"Oasis-Core-Firmware-%s-%s.bin\", \"size\": 4104508, "
-                 "\"sha256\": \"%064llx\"}",
-                 at ? ", " : "", program, kind, version, program, build);
+        bool image = !strcmp(kind, "image");
+        char sha[65];
+        if (image)
+            snprintf(sha, sizeof(sha), "%02x%062llx", 0x80 + count, build);
+        else
+            snprintf(sha, sizeof(sha), "%064llx", build);
+        put(files, sizeof(files), &at,
+            "%s{\"arch\": \"%s\", \"kind\": \"%s\", \"name\": \"Oasis-Core-Firmware-%s-%s%s\", \"size\": %d, "
+            "\"sha256\": \"%s\"}",
+            at ? ", " : "", program, kind, version, program,
+            !image ? ".bin" : !strcmp(program, "m1plus") ? "-install.bin" : "-install.upt", image ? 45262848 : 4104508, sha);
+        count++;
     }
-    snprintf(r, 2000, "{\"version\": \"%s\", \"build\": %llu, \"date\": \"2026-12-10T15:00:00Z\", \"notes\": \"Fixes for %s.\", "
-             "\"files\": [%s]%s}", version, build, version, files, withdrawn ? ", \"withdrawn\": true" : "");
+    if (note_padding < 0 || note_padding >= (int)sizeof(padding)) {
+        printf("FAIL  a note padded by %d letters is more than the test holds\n", note_padding);
+        exit(1);
+    }
+    memset(padding, 'x', (size_t)note_padding);
+    padding[note_padding] = 0;
+    size_t used = 0;
+    put(r, RELEASE_TEXT, &used, "{\"version\": \"%s\", \"build\": %llu, \"date\": \"2026-12-10T15:00:00Z\", "
+        "\"notes\": \"Fixes for %s.%s\", \"files\": [%s]%s}", version, build, version, padding, files,
+        withdrawn ? ", \"withdrawn\": true" : "");
     return r;
 }
 static char *feed_of(const char *app, int count, ...) {
-    static char out[4][20000];
+    static char out[4][FEED_TEXT];
     static int next;
     char *f = out[next++ % 4];
-    int n = snprintf(f, 20000, "{\n \"schema\": 1,\n \"app\": \"%s\",\n \"channel\": \"stable\",\n \"releases\": [", app);
+    size_t n = 0;
+    put(f, FEED_TEXT, &n, "{\n \"schema\": 1,\n \"app\": \"%s\",\n \"channel\": \"stable\",\n \"releases\": [", app);
     va_list ap;
     va_start(ap, count);
     for (int i = 0; i < count; i++)
-        n += snprintf(f + n, (size_t)(20000 - n), "%s%s", i ? ", " : "", va_arg(ap, const char *));
+        put(f, FEED_TEXT, &n, "%s%s", i ? ", " : "", va_arg(ap, const char *));
     va_end(ap);
-    snprintf(f + n, (size_t)(20000 - n), "]\n}\n");
+    put(f, FEED_TEXT, &n, "]\n}\n");
     return f;
 }
 #define APP "com.hifioasis.firmware"
@@ -153,7 +192,8 @@ static void cases(void) {
     setenv("OASIS_UPDATE_TEST_VERSION", "0.9.0-beta.1", 1);
     CHECK(update_feed_judge(two, strlen(two), "", 0, &seen, &r) == FEED_UNSIGNED && seen == 0, "unsigned");
     {
-        char sig[200], changed[20000];
+        char sig[200];
+        static char changed[FEED_TEXT];
         sign(two, 0, sig);
         snprintf(changed, sizeof(changed), "%s", two);
         changed[strlen(changed) / 2] ^= 1;
@@ -234,6 +274,81 @@ static void cases(void) {
     }
 }
 
+/* A list that names install images (D459): no player takes one for its update, whatever its arch. The M1 Plus's image
+ * has arch m1plus, its program's own word, and here every image comes before the update files. */
+#define IMAGES_FIRST "m1plus:image,rs2ii:image,r1:image,hiby,m1plus"
+static void image_never_the_update(void) {
+    OasisOnlineRelease r;
+    unsigned long long seen;
+    const char *named = feed_of(APP, 2, release("0.9.0-beta.3", 202612111500ULL, IMAGES_FIRST, false),
+                                release("0.9.0-beta.2", 202612101500ULL, "hiby,m1plus", false));
+    const char *alone = feed_of(APP, 2, release("0.9.0-beta.3", 202612111500ULL, "m1plus:image,rs2ii:image,r1:image", false),
+                                release("0.9.0-beta.2", 202612101500ULL, "hiby,m1plus", false));
+    /* What the image is called, so that the checks below are against a list that really names it. */
+    CHECK(strstr(named, "\"Oasis-Core-Firmware-0.9.0-beta.3-m1plus-install.bin\"") &&
+              strstr(named, "\"Oasis-Core-Firmware-0.9.0-beta.3-r1-install.upt\""),
+          "imageNeverTheUpdate: the list names its images");
+    static const char *programs[] = {"hiby", "m1plus"};
+    for (int i = 0; i < 2; i++) {
+        const char *program = programs[i];
+        char name[100], sha[65];
+        snprintf(name, sizeof(name), "Oasis-Core-Firmware-0.9.0-beta.3-%s.bin", program);
+        snprintf(sha, sizeof(sha), "%064llx", 202612111500ULL);
+        seen = 0;
+        int said = judge(named, 0, "0.9.0-beta.2", program, &seen, &r);
+        CHECK(said == FEED_NEWER && !strcmp(r.name, name) && r.size == 4104508 && !strcmp(r.sha256, sha),
+              "imageNeverTheUpdate: %s takes its update file (%d %s %lu %s)", program, said, r.name, r.size, r.sha256);
+
+        seen = 0;
+        said = judge(alone, 0, "0.9.0-beta.2", program, &seen, &r);
+        CHECK(said == FEED_NOTHING, "imageNeverTheUpdate: images alone offer %s nothing (%d %s)", program, said, r.name);
+        snprintf(name, sizeof(name), "Oasis-Core-Firmware-0.9.0-beta.2-%s.bin", program);
+        seen = 0;
+        said = judge(alone, 0, "0.9.0-beta.1", program, &seen, &r);
+        CHECK(said == FEED_NEWER && !strcmp(r.version, "0.9.0-beta.2") && !strcmp(r.name, name) && r.size == 4104508,
+              "imageNeverTheUpdate: %s is offered the release before images alone (%d %s %lu)", program, said, r.name, r.size);
+    }
+}
+
+/* Ten releases, as many as a list keeps, each with two update files and five images, in a list as long as a player reads
+ * but for one byte: the notes are padded to make it so. */
+#define SEVEN "m1plus:image,rs2ii:image,r1:image,r3proii:image,ap80max:image,hiby,m1plus"
+static const char *ten_releases(int padding, int last_padding) {
+    char *r[10];
+    for (int i = 0; i < 10; i++) { /* newest first, as the tool writes them */
+        char version[20];
+        snprintf(version, sizeof(version), "0.9.0-beta.%d", 10 - i);
+        note_padding = i == 9 ? last_padding : padding;
+        r[i] = release(version, 202612101500ULL - (unsigned long long)i, SEVEN, false);
+    }
+    note_padding = 0;
+    return feed_of(APP, 10, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9]);
+}
+static void ten_full_releases(void) {
+    OasisOnlineRelease r;
+    size_t longest = FEED_LONGEST - 1, bare = strlen(ten_releases(0, 0));
+    CHECK(bare < longest, "tenFullReleases: there is space to pad (%zu)", bare);
+    if (bare >= longest)
+        return;
+    int each = (int)((longest - bare) / 10), over = (int)((longest - bare) % 10);
+    const char *full = ten_releases(each, each + over);
+    CHECK(strlen(full) == longest, "tenFullReleases: the list is just under the longest (%zu)", strlen(full));
+    int files = 0;
+    for (const char *p = full; (p = strstr(p, "\"arch\"")); p++)
+        files++;
+    CHECK(files == 70, "tenFullReleases: seven files in each of ten releases (%d)", files);
+    static const char *programs[] = {"hiby", "m1plus"};
+    for (int i = 0; i < 2; i++) {
+        char name[100];
+        snprintf(name, sizeof(name), "Oasis-Core-Firmware-0.9.0-beta.10-%s.bin", programs[i]);
+        unsigned long long seen = 0;
+        int said = judge(full, 0, "0.9.0-beta.9", programs[i], &seen, &r);
+        CHECK(said == FEED_NEWER && !strcmp(r.version, "0.9.0-beta.10") && !strcmp(r.name, name) && r.size == 4104508 &&
+                  r.build == 202612101500ULL,
+              "tenFullReleases: read, and %s offered the newest (%d %s %s)", programs[i], said, r.version, r.name);
+    }
+}
+
 /* What tools/firmware_feed.py --trial makes, the player takes (the beta channel, which takes a beta version on any
  * main; the player reads no channel): the test's key put where the tool looks for the
  * development key, a program made into an update file by update_file.py, a feed made in a git repository of its own. */
@@ -247,14 +362,16 @@ static void made_by_the_tool(const char *dir, const char *tools) {
         fprintf(h, "%s0x%02x", i ? ", " : "", public_key[0][i]);
     fprintf(h, "}},\n};\n");
     fclose(h);
-    snprintf(command, sizeof(command),
-             "set -e; cd '%s'; printf '%%s' '%s' > dev.private; mkdir -p repo out;"
-             "printf '#!/bin/sh\\nexit 0\\nOASIS-PROGRAM-ID version=0.9.0-beta.2+development program=hiby\\0' > repo/oasis-ui;"
-             "cd repo; git init -q; git -c user.name=t -c user.email=t@t commit -q --allow-empty -m t;"
-             "python3 '%s/update_file.py' make oasis-ui ../hiby.bin --key ../dev.private > ../tool.log 2>&1;"
-             "OASIS_UPDATE_KEYS_H='%s' python3 '%s/firmware_feed.py' make --channel beta --out ../out --key ../dev.private "
-             "--trial ../hiby.bin >> ../tool.log 2>&1",
-             dir, seed64, tools, header, tools);
+    size_t written = 0;
+    put(command, sizeof(command), &written,
+        "set -e; cd '%s'; printf '%%s' '%s' > dev.private; mkdir -p repo out;"
+        "printf '#!/bin/sh\\nexit 0\\nOASIS-PROGRAM-ID version=0.9.0-beta.2+development program=hiby\\0' > repo/oasis-ui;"
+        "cd repo; git init -q; git -c user.name=t -c user.email=t@t commit -q --allow-empty -m t;"
+        "python3 '%s/update_file.py' make oasis-ui ../hiby.bin --key ../dev.private > ../tool.log 2>&1;"
+        "printf 'the R1 image' > ../r1.upt; printf 'the RS2 II image' > ../rs2ii.upt;"
+        "OASIS_UPDATE_KEYS_H='%s' python3 '%s/firmware_feed.py' make --channel beta --out ../out --key ../dev.private "
+        "--trial --image r1=../r1.upt --image rs2ii=../rs2ii.upt ../hiby.bin >> ../tool.log 2>&1",
+        dir, seed64, tools, header, tools);
     if (system(command)) {
         printf("FAIL  the tool would not make a feed: see %s/tool.log\n", dir);
         failures++;
@@ -273,6 +390,9 @@ static void made_by_the_tool(const char *dir, const char *tools) {
     if (f)
         fclose(f);
     sig[s] = 0;
+    CHECK(strstr(feed, "\"Oasis-Core-Firmware-Beta-0.9.0-beta.2-development-r1-install.upt\"") &&
+              strstr(feed, "\"Oasis-Core-Firmware-Beta-0.9.0-beta.2-development-rs2ii-install.upt\""),
+          "imageNeverTheUpdate: the tool's feed names both images");
     OasisOnlineRelease r;
     unsigned long long seen = 0;
     setenv("OASIS_UPDATE_TEST_VERSION", "0.9.0-beta.1", 1);
@@ -305,6 +425,8 @@ int main(int argc, char **argv) {
     memcpy(oasis_update_test_keys[0].key, public_key[0], 32);
     oasis_update_test_key_count = 1;
     cases();
+    image_never_the_update();
+    ten_full_releases();
     if (argc > 2)
         made_by_the_tool(argv[1], argv[2]);
     printf("update-feed-test: %d of %d checks passed\n", checks - failures, checks);

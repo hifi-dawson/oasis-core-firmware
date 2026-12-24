@@ -3,6 +3,7 @@
 #include "lib.h"
 #include "flow.h"
 #include "name_order.h"
+#include "same_song.h"
 #include "files.h"
 #include "card_layout.h"
 #include <math.h>
@@ -23,6 +24,7 @@ volatile uint32_t lib_list_moved_ms;
 volatile uint32_t lib_list_fast_ms;
 volatile uint32_t lib_flow_moved_ms;
 volatile bool lib_flow_own;
+volatile bool lib_song_by_album_artist;
 
 /* Albums in the chosen order, optionally one artist's. */
 static int order = ORDER_YEAR_UP;
@@ -597,23 +599,74 @@ static bool move_in_playlist(int p, int from, int to) {
     changed[p] = ++clock_now;
     return true;
 }
-static int add_to_playlist(int p, Item item) {
-    if (p < 0 || p >= PLAYLIST_COUNT)
-        return -1;
-    int n = playlist_add(&oasis, p, item);
-    if (n > 0)
+/* An add that waits for an answer (D461). */
+int demo_song_as = -1, demo_song_is = -1;
+SongAsk demo_song_ask;
+static struct {
+    int playlist, count, tracks[TRACK_COUNT];
+    bool same[TRACK_COUNT];
+    SongAsk ask;
+} asks;
+static uint64_t song_of(int t) {
+    if (t == demo_song_as)
+        t = demo_song_is;
+    const char *artist = artist_names[library[tracks[t].album].artist];
+    return same_song_key(tracks[t].title, artist, artist, lib_song_by_album_artist);
+}
+static int add_ids(int p, const int *ids, int count) {
+    int added = 0;
+    for (int i = 0; i < count; i++)
+        added += playlist_add(&oasis, p, (Item){ITEM_TRACK, ids[i]});
+    if (added)
         changed[p] = ++clock_now;
-    return n;
+    return added;
 }
 static int add_items_to_playlist(int p, const Item *items, int count) {
-    int added = 0;
+    if (p < 0 || p >= PLAYLIST_COUNT)
+        return -1;
+    const Playlist *l = &oasis.playlists[p];
+    memset(&asks, 0, sizeof(asks));
+    asks.playlist = p;
     for (int i = 0; i < count; i++) {
-        int n = add_to_playlist(p, items[i]);
-        if (n < 0)
-            return -1;
-        added += n;
+        int ids[TRACK_COUNT], n = selection(&oasis, items[i], ids);
+        for (int j = 0; j < n; j++) {
+            bool has = false;
+            for (int k = 0; k < l->count; k++)
+                has |= l->tracks[k] == ids[j];
+            for (int k = 0; k < asks.count; k++)
+                has |= asks.tracks[k] == ids[j];
+            if (has)
+                continue;
+            for (int k = 0; k < l->count && !asks.same[asks.count]; k++)
+                if (song_of(l->tracks[k]) == song_of(ids[j])) {
+                    asks.same[asks.count] = true;
+                    if (!asks.ask.same++)
+                        snprintf(asks.ask.album, sizeof(asks.ask.album), "%s", library[tracks[l->tracks[k]].album].title);
+                }
+            asks.tracks[asks.count++] = ids[j];
+        }
     }
-    return added;
+    if (!asks.ask.same)
+        return add_ids(p, asks.tracks, asks.count);
+    asks.ask.count = asks.count;
+    snprintf(asks.ask.playlist, sizeof(asks.ask.playlist), "%s", lib->title((Item){ITEM_PLAYLIST, p}));
+    snprintf(asks.ask.title, sizeof(asks.ask.title), "%s", tracks[asks.tracks[0] == demo_song_as ? demo_song_is : asks.tracks[0]].title);
+    return asks.count;
+}
+static int add_to_playlist(int p, Item item) { return add_items_to_playlist(p, &item, 1); }
+static bool playlist_ask(SongAsk *out) {
+    const SongAsk *ask = demo_song_ask.count ? &demo_song_ask : &asks.ask;
+    if (ask->same && out)
+        *out = *ask;
+    return ask->same > 0;
+}
+static bool playlist_answer(int how) {
+    for (int i = 0; i < asks.count && asks.ask.same; i++)
+        if (how == SONGS_ALL || (how == SONGS_NEW && !asks.same[i]))
+            add_ids(asks.playlist, &asks.tracks[i], 1);
+    memset(&asks, 0, sizeof(asks));
+    memset(&demo_song_ask, 0, sizeof(demo_song_ask));
+    return true;
 }
 /* From the last place to the first, so each place is still where the list showed it. */
 static int place_down(const void *a, const void *b) { return *(const int *)b - *(const int *)a; }
@@ -2098,6 +2151,8 @@ const LibBackend lib_demo = {
     .now_artist = now_artist,
     .clear = clear,
     .playlist_files_set = playlist_files_set,
+    .playlist_ask = playlist_ask,
+    .playlist_answer = playlist_answer,
     .playlist_importable = playlist_importable,
     .playlist_import = playlist_import,
     .playlist_import_many = playlist_import_many,

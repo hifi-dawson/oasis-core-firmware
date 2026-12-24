@@ -2,7 +2,7 @@
 """The firmware's feed, made and signed on the PC (D330, docs/FIRMWARE-UPDATES-PLAN.md Task 4).
 
   firmware_feed.py make --channel stable|beta --out DIR --key PRIVATE [--earlier FEED] [--notes FILE] [--trial]
-                        UPDATE.bin…
+                        [--image KEY=PATH]… UPDATE.bin…
   firmware_feed.py withdraw FEED VERSION --key PRIVATE --out DIR
   firmware_feed.py hold-back FEED --key PRIVATE --out DIR
   firmware_feed.py check FEED --public KEY
@@ -30,6 +30,24 @@ Firmware has one line of releases (D335, the user, 2026-12-05): each release, `0
 for both channels from the same files, so the stable and the Beta apps alike bring it. Either channel takes a version
 with a pre-release part.
 
+`--image KEY=PATH`, any number of times, names one of the release's install images: the file at PATH, for the player KEY
+(`rs2ii`, `r1`, `r3proii`, `ap80max` or `m1plus`). Its entry follows the update files, in the order given, with `arch`
+KEY and `kind` `image`:
+
+    {"arch": "r1", "kind": "image", "name": "Oasis-Core-Firmware-Beta-0.9.0-beta.2-r1-install.upt",
+     "size": 45262848, "sha256": "…"}
+
+The name is `.upt`, or `.bin` for `m1plus`, with `Beta-` in the beta list as the update files have. An image is not
+copied to `--out`: its bytes are published on the public release, where the update service sends an app for them, and
+the list's signature over its SHA-256 is the only check it gets. No reader takes an image for a program's update. `make`
+refuses a key that is no player's or is given twice, a PATH that is missing or empty, an image whose program has no
+update file in this release, one that is the same file as an update file or another image, and, outside `--trial`, any
+image for a version that is not three numbers with at most one `-<lowercase letters>.<number>` and one more `.<number>`
+(each number four digits at most, the letters ten), since the update service would serve no list naming it.
+
+No list over 65,536 bytes is written, by `make`, `withdraw` or `hold-back`: a player reads none longer. A refused command
+leaves the folder given as `--out` as it was.
+
 `build` and `date` are HEAD's commit time in UTC (`git show -s --format=%ct HEAD`), so `build` only goes up. HEAD must
 carry the tag `v<version>` of the version its files say, as D315 has it — an untagged HEAD, or one tagged for another
 version, is refused, since a feed that claims a version built from some other commit is worse than no feed.
@@ -54,7 +72,7 @@ given, leaves it out and says so, writes no named copy of it, and drops its file
 no file goes. Both feeds are read by anyone, which is why.
 
 `check` says whether a feed is one, and signed by the key given: the `.sig` beside it, then every field, as Windows'
-reader judges them.
+reader judges them; an image must have a player's key and the name `make` gives it. It prints each release's files.
 
 Needs Python 3.10 or newer and the `cryptography` package, as `update_file.py` does.
 """
@@ -75,7 +93,14 @@ DEVELOPMENT = re.compile(r'\{\s*"development"\s*,\s*\{([^}]*)\}', re.S)
 # Programs whose files no feed names, for now (the owner's word of December 11, 2026; docs/BUILD-AND-TEST.md). `make`
 # leaves such a file out, and out of the releases it carries over; `hold-back` takes them out of a feed already made.
 # A player of such a program is updated from a file put on its card (session.py) until this is empty again.
+# Files are taken out by their arch alone, so holding hiby back would leave its players' install images (rs2ii, r1, r3proii,
+# ap80max) in the lists; the M1 Plus's image has its program's arch and goes with it.
 HELD_BACK = ('f28',)
+# The players an install image is for (the player table's `image`), and the program each of them runs.
+IMAGE_PROGRAM = {'rs2ii': 'hiby', 'r1': 'hiby', 'r3proii': 'hiby', 'ap80max': 'hiby', 'm1plus': 'm1plus'}
+# The versions the update service takes in a list that names an image (oasis-updates); a release of any other has none.
+IMAGE_VERSION = re.compile(r'[0-9]{1,4}(\.[0-9]{1,4}){2}(-[a-z]{1,10}\.[0-9]{1,4}(\.[0-9]{1,4})?)?')
+LONGEST = 64 * 1024  # the longest list a player reads (FEED_LONGEST, src/update_feed.h)
 
 
 CHANGE = re.compile(r'- (New|Improved|Fixed): (\S.*)')
@@ -183,6 +208,14 @@ def feed_bytes(feed):
     return (json.dumps(feed, indent=1, ensure_ascii=False) + '\n').encode('utf-8')
 
 
+def list_bytes(feed):
+    """The bytes of a list about to be written. Raises Refused for one longer than a player reads."""
+    data = feed_bytes(feed)
+    if len(data) > LONGEST:
+        raise Refused(f'this list is {len(data)} bytes, over the {LONGEST} a player reads')
+    return data
+
+
 def read_feed(path, public):
     """A feed and its `.sig` beside it, signed by this key. Raises Refused."""
     path = Path(path)
@@ -219,6 +252,12 @@ def judge(feed, where):
                 raise Refused(f'{where}: {f["name"]} has no SHA-256')
             if not isinstance(f.get('size'), int) or isinstance(f.get('size'), bool) or f['size'] <= 0:
                 raise Refused(f'{where}: {f["name"]} has no size')
+            if f['kind'] == 'image':
+                if f['arch'] not in IMAGE_PROGRAM:
+                    raise Refused(f'{where}: {f["name"]} is an image for {f["arch"]!r}, which is no player')
+                if f['name'] != image_name(feed['channel'], r['version'], f['arch']):
+                    raise Refused(f'{where}: {f["name"]} is not the name of the image of {r["version"]} '
+                                  f'for {f["arch"]}')
     return feed
 
 
@@ -236,10 +275,44 @@ def without_held_back(releases):
     return kept, taken, gone
 
 
-def file_name(channel, version, program):
+def name_start(channel, version):
     part = 'Oasis-Core-Firmware-' + ('' if channel == 'stable' else 'Beta-')
-    tidy = re.sub(r'[^A-Za-z0-9._-]', '-', version)
-    return f'{part}{tidy}-{program}.bin'
+    return part + re.sub(r'[^A-Za-z0-9._-]', '-', version)
+
+
+def file_name(channel, version, program):
+    return f'{name_start(channel, version)}-{program}.bin'
+
+
+def image_name(channel, version, key):
+    return f'{name_start(channel, version)}-{key}-install.{"bin" if key == "m1plus" else "upt"}'
+
+
+def image_entries(given, channel, version, updates):
+    """The list's entries for the `--image KEY=PATH`s given, in that order; `updates` are this release's update files'
+    entries. Raises Refused."""
+    entries = []
+    seen = {f['sha256']: f'the update file for {f["arch"]}' for f in updates}
+    for pair in given:
+        key, eq, path = pair.partition('=')
+        if not eq:
+            raise Refused(f'--image {pair}: not KEY=PATH')
+        if key not in IMAGE_PROGRAM:
+            raise Refused(f'--image {pair}: {key!r} is no player\'s key ({", ".join(IMAGE_PROGRAM)})')
+        if any(f['arch'] == key for f in entries):
+            raise Refused(f'--image is given twice for {key}')
+        if not Path(path).is_file() or not Path(path).stat().st_size:
+            raise Refused(f'--image {pair}: the file is missing or empty')
+        if not any(f['arch'] == IMAGE_PROGRAM[key] for f in updates):
+            raise Refused(f'--image {pair}: this release has no update file for {IMAGE_PROGRAM[key]}, which {key} runs')
+        data = Path(path).read_bytes()
+        sha256 = hashlib.sha256(data).hexdigest()
+        if sha256 in seen:
+            raise Refused(f'--image {pair}: the same file as {seen[sha256]}')
+        seen[sha256] = f'the image for {key}'
+        entries.append({'arch': key, 'kind': 'image', 'name': image_name(channel, version, key), 'size': len(data),
+                        'sha256': sha256})
+    return entries
 
 
 def make(args):
@@ -265,6 +338,9 @@ def make(args):
     version = versions.pop()
     if '+' in version and not args.trial:
         raise Refused(f'{version} is a development build; a release is built from a tagged commit (--trial takes one)')
+    if args.image and not args.trial and not IMAGE_VERSION.fullmatch(version):
+        raise Refused(f'{version} can name no image: the update service takes a version such as 1.0.0, 0.9.0-beta.21 or '
+                      '0.9.0-beta.10.1 in a list with one, and no other')
     where = Path.cwd()
     build, date = head_time(where)
     tags = head_tags(where)
@@ -295,20 +371,25 @@ def make(args):
     elif not args.trial:
         raise Refused('a release needs its note: --notes FILE, written as docs/RELEASE-NOTES.md has it')
     release['files'] = []
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
+    copies = []
     for program in sorted(p for p in said if p not in HELD_BACK):
         path, _ = said[program]
         data = path.read_bytes()
         name = file_name(args.channel, version, program)
         release['files'].append({'arch': program, 'kind': 'firmware', 'name': name, 'size': len(data),
                                  'sha256': hashlib.sha256(data).hexdigest()})
-        if Path(out / name).resolve() != path.resolve():
-            shutil.copyfile(path, out / name)
+        copies.append((path, name))
+    release['files'] += image_entries(args.image, args.channel, version, release['files'])
 
     releases = sorted([release, *releases], key=lambda r: r['build'], reverse=True)[:KEEP]
     feed = judge({'schema': SCHEMA, 'app': APP, 'channel': args.channel, 'releases': releases}, 'this feed')
-    data = feed_bytes(feed)
+    data = list_bytes(feed)
+    # Every refusal is above this line: a refused release leaves --out as it was.
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    for path, name in copies:
+        if Path(out / name).resolve() != path.resolve():
+            shutil.copyfile(path, out / name)
     (out / f'{args.channel}.json').write_bytes(data)
     (out / f'{args.channel}.json.sig').write_text(sign(data, key) + '\n', encoding='ascii')
     print(f'{args.channel}.json: {version}, build {build}, {len(release["files"])} '
@@ -323,10 +404,10 @@ def hold_back(args):
     feed['releases'], taken, gone = without_held_back(feed['releases'])
     if not feed['releases']:
         raise Refused(f'{args.feed} names no file but those of {", ".join(HELD_BACK)}: nothing would be left of it')
+    name = Path(args.feed).name
+    data = list_bytes(judge(feed, name))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    name = Path(args.feed).name
-    data = feed_bytes(judge(feed, name))
     (out / name).write_bytes(data)
     (out / (name + '.sig')).write_text(sign(data, key) + '\n', encoding='ascii')
     print(f'{name}: {taken} file{"" if taken == 1 else "s"} of {", ".join(HELD_BACK)} taken out, '
@@ -343,10 +424,10 @@ def withdraw(args):
         raise Refused(f'{args.feed} has no release {args.version}')
     for r in found:
         r['withdrawn'] = True
+    name = Path(args.feed).name
+    data = list_bytes(feed)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    name = Path(args.feed).name
-    data = feed_bytes(feed)
     (out / name).write_bytes(data)
     (out / (name + '.sig')).write_text(sign(data, key) + '\n', encoding='ascii')
     print(f'{name}: {args.version} withdrawn, {len(feed["releases"])} releases kept')
@@ -357,6 +438,10 @@ def check(args):
     newest = max((r['build'] for r in feed['releases']), default=0)
     print(f'{args.feed}: a {feed["channel"]} feed of {feed["app"]}, {len(feed["releases"])} releases, '
           f'newest build {newest}, signed')
+    for r in feed['releases']:
+        print(f'  {r["version"]}, build {r["build"]}' + (', withdrawn' if r.get('withdrawn') else ''))
+        for f in r['files']:
+            print(f'    {f["name"]}: {f["kind"]}, {f["arch"]}, {f["size"]} bytes')
 
 
 def main():
@@ -369,6 +454,7 @@ def main():
     p.add_argument('--key', required=True)
     p.add_argument('--earlier')
     p.add_argument('--notes')
+    p.add_argument('--image', action='append', default=[], metavar='KEY=PATH')
     p.add_argument('--trial', action='store_true')
     p = sub.add_parser('withdraw')
     p.add_argument('feed')

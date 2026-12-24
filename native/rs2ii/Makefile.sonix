@@ -302,12 +302,19 @@ $(OUT)/sonix/system/library/playlists.o: $(PLAYLISTS) $(HERE)/Makefile.sonix
 # resource folder alone. The AP80 Pro Max's image is Hidizs' own, with no Sonix folder in it: there the font is the
 # one beside Oasis in the player's own storage, tried after the image's. The count stops the build if the line
 # moves or doubles, rather than quietly doing nothing.
+# D464: its loop keeps the charger's figures too (oasis_charger_tick, session.c), as the session does. Counted the same.
 CHARGESCREEN = $(SONIX)/src/system/device/chargescreen.c
 $(OUT)/sonix/system/device/chargescreen.o: $(CHARGESCREEN) $(HERE)/Makefile.sonix
 	@mkdir -p $(dir $@)
 	test "$$(grep -c '^		SONIX_RESOURCE_DIR "/fonts/bold.otf",$$' $<)" = 1
-	sed 's|^		SONIX_RESOURCE_DIR "/fonts/bold.otf",$$|&\n		"/usr/data/oasis/fonts/bold.otf",|' $< > $(OUT)/chargescreen-oasis.c
+	test "$$(grep -c '^		axpcharge_tick();$$' $<)" = 1
+	test "$$(grep -c '^#include "chargescreen.h"$$' $<)" = 1
+	sed -e 's|^		SONIX_RESOURCE_DIR "/fonts/bold.otf",$$|&\n		"/usr/data/oasis/fonts/bold.otf",|' \
+	    -e 's|^		axpcharge_tick();$$|&\n		oasis_charger_tick();|' \
+	    -e 's|^#include "chargescreen.h"$$|&\nvoid oasis_charger_tick(void);|' $< > $(OUT)/chargescreen-oasis.c
 	grep -q '^		"/usr/data/oasis/fonts/bold.otf",$$' $(OUT)/chargescreen-oasis.c
+	grep -q '^		oasis_charger_tick();$$' $(OUT)/chargescreen-oasis.c
+	grep -q '^void oasis_charger_tick(void);$$' $(OUT)/chargescreen-oasis.c
 	$(CC) $(CFLAGS) -I$(dir $<) -c $(OUT)/chargescreen-oasis.c -o $@
 $(OUT)/sonix/%.opp: $(SONIX)/src/%.cpp
 	@mkdir -p $(dir $@)

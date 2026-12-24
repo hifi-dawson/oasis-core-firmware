@@ -22,6 +22,7 @@ void oasis_firmware_restart(void);
 extern bool oasis_reset_wanted;
 void oasis_reset_settings(void);
 void oasis_charge_screen(bool ask); /* D83 */
+void oasis_charger_tick(void); /* D464: the charging screen's loop calls it (Makefile.sonix) */
 /* The battery's level, 0 to 100, or -1 when there is none: the gauge's, or on a row with battery_from_voltage the
  * level worked out from the voltage (D365). */
 int oasis_battery_level(void);

@@ -1,12 +1,17 @@
 /* The card's layout (D321). */
 #include "card_layout.h"
+#include "backup.h" /* BACKUP_FOLDER */
 
+#include <ctype.h>
 #include <dirent.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 bool card_layout_find(const char *card, const char *name, char *out, size_t size) {
     snprintf(out, size, "%s", name);
@@ -85,6 +90,54 @@ static const char *json_string(const char *s, const char *end, char *out, size_t
     return s < end ? s + 1 : NULL;
 }
 
+static const char *const KEPT[] = {BACKUP_FOLDER, ".oasis"};
+#define KEPT_COUNT (sizeof(KEPT) / sizeof(KEPT[0]))
+/* By name: the path's first part is one of them as a card may take it, in any letter case (U+0131 and U+017F are I and S to
+ * some cards) and without the dots and spaces at its end. So it is known while the folder isn't there yet. */
+static bool kept_name(const char *p) {
+    for (size_t i = 0; i < KEPT_COUNT; i++) {
+        const char *s = p, *k = KEPT[i];
+        for (; *k; k++) {
+            if (tolower((unsigned char)*s) == tolower((unsigned char)*k))
+                s++;
+            else if ((*k == 'i' && !strncmp(s, "\xC4\xB1", 2)) || (*k == 's' && !strncmp(s, "\xC5\xBF", 2)))
+                s += 2;
+            else
+                break;
+        }
+        if (!*k && (s += strspn(s, ". "), !*s || *s == '/'))
+            return true;
+    }
+    return false;
+}
+/* By being the same folder on the card, at any part of the path: a FAT card has a short name for each too ("OASISB~1").
+ * Each is held open meanwhile, so that its number stays its own. */
+static bool kept_folder(const char *card, const char *p) {
+    char path[PATH_MAX];
+    bool kept = false;
+    for (size_t i = 0; i < KEPT_COUNT && !kept; i++) {
+        struct stat own, st;
+        int n = snprintf(path, sizeof(path), "%s/%s", card, KEPT[i]);
+        int fd = n < (int)sizeof(path) ? open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
+        if (fd < 0)
+            continue;
+        n = snprintf(path, sizeof(path), "%s/%s", card, p);
+        kept = n >= (int)sizeof(path) || fstat(fd, &own);
+        for (char *s = path + strlen(card) + 1; s && !kept;) {
+            char *e = strchr(s, '/');
+            if (e)
+                *e = 0;
+            kept = !stat(path, &st) && st.st_dev == own.st_dev && st.st_ino == own.st_ino;
+            if (e)
+                *e = '/';
+            s = e ? e + 1 : NULL;
+        }
+        close(fd);
+    }
+    return kept;
+}
+bool card_layout_kept(const char *card, const char *path) { return kept_name(path) || kept_folder(card, path); }
+
 /* card.json's own musicFolder, a key of its top object, into out: false when it has none. */
 static bool card_json_music(const char *card, char *out, size_t size) {
     char path[1200];
@@ -142,7 +195,8 @@ bool card_layout_music(const char *card, char *out, size_t size) {
         if (n && p[0] != '.') { /* never ".", ".." or Oasis's own dot folders */
             char top[256];
             snprintf(top, sizeof(top), "%.*s", (int)n, p);
-            return card_layout_find(card, top, out, size);
+            if (!card_layout_kept(card, top)) /* nor its backups, by any name */
+                return card_layout_find(card, top, out, size);
         }
     }
     return card_layout_find(card, CARD_LAYOUT_MUSIC, out, size);

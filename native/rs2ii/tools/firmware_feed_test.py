@@ -450,6 +450,243 @@ def held_back(work):
     check(not (work / 'out8' / 'beta.json').exists(), 'held back: and no feed is written')
 
 
+KEYS_OF_IMAGES = ('rs2ii', 'r1', 'r3proii', 'ap80max', 'm1plus')
+
+
+def image(work, key, text=None):
+    """A stand-in install image for this player: a file of its own bytes."""
+    path = work / f'{key}.img'
+    path.write_bytes((text or f'stand-in image for {key}\n' * 7).encode('ascii'))
+    return path
+
+
+def image_of(key, path, version, channel):
+    """What a list says of this image."""
+    beta = 'Beta-' if channel == 'beta' else ''
+    ext = 'bin' if key == 'm1plus' else 'upt'
+    data = path.read_bytes()
+    return {'arch': key, 'kind': 'image', 'name': f'Oasis-Core-Firmware-{beta}{version}-{key}-install.{ext}',
+            'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+
+
+def holds(folder):
+    """Every file of a folder and its bytes, to see that nothing in it changed; None where there is no folder."""
+    if not folder.exists():
+        return None
+    return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+
+def images(work):
+    """make --image names a release's install images after its update files, copies none, and leaves a list with no
+    image as it was; --earlier, withdraw and hold-back carry them as they are, and check prints them."""
+    key = work / 'k.private'
+    public = keygen(key)
+    version = '0.9.0-beta.21'
+    d = repo(work, '2026-12-13T12:00:00', f'v{version}')
+    bins = [update_bin(work, version, w, key) for w in ('hiby', 'm1plus')]
+    paths = {k: image(work, k) for k in KEYS_OF_IMAGES}
+    given = [a for k in KEYS_OF_IMAGES for a in ('--image', f'{k}={paths[k]}')]
+    updates = [{'arch': w, 'kind': 'firmware', 'name': None, 'size': b.stat().st_size,
+                'sha256': hashlib.sha256(b.read_bytes()).hexdigest()} for w, b in zip(('hiby', 'm1plus'), bins)]
+    for channel in ('stable', 'beta'):
+        out = work / channel
+        rc, said = run('make', '--channel', channel, '--out', out, '--key', key, '--notes', good_note(work),
+                       *bins, *given, cwd=d)
+        check(rc == 0, f'images: {channel} made ({said.strip()[:160]})')
+        if rc:
+            return
+        files = feed_of(out, channel)['releases'][0]['files']
+        check(len(files) == 7 and [f['kind'] for f in files] == ['firmware'] * 2 + ['image'] * 5,
+              f'images: {channel} has seven files, the images last ({[f["kind"] for f in files]})')
+        want = [image_of(k, paths[k], version, channel) for k in KEYS_OF_IMAGES]
+        check(files[2:] == want, f'images: {channel} names each image with its size and SHA-256 ({files[2:]})')
+        beta = 'Beta-' if channel == 'beta' else ''
+        named = {f'Oasis-Core-Firmware-{beta}{version}-{w}.bin' for w in ('hiby', 'm1plus')}
+        check(set(holds(out)) == named | {f'{channel}.json', f'{channel}.json.sig'},
+              f'images: --out holds the list and the update files, no image ({sorted(holds(out))})')
+        rc, said = run('check', out / f'{channel}.json', '--public', public)
+        check(rc == 0 and all(f['name'] in said for f in files),
+              f'images: check passes the {channel} list and prints each file ({said.strip()[-200:]})')
+
+    # No --image: the same bytes as ever.
+    out = work / 'none'
+    rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, '--notes', good_note(work), *bins, cwd=d)
+    for w, f in zip(('hiby', 'm1plus'), updates):
+        f['name'] = f'Oasis-Core-Firmware-Beta-{version}-{w}.bin'
+    want = {'schema': 1, 'app': 'com.hifioasis.firmware', 'channel': 'beta', 'releases': [
+        {'version': version, 'build': 202612131200, 'date': '2026-12-13T12:00:00Z', 'notes': NOTE, 'files': updates}]}
+    check(rc == 0 and (out / 'beta.json').read_bytes() == (json.dumps(want, indent=1) + '\n').encode('utf-8'),
+          f'images: a list with no image is byte for byte as before ({said.strip()[:120]})')
+
+    # The order given is the order kept.
+    out = work / 'order'
+    rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, '--notes', good_note(work), *bins,
+                   '--image', f'm1plus={paths["m1plus"]}', '--image', f'r1={paths["r1"]}', cwd=d)
+    check(rc == 0 and [f['arch'] for f in feed_of(out)['releases'][0]['files']] == ['hiby', 'm1plus', 'm1plus', 'r1'],
+          f'images: in the order given ({said.strip()[:120]})')
+
+    # Carried over, withdrawn and held back: the images stay as they are.
+    before = feed_of(work / 'beta')['releases'][0]
+    d = repo(work, '2026-12-14T12:00:00', 'v0.9.0-beta.22')
+    later = update_bin(work, '0.9.0-beta.22', 'hiby', key)
+    out = work / 'next'
+    rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, '--notes', good_note(work),
+                   '--earlier', work / 'beta' / 'beta.json', later, cwd=d)
+    check(rc == 0 and feed_of(out)['releases'][1] == before,
+          f'images: --earlier carries them over unchanged ({said.strip()[:120]})')
+    rc, said = run('withdraw', work / 'beta' / 'beta.json', version, '--key', key, '--out', work / 'gone')
+    check(rc == 0 and feed_of(work / 'gone')['releases'][0] == {**before, 'withdrawn': True},
+          f'images: withdraw leaves them as they are ({said.strip()[:120]})')
+    rc, said = run('hold-back', work / 'beta' / 'beta.json', '--key', key, '--out', work / 'held')
+    check(rc == 0 and (work / 'held' / 'beta.json').read_bytes() == (work / 'beta' / 'beta.json').read_bytes(),
+          f'images: hold-back leaves them as they are ({said.strip()[:120]})')
+
+
+def image_refusals(work):
+    """What make will not name as an image, each time leaving --out as it was; a list whose image has a name of
+    another's is refused by check; a version no name can carry is refused for a release, and a trial's is tidied."""
+    key = work / 'k.private'
+    public = keygen(key)
+    header = keys_header(work / 'keys.h', public)
+    version = '0.9.0-beta.21'
+    d = repo(work, '2026-12-13T13:00:00', f'v{version}')
+    hiby = update_bin(work, version, 'hiby', key)
+    m1plus = update_bin(work, version, 'm1plus', key)
+    r1 = image(work, 'r1')
+    empty = work / 'empty.img'
+    empty.write_bytes(b'')
+    same = work / 'same.img'
+    same.write_bytes(r1.read_bytes())
+    cases = [
+        ('a key that is no player\'s', [hiby], [f'f28={r1}'], 'f28'),
+        ('a key twice', [hiby], [f'r1={r1}', f'r1={image(work, "r3proii")}'], 'twice'),
+        ('no =', [hiby], [str(r1)], 'KEY=PATH'),
+        ('a path that is missing', [hiby], [f'r1={work / "not-there.upt"}'], 'missing or empty'),
+        ('no path', [hiby], ['r1='], 'missing or empty'),
+        ('an empty file', [hiby], [f'r1={empty}'], 'missing or empty'),
+        ('an r1 image with the M1 Plus\'s update file alone', [m1plus], [f'r1={r1}'], 'no update file'),
+        ('an m1plus image with no m1plus update file', [hiby], [f'm1plus={r1}'], 'no update file'),
+        ('an image that is an update file', [hiby], [f'r1={hiby}'], 'the same file'),
+        ('two images that are one file', [hiby], [f'r1={r1}', f'rs2ii={same}'], 'the same file'),
+    ]
+    out = work / 'out'
+    for what, bins, pairs, want in cases:
+        rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, '--notes', good_note(work), *bins,
+                       *[a for p in pairs for a in ('--image', p)], cwd=d)
+        check(rc != 0 and want in said, f'{what} is refused ({said.strip()[-160:]})')
+        check(holds(out) is None, f'{what}: nothing is written')
+    rc, said = run('make', '--channel', 'beta', '--out', work / 'm1', '--key', key, '--notes', good_note(work), m1plus,
+                   '--image', f'm1plus={r1}', cwd=d)
+    check(rc == 0, f'a release for the M1 Plus alone takes its image ({said.strip()[-160:]})')
+
+    # A list signed by hand whose image has another's name, or another's kind of key.
+    good = {'schema': 1, 'app': 'com.hifioasis.firmware', 'channel': 'beta', 'releases': [
+        {'version': version, 'build': 202612131300, 'date': '2026-12-13T13:00:00Z',
+         'files': [image_of('r1', r1, version, 'beta')]}]}
+    rc, said = run('check', signed_by_hand(work / 'hand', good, key), '--public', public)
+    check(rc == 0, f'the list made by hand with an image is one ({said.strip()[:120]})')
+    for what, change in (
+            ('another key\'s name', {'arch': 'rs2ii'}),
+            ('the other channel\'s name', {'name': image_of('r1', r1, version, 'stable')['name']}),
+            ('another version\'s name', {'name': image_of('r1', r1, '0.9.0-beta.20', 'beta')['name']}),
+            ('a key that is no player\'s', {'arch': 'f28', 'name': f'Oasis-Core-Firmware-Beta-{version}-f28-install.upt'})):
+        bad = json.loads(json.dumps(good))
+        bad['releases'][0]['files'][0].update(change)
+        rc, said = run('check', signed_by_hand(work / 'hand-bad', bad, key), '--public', public)
+        check(rc != 0 and 'image' in said, f'check refuses an image with {what} ({said.strip()[-160:]})')
+
+    # A version no image's name can carry: update_file.py and a tag let it by, the update service would not.
+    for i, odd in enumerate(('0.9.0-rc1', '0.9.0-Beta.1', '0.9.0-beta', '0.9.0-beta.12345', '10000.0.0',
+                             '0.9.0-abcdefghijk.1', '0.9.0-beta.1.2.3', '0.9.0-release-candidate.1')):
+        d = repo(work, f'2026-12-14T{10 + i:02d}:00:00', f'v{odd}')
+        one = update_bin(work, odd, 'hiby', key)
+        out = work / f'odd-{i}'
+        rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, '--notes', good_note(work), one,
+                       '--image', f'r1={r1}', cwd=d)
+        check(rc != 0 and 'image' in said and holds(out) is None,
+              f'a release of {odd} takes no image ({said.strip()[-160:]})')
+        rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, '--notes', good_note(work), one, cwd=d)
+        check(rc == 0, f'a release of {odd} with no image is made as before ({said.strip()[-160:]})')
+    for i, fine in enumerate(('1.0.0', '0.9.0-beta.10.1', '9999.9999.9999-abcdefghij.9999.9999')):
+        d = repo(work, f'2026-12-15T{10 + i:02d}:00:00', f'v{fine}')
+        one = update_bin(work, fine, 'hiby', key)
+        rc, said = run('make', '--channel', 'beta', '--out', work / f'fine-{i}', '--key', key, '--notes',
+                       good_note(work), one, '--image', f'r1={r1}', cwd=d)
+        check(rc == 0, f'a release of {fine} takes an image ({said.strip()[-160:]})')
+
+    # A trial's +development build names images, its version tidied as an update file's is.
+    d = repo(work, '2026-12-16T10:00:00')
+    one = update_bin(work, '0.9.0-beta.2+development', 'hiby', key)
+    out = work / 'trial'
+    rc, said = run('make', '--channel', 'beta', '--out', out, '--key', key, '--trial', one, '--image', f'r1={r1}',
+                   cwd=d, keys=header)
+    check(rc == 0 and feed_of(out)['releases'][0]['files'][1]['name']
+          == 'Oasis-Core-Firmware-Beta-0.9.0-beta.2-development-r1-install.upt',
+          f'--trial names an image of a +development build ({said.strip()[-160:]})')
+    if rc == 0:
+        rc, said = run('check', out / 'beta.json', '--public', public)
+        check(rc == 0, f'--trial: that list checks ({said.strip()[-160:]})')
+
+
+def longest(work):
+    """Ten releases as full as they come stay under what a player reads; a longer list is not written."""
+    key = work / 'k.private'
+    public = keygen(key)
+    note = 'W' * 60 + '\n\n' + '\n'.join('- Improved: ' + 'W' * 240 for _ in range(5))
+    (work / 'note.txt').write_text(note + '\n', encoding='utf-8')
+    given = [a for k in KEYS_OF_IMAGES for a in ('--image', f'{k}={image(work, k)}')]
+    out = work / 'out'
+    for i in range(10):
+        version = f'0.9.0-beta.{21 + i}'
+        d = repo(work, f'2026-12-{13 + i}T14:00:00', f'v{version}')
+        bins = [update_bin(work, version, w, key, out=work / f'{w}-{i}.bin') for w in ('hiby', 'm1plus')]
+        args = ['make', '--channel', 'beta', '--out', out, '--key', key, '--notes', work / 'note.txt', *bins, *given]
+        if i:
+            args += ['--earlier', out / 'beta.json']
+        rc, said = run(*args, cwd=d)
+        if rc:
+            check(False, f'tenFullReleases: release {i + 1} ({said.strip()[-160:]})')
+            return
+    feed = feed_of(out)
+    size = len((out / 'beta.json').read_bytes())
+    print(f'tenFullReleases: {size} bytes')
+    check([len(r['files']) for r in feed['releases']] == [7] * 10 and all(r['notes'] == note for r in feed['releases']),
+          'tenFullReleases: ten releases of seven files, each with its whole note')
+    check(size < 65536, f'tenFullReleases: under what a player reads ({size})')
+
+    def padded(bytes_long):
+        """That list with its newest note padded until the list is this long."""
+        long = json.loads(json.dumps(feed))
+        long['releases'][0]['notes'] += 'W' * (bytes_long - size)
+        return signed_by_hand(work / f'long-{bytes_long}', long, key)
+
+    rc, said = run('hold-back', padded(65536), '--key', key, '--out', work / 'at')
+    check(rc == 0 and len((work / 'at' / 'beta.json').read_bytes()) == 65536,
+          f'a list of 65536 bytes is written ({said.strip()[-160:]})')
+    over = padded(65537)
+    d = repo(work, '2026-12-23T14:00:00', 'v0.9.0-beta.31')
+    one = update_bin(work, '0.9.0-beta.31', 'hiby', key)
+    full = 'this list is'
+    for what, args in (
+            ('hold-back', ['hold-back', over, '--key', key]),
+            ('withdraw', ['withdraw', over, '0.9.0-beta.30', '--key', key]),
+            # make keeps ten: the oldest goes and a longer release comes, so the list given is padded well over.
+            ('make', ['make', '--channel', 'beta', '--key', key, '--notes', work / 'note.txt', one,
+                      '--earlier', padded(80000)])):
+        there = work / f'there-{what}'
+        shutil.copytree(out, there)
+        for target in (work / f'new-{what}', there):
+            was = holds(target)
+            rc, said = run(*args, '--out', target, cwd=d)
+            check(rc != 0 and full in said and '65536 a player reads' in said,
+                  f'{what} refuses a list over 65536 bytes ({said.strip()[-160:]})')
+            check(holds(target) == was, f'{what}: the refused list leaves the folder as it was ({target.name})')
+    # withdraw's own mark is what takes a list over.
+    rc, said = run('withdraw', padded(65530), '0.9.0-beta.30', '--key', key, '--out', work / 'marked')
+    check(rc != 0 and full in said and holds(work / 'marked') is None,
+          f'withdraw refuses a list its mark takes over ({said.strip()[-160:]})')
+
+
 def keygen_only(path):
     keygen(path)
     return path
@@ -460,7 +697,8 @@ def main():
         sys.exit(f'FAIL no such module: {FEED}')
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(tempfile.mkdtemp(prefix='firmware-feed-test-'))
     root.mkdir(parents=True, exist_ok=True)
-    for case in (three_programs, refusals, trial, earlier, withdrawing, held_back, note_form):
+    for case in (three_programs, refusals, trial, earlier, withdrawing, held_back, note_form, images,
+                 image_refusals, longest):
         work = root / case.__name__
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True)

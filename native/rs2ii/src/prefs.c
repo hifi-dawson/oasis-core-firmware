@@ -112,6 +112,7 @@ int prefs_write(const Model *m, char *out, size_t size) {
                  {"status_volume", m->status_volume},
                  {"status_time", m->status_time},
                  {"artist_counts", m->artist_counts}, {"artists_all", m->artists_all},
+                 {"song_album_artist", m->song_album_artist},
                  {"artists_covers", m->artists_covers}, {"albums_covers", m->albums_covers},
                  {"artist_covers", m->artist_covers}, {"artist_head", m->artist_head}, {"artist_choice", m->artist_choice},
                  {"album_genre", m->album_genre},
@@ -232,6 +233,7 @@ static void read_line(Model *m, char *line, bool *pins_cleared) {
                  : !strcmp(name, "status_time")    ? &m->status_time
                  : !strcmp(name, "artist_counts")  ? &m->artist_counts
                  : !strcmp(name, "artists_all")    ? &m->artists_all
+                 : !strcmp(name, "song_album_artist") ? &m->song_album_artist
                  : !strcmp(name, "album_genre")    ? &m->album_genre
                  : !strcmp(name, "album_year")     ? &m->album_year
                  : !strcmp(name, "pins_list")      ? &m->pins_list

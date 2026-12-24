@@ -1,0 +1,50 @@
+# Same song check: which tracks are the same song, for every Oasis Core product (oasis-core, docs/superpowers/specs/
+# 2026-12-23-same-song-check-design.md). One case a line, its nine fields apart by tabs: title, artist and album artist of
+# the track there, the same of the one going in, then "same" or "-" by Artist and by Album artist, and why. Each is
+# tried both ways round. This file is the same in every repository.
+Crazy	Gnarls Barkley	Gnarls Barkley	Crazy	Gnarls Barkley	Gnarls Barkley	same	same	the same names, whatever the album
+Crazy	Gnarls Barkley	Gnarls Barkley	Crazy	Gnarls Barkley	Various Artists	same	same	on a compilation: its artist stands in for Various Artists
+Crazy	Patsy Cline	Various Artists	Crazy	Gnarls Barkley	Various Artists	-	-	two songs of one name on two compilations
+Crazy	Gnarls Barkley	various artists	Crazy	Gnarls Barkley	VA	same	same	other ways to write Various Artists
+Crazy	Patsy Cline	Various	Crazy	Gnarls Barkley	V.A.	-	-	and again two songs
+Crazy	Patsy Cline	Patsy Cline	Crazy	Gnarls Barkley	Gnarls Barkley	-	-	another artist
+Crazy	Gnarls Barkley	Gnarls Barkley	Smiley Faces	Gnarls Barkley	Gnarls Barkley	-	-	another title
+Crazy	Gnarls Barkley	Gnarls Barkley	Crazy (Live)	Gnarls Barkley	Gnarls Barkley	-	-	a live version
+Crazy	Gnarls Barkley	Gnarls Barkley	Crazy - Live	Gnarls Barkley	Gnarls Barkley	-	-	a live version, with a dash
+Crazy (Live)	Gnarls Barkley	Gnarls Barkley	Crazy [live]	Gnarls Barkley	Gnarls Barkley	same	same	the same version, other brackets
+Help!	The Beatles	The Beatles	Help! (2009 Remaster)	The Beatles	The Beatles	-	-	a remaster is another version
+Blue Monday	New Order	New Order	Blue Monday (Hardfloor Remix)	New Order	New Order	-	-	a remix
+Crazy	Gnarls Barkley	Gnarls Barkley	CRAZY 	gnarls  barkley	GNARLS BARKLEY	same	same	capitals and spaces
+Don't Stop	Fleetwood Mac	Fleetwood Mac	Don’t Stop	Fleetwood Mac	Fleetwood Mac	same	same	a curly apostrophe
+Help!	The Beatles	The Beatles	Help	The Beatles	The Beatles	same	same	a mark left off
+Jóga	Björk	Björk	Joga	Bjork	Bjork	same	same	accents
+Jóga	Björk	Björk	Jóga	Björk	Björk	same	same	accents written as a Mac writes them
++	Ed Sheeran	Ed Sheeran	÷	Ed Sheeran	Ed Sheeran	-	-	titles of signs alone are compared as written
+...	Someone	Someone	... 	Someone	Someone	same	same	the same signs
+はは	あ	あ	ばば	あ	あ	-	-	kana whose marks make another letter
+Крылья	А	А	Крылья	А	А	same	same	another alphabet
+ΟΔΥΣΣΕΥΣ	ΝΙΚΟΣ	ΝΙΚΟΣ	Οδυσσεύς	Νίκος	Νίκος	same	same	Greek, whose small s is another letter at a word's end
+Ｈｅｌｌｏ	Someone	Someone	Hello	Someone	Someone	same	same	full-width letters
+Umbrella	Rihanna	Rihanna	Umbrella (feat. Jay-Z)	Rihanna	Rihanna	same	same	a credit in brackets in the title
+Umbrella [ft. Jay-Z]	Rihanna	Rihanna	Umbrella (Featuring Jay-Z)	Rihanna	Rihanna	same	same	two ways to write it
+Umbrella	Rihanna	Rihanna	Umbrella feat. Jay-Z	Rihanna	Rihanna	same	same	without brackets
+Umbrella	Rihanna	Rihanna	Umbrella	Rihanna feat. Jay-Z	Rihanna	same	same	in the artist
+Umbrella	Rihanna	Rihanna	Umbrella	Rihanna ft Jay-Z	Rihanna	same	same	without its dot
+Umbrella	Rihanna	Rihanna	Umbrella	Rihanna (feat.Jay-Z)	Rihanna	same	same	without its space
+Umbrella (feat. Jay-Z)	Rihanna	Rihanna	Umbrella (feat. Jay-Z) [Live]	Rihanna	Rihanna	-	-	a credit, then a version
+Umbrella (Live)	Rihanna	Rihanna	Umbrella feat. Jay-Z (Live)	Rihanna	Rihanna	same	same	the version after a credit is kept
+Umbrella - Live	Rihanna	Rihanna	Umbrella feat. Jay-Z - Live	Rihanna	Rihanna	same	same	and after a dash
+Umbrella (Remix)	Rihanna	Rihanna	Umbrella (Remix feat. Jay-Z)	Rihanna	Rihanna	same	same	a credit inside the version's brackets
+Umbrella	Rihanna	Rihanna	Umbrella (feat. Jay-Z (of Roc-A-Fella))	Rihanna	Rihanna	same	same	brackets within a credit's
+Umbrella	Rihanna	Rihanna	Umbrella (feat. Jay-Z	Rihanna	Rihanna	same	same	a bracket never closed
+Willin'	Little Feat	Little Feat	Willin'	Little	Little	-	-	Little Feat keeps its name
+Defeat	Someone	Someone	De	Someone	Someone	-	-	feat inside a word
+Feat. of Strength	Someone	Someone	Of Strength	Someone	Someone	-	-	nothing before the credit
+Under Pressure	Queen & David Bowie	Queen	Under Pressure	Queen	Queen	-	same	a guest in the track's artist, one album artist
+Hurt	Johnny Cash	Johnny Cash	Hurt	Johnny Cash	The Highwaymen	same	-	one artist, two album artists
+Hurt	Johnny Cash		Hurt	Johnny Cash	Johnny Cash	same	same	no album artist: the artist
+Hurt		Johnny Cash	Hurt	Johnny Cash	Johnny Cash	same	same	no artist: the album artist
+	Someone	Someone		Someone	Someone	-	-	no title
+Track 1			Track 1			-	-	no artist
+Track 1	Unknown Artist		Track 1	Unknown Artist		-	-	an artist not known
+Crazy	Various Artists	Various Artists	Crazy	Various Artists	Various Artists	-	-	no artist but Various Artists

@@ -6,12 +6,14 @@
 #endif
 #include "wifi_sync.h"
 
+#include "backup.h" /* a refusal's words; the taking in itself is setup.take_backup */
 #include "card_layout.h"
 #include "wifi_sync_crypto.h"
 #include "wifi_sync_mdns.h"
 #include "ws_json.h"
 
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -69,6 +71,7 @@ typedef struct Conn {
     long long wsize;
     bool wexisted;
     WsSha256 wsha;
+    bool recorded; /* it wrote sync.json, and the player has not been told since (record_left) */
 } Conn;
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;     /* everything below, but the requests' own state */
@@ -257,6 +260,8 @@ static void sync_begins_locked(const char *computer) {
     copying_at_ms = 0;
     state.progress.started = (long long)time(NULL);
     snprintf(state.computer, sizeof(state.computer), "%s", computer);
+    if (setup.sync_began)
+        setup.sync_began(computer);
 }
 /* The sync under way over, however it ended: what it did kept, and the screen's counts begun again. */
 static void sync_ends_locked(int outcome, const WifiSyncTook *took) {
@@ -271,6 +276,8 @@ static void sync_ends_locked(int outcome, const WifiSyncTook *took) {
                           .took = took ? *took : (WifiSyncTook){0}};
     snprintf(last.computer, sizeof(last.computer), "%s", state.computer);
     last_save_locked();
+    if (setup.sync_over)
+        setup.sync_over();
     state.syncing = false;
     state.progress = (WifiSyncProgress){.plan_files = -1, .plan_removing = -1};
 }
@@ -629,11 +636,13 @@ static bool under(const char *p, const char *folder) {
     return n && !strncasecmp(p, folder, n) && (p[n] == 0 || p[n] == '/');
 }
 /* What the computer may change: its own folder, the music folder, the playlist folder, and the folders at the card's top
- * where Oasis reads books and podcasts (D328, as info gives them). */
+ * where Oasis reads books and podcasts (D328, as info gives them). Never the player's own, whatever card.json, which it
+ * writes, names: looked at at each change too, as the folder may have come since card.json was read (D460). */
 #define MAY_CHANGE_WHY "Oasis may only change its own folder and the music, playlist, audiobook and podcast folders"
 static bool may_change(const char *p) {
     return path_safe(p) && p[0] && (under(p, ".oasis-sync") || under(p, music_folder) || under(p, playlist_folder) ||
-                                    under(p, CARD_LAYOUT_BOOKS) || under(p, CARD_LAYOUT_PODCASTS));
+                                    under(p, CARD_LAYOUT_BOOKS) || under(p, CARD_LAYOUT_PODCASTS)) &&
+           !card_layout_kept(setup.card, p);
 }
 static bool full_path(const char *p, char *out_path, size_t size) {
     return path_safe(p) && snprintf(out_path, size, p[0] ? "%s/%s" : "%s", setup.card, p) < (int)size;
@@ -672,7 +681,8 @@ static bool counts_as_playlist(const char *p) {
     return dot && (!strcasecmp(dot, ".m3u") || !strcasecmp(dot, ".m3u8")) && visible(p) && under(p, playlist_folder);
 }
 
-/* card.json's own music folder and playlist style, where it says them, else the firmware profile's. */
+/* card.json's own music folder and playlist style, where it says them, else the firmware profile's. One that is one of the
+ * player's own folders, or in one, is as none (D460). */
 static void read_card_folders(void) {
     char path[PATH_MAX];
     snprintf(music_folder, sizeof(music_folder), "%s", "Music");
@@ -698,13 +708,14 @@ static void read_card_folders(void) {
         if (m && snprintf(clean, sizeof(clean), "%s", m) < (int)sizeof(clean)) {
             while (clean[0] && clean[strlen(clean) - 1] == '/')
                 clean[strlen(clean) - 1] = 0;
-            if (clean[0] && path_safe(clean))
+            if (clean[0] && path_safe(clean) && !card_layout_kept(setup.card, clean))
                 snprintf(music_folder, sizeof(music_folder), "%s", clean);
         }
         if (pl && snprintf(clean, sizeof(clean), "%s", pl) < (int)sizeof(clean)) {
             while (clean[0] && clean[strlen(clean) - 1] == '/')
                 clean[strlen(clean) - 1] = 0;
-            if (path_safe(clean)) /* "" (the card's root) gives no playlist folder to change */
+            /* "" (the card's root) gives no playlist folder to change */
+            if (path_safe(clean) && !card_layout_kept(setup.card, clean))
                 snprintf(playlist_folder, sizeof(playlist_folder), "%s", clean);
         }
     }
@@ -927,6 +938,7 @@ static void looked(int files) {
 }
 /* What the computer is changing, for the screen: a sync shows once something outside its own folder changes. */
 static void changing(Conn *c, const char *path, long long bytes) {
+    c->recorded |= !strcasecmp(path, ".oasis-sync/sync.json");
     pthread_mutex_lock(&mu);
     state.progress.bytes += bytes;
     if (bytes > 0 && is_music_write(path)) {
@@ -956,6 +968,12 @@ static void changing(Conn *c, const char *path, long long bytes) {
     changed_locked();
     pthread_mutex_unlock(&mu);
 }
+/* The record this connection's computer wrote, as it now is. */
+static void record_left(Conn *c) {
+    if (c->recorded && setup.record_left)
+        setup.record_left(c->computer);
+    c->recorded = false;
+}
 static void landed(const char *path, bool existed) {
     pthread_mutex_lock(&mu);
     if (counts_as_track(path))
@@ -966,10 +984,20 @@ static void landed(const char *path, bool existed) {
     pthread_mutex_unlock(&mu);
 }
 
+/* 0 while the temporary file of the write under way is still the file at its own place. The computer can move it, or put
+ * another there, and what is moved may be taken in as a backup, which nothing writes in (D460): ENOENT then. Else what the
+ * card says instead of telling, one pulled out for example. */
+static int write_misplaced(const Conn *c) {
+    struct stat open_one, there;
+    if (fstat(c->wfd, &open_one) || lstat(c->wtemp, &there))
+        return errno;
+    return open_one.st_dev == there.st_dev && open_one.st_ino == there.st_ino ? 0 : ENOENT;
+}
 static void write_drop(Conn *c) {
     if (c->wfd >= 0) {
+        if (!write_misplaced(c)) /* else what is there isn't this write's */
+            unlink(c->wtemp);
         close(c->wfd);
-        unlink(c->wtemp);
         note_writing(NULL);
     }
     c->wfd = -1;
@@ -977,6 +1005,14 @@ static void write_drop(Conn *c) {
     ws_sha256_drop(&c->wsha);
 }
 
+/* The write given up, for e. */
+static void write_fails(Conn *c, Answer *a, int e) {
+    write_drop(c);
+    if (e == ENOENT)
+        say(a, "refused", "The file being written was moved");
+    else
+        say_errno(a, e);
+}
 static void op_write(Conn *c, const Doc *d, int r, const uint8_t *data, size_t dn, Answer *a) {
     const char *path = j_str(d, r, "path");
     char target[PATH_MAX];
@@ -1022,6 +1058,9 @@ static void op_write(Conn *c, const Doc *d, int r, const uint8_t *data, size_t d
         write_drop(c);
         return say(a, "refused", "A chunk out of order");
     }
+    int e = write_misplaced(c);
+    if (e)
+        return write_fails(c, a, e);
     if (dn > CHUNK) {
         write_drop(c);
         return say(a, "refused", "A chunk is at most 4 MiB");
@@ -1031,7 +1070,7 @@ static void op_write(Conn *c, const Doc *d, int r, const uint8_t *data, size_t d
         if (w < 0 && errno == EINTR)
             continue;
         if (w <= 0) {
-            int e = w < 0 ? errno : ENOSPC;
+            e = w < 0 ? errno : ENOSPC;
             write_drop(c);
             return say_errno(a, e);
         }
@@ -1045,19 +1084,24 @@ static void op_write(Conn *c, const Doc *d, int r, const uint8_t *data, size_t d
     /* The end: checked, then in its place over any file there. */
     uint8_t digest[WS_KEY_LEN];
     char hex[2 * WS_KEY_LEN + 1];
-    bool synced = !fsync(c->wfd);
-    int e = errno;
-    bool closed = !close(c->wfd);
+    if (fsync(c->wfd)) {
+        e = errno;
+        write_drop(c);
+        return say_errno(a, e);
+    }
+    if ((e = write_misplaced(c)))
+        return write_fails(c, a, e);
+    e = close(c->wfd) ? errno : 0;
     c->wfd = -1;
     bool hashed = c->wsha.ctx != NULL;
     ws_sha256_end(&c->wsha, digest);
     ws_hex(digest, sizeof(digest), hex);
     const char *want = j_str(d, r, "sha256");
-    if (!synced || !closed) {
+    if (e) {
         unlink(c->wtemp);
         note_writing(NULL);
         c->wpath[0] = 0;
-        return say_errno(a, synced ? errno : e);
+        return say_errno(a, e);
     }
     if (!hashed || j_long(d, r, "size", -1) != c->wsize || !want || strcasecmp(want, hex)) {
         unlink(c->wtemp);
@@ -1229,6 +1273,10 @@ static void handle(Conn *c, const char *op, const Doc *d, int r, const uint8_t *
         jw_key(w, "format");
         jw_str(w, setup.format);
         space_fields(w);
+        if (setup.take_backup) {
+            jw_key(w, "takesBackup");
+            jw_bool(w, true);
+        }
     } else if (!strcmp(op, "space")) {
         space_fields(w);
     } else if (!strcmp(op, "stat")) {
@@ -1362,6 +1410,7 @@ static void handle(Conn *c, const char *op, const Doc *d, int r, const uint8_t *
                what.written, what.replaced, what.removed, what.playlists);
         if (!run_on_main(JOB_DONE, c->computer, changed, n, &what, &took, DONE_WAIT_S))
             printf("OASIS_WIFI_SYNC %s: what came wasn't taken in now; at the next start\n", c->computer);
+        record_left(c);
         pthread_mutex_lock(&mu);
         sync_ends_locked(WIFI_SYNC_DONE, &took);
         state.progress = (WifiSyncProgress){.plan_files = -1, .plan_removing = -1}; /* with no sync to end too: an exchange of plays */
@@ -1401,6 +1450,13 @@ static void handle(Conn *c, const char *op, const Doc *d, int r, const uint8_t *
         jw_key(w, "key");
         ws_base64(answer.key, WS_DER_LEN, text);
         jw_str(w, text);
+    } else if (!strcmp(op, "takeBackup") && setup.take_backup) {
+        const char *name = j_str(d, r, "name");
+        char no[sizeof(a->why)] = "";
+        if (!name)
+            return say(a, "refused", BACKUP_NOT_A_NAME);
+        if (!setup.take_backup(name, no, sizeof(no)))
+            return say(a, "refused", no);
     } else if (!strcmp(op, "backups") || !strcmp(op, "readBackup") || !strcmp(op, "putBackup")) {
         return say(a, "refused", "This player doesn't share its backups: they are in Oasis Backups on its card");
     } else {
@@ -1637,7 +1693,7 @@ static void session(Conn *c, const Doc *d, int r) {
         return;
     }
     if (away == WIFI_SYNC_AWAY_PLAYER) {
-        send_refusal(c, "paused", "Disconnected on the player. Choose Reconnect there, in Settings, Wi-Fi sync.");
+        send_refusal(c, "paused", "Disconnected on the player. Choose Reconnect there, in Settings › Sync.");
         return;
     }
     /* One connection per computer: a new one takes the place of one left behind. */
@@ -1755,6 +1811,7 @@ static void session(Conn *c, const Doc *d, int r) {
     }
     pthread_mutex_lock(&req_mu);
     write_drop(c); /* a write left part-way goes */
+    record_left(c);
     pthread_mutex_unlock(&req_mu);
     pthread_mutex_lock(&mu);
     state.connected--;
@@ -1883,7 +1940,7 @@ bool wifi_sync_init(const char *where, char *why, size_t size) {
     me = NULL;
     if (ok) {
         load_computers_locked();
-    last_load_locked();
+        last_load_locked();
         ok = load_key(why, size);
     }
     inited = ok;
@@ -2025,6 +2082,22 @@ void wifi_sync_state(WifiSyncState *o) {
     pthread_mutex_unlock(&mu);
 }
 
+void wifi_sync_open(const char *where) {
+    pthread_mutex_lock(&mu);
+    if (!inited) {
+        snprintf(home, sizeof(home), "%s", where);
+        load_computers_locked();
+        last_load_locked();
+    }
+    pthread_mutex_unlock(&mu);
+}
+void wifi_sync_last_cut(const char *computer, long long began) {
+    pthread_mutex_lock(&mu);
+    last = (WifiSyncLast){.outcome = WIFI_SYNC_CUT, .ended = began};
+    snprintf(last.computer, sizeof(last.computer), "%s", computer);
+    last_save_locked();
+    pthread_mutex_unlock(&mu);
+}
 bool wifi_sync_last(WifiSyncLast *o) {
     pthread_mutex_lock(&mu);
     *o = last;

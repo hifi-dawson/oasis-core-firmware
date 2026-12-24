@@ -54,6 +54,26 @@ There is no fall-back to plain HTTP. `http://` addresses are taken only by a dev
 - **Trials before then are against a stand-in.** A development build reads another address from `/usr/data/oasis/update-address.txt` instead: the player's own storage, never the card, never in Git, put there over ADB by `session.py update-address <address>`, for the update service' `npm run dev` on the PC (open, no code) or a scratch folder served by `python3 -m http.server`. A release build ignores the file. Should an address ever hold a code, it is never written to the log or the screen with it: `/a/<code>/` and a `user:password@` are masked, in every form Windows' PR 169 found.
 - **After the folder opens,** nothing changes on the player: the plain address starts answering. The service needs nothing beyond Part E step 7's `OPEN_FILES` (`firmware/stable.json` and `firmware/Oasis-Core-Firmware-`, which D335 already adds). It answers ranges (206) and `HEAD` today. **No change to `the update service` is proposed, and nothing is deployed.**
 
+### The list's install images
+
+Since D459 a release in the list may name, beside its update files, the install image of each player, for an app to put on a card (the design is `docs/superpowers/specs/2026-12-22-player-software-card-design.md`). `tools/firmware_feed.py make --image KEY=PATH` adds them after the update files:
+
+```json
+{"arch": "r1", "kind": "image", "name": "Oasis-Core-Firmware-0.9.0-beta.21-r1-install.upt",
+ "size": 45262848, "sha256": "<64 hex>"}
+```
+
+`arch` is the player's key (`rs2ii`, `r1`, `r3proii`, `ap80max`, `m1plus`), not a program, and the name is `Oasis-Core-Firmware-<version>-<key>-install.upt`, `.bin` for the M1 Plus, with `Beta-` before the version in the beta list. The image itself is not in the private release with the list and is not stored by the service: it is the public release's own file (`rs2ii.upt`, `r1.upt`, `r3proii.upt`, `ap80max.upt`, `update.bin` of `hifi-dawson/oasis-core-firmware`, tag `v<version>`), and the service answers the name in the list with a redirect to it. **The list's signature over the size and SHA-256 is the only check an image gets**, since it has none of its own as an update file has.
+
+**The players do nothing with images.** A player takes only a `firmware` file for its own program, so it reads a list that names them and passes them over. That holds for the M1 Plus, whose image has `arch` `m1plus`, the same word as its program. The list still has to be 65,536 bytes at most (`FEED_LONGEST`), and the tool writes no longer one; ten releases with the longest note, two update files and five images each come to about 31,000 bytes, for notes in plain English letters.
+
+The reader first appears at `v0.9.0-beta.3`, and `update_feed.c`, `update_feed.h` and `ws_json.c` have not changed since (`git diff`, 2026-12-23).
+So `tools/update-feed-test.c`, which reads lists with images by those files (`imageNeverTheUpdate`, `tenFullReleases`), has checked every reader released.
+
+No app does this yet. One that does is to download an image only when asked to, hold it to the list's size and SHA-256, and take it from the newest release that isn't withdrawn and names one for that player. No app is to install or flash it.
+
+**The order:** the update service that passes images over and sends an app on is deployed before any list names one (the service before it refuses such a list), and a version's public release is published before its lists are.
+
 ### When it checks, and what it costs
 
 - **On the listener's word.** Software update on a Wi-Fi player has **Check for updates** whenever no update is ready. It needs Wi-Fi joined; with Wi-Fi off or not joined the sheet says "Join Wi-Fi to check for updates online" and has no such row. **The player never switches Wi-Fi on, and never joins a network, by itself.**

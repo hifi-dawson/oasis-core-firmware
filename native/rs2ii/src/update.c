@@ -578,7 +578,7 @@ void update_news(const OasisUpdateState *state, const char *card_root, char *out
             fclose(f);
             if (!read_note(p->offered, note, sizeof(note)) || strcmp(note, h.sha)) {
                 write_note(p->offered, h.sha);
-                snprintf(out, size, "An update is on the card: Settings, Software update");
+                snprintf(out, size, "An update is on the card: Settings › Software update");
             }
         }
     }

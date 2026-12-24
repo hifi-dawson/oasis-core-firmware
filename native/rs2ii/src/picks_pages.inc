@@ -432,8 +432,7 @@ static void pick_page(void) {
     }
     if (s.problem[0])
         y = note(s.problem, y) + 8;
-    section(body, T("LIBRARIES"), y);
-    Group g = group(body, y + 28);
+    Group g = group(body, own_section("picks/Libraries", "LIBRARIES", "Libraries", y));
     for (int i = 0; i < pk_lib_count; i++) {
         char sub[96];
         const SharedLibrary *l = &pk_libs[i];
@@ -450,11 +449,7 @@ static void pick_page(void) {
     if (!pk_lib_count)
         grow(&g, NO_ICON, wifi_joined() ? T("Looking for libraries") : T("No libraries yet"), NULL, END_NONE, false, NULL, 0, 0);
     grow(&g, IC_PLUS, T("Enter an address"), NULL, END_CHEVRON, false, NULL, A_SERVICE_PAGE, PK_ADDRESS);
-    y = group_end(&g);
-    note(T("Browse a computer's library here, tick the music this card should have, and send it: Oasis Core there then syncs the card. "
-           "On the computer, turn on Share my library, and Let this player choose its music in the player's Sync page. "
-           "It pairs once with a code of its own, apart from Wi-Fi sync's."),
-         y);
+    group_end(&g);
 }
 /* The row that says what is changed and what it takes, where something can be picked. */
 static int pk_summary(const SharedState *s, int y) {
@@ -579,7 +574,7 @@ static void pick_send_page(void) {
     }
     Picks *p = pk_picks();
     LibDetail lines[4];
-    int n = 0, y = 0;
+    int n = 0, y = own_section("picksend/Send", "SEND", "Send", 0);
     pk_change_words(p, text, sizeof(text));
     pk_detail(&lines[n++], T("Changes"), text);
     if (s->estimate == SHARED_EST_GOT) {
@@ -613,14 +608,7 @@ static void pick_send_page(void) {
         y = note(text, y);
     }
     if (!unsent && picks_waiting(p))
-        y = note(T("Sent: waiting for the computer's sync"), y);
-    WifiSyncState ws;
-    oasis_wifisync->state(&ws);
-    WifiSyncComputer one[1];
-    note(!oasis.wifi_sync || !oasis_wifisync->computers(one, 1)
-             ? T("Wi-Fi sync is off, or no computer is paired for it: what is sent is kept on the card, and the next sync takes it in.")
-             : T("Sending asks the computer to sync this card. It waits for a click there if it doesn't fit."),
-         y);
+        note(T("Sent: waiting for the computer's sync"), y);
 }
 static const char *picks_heading(void) {
     if (route.page == PICK_SEND)
@@ -821,7 +809,7 @@ static void picks_poll(void) {
             if (p && !picks_unsent(p))
                 oasis_shared->picks_drop();
         }
-        if (route.page == SETTINGS) {
+        if (settings_showing()) {
             char words[48], was[48];
             snprintf(was, sizeof(was), "%s", pk_settings_words);
             picks_words(words, sizeof(words));

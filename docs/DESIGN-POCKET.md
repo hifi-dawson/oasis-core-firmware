@@ -67,7 +67,8 @@ The V1's six, read from its stock image ([V1 port](V1-PORT.md) section 1); which
 - **Play** opens the selected row as a tap would (Back, if Back is selected); **Play held** opens the row's menu, as a hold on it.
 - **A touch, or five seconds with no key,** puts the selection away; the skip keys are the track's again and Play is play and pause.
 - **Never** on Now Playing or its sheet, with the screen dark, on the keyboard, or on a page with no list: there the skip keys are always the track's.
-- **A setting,** Settings, Controls, "Skip keys move the selection": on at first on the V1, not offered on other players until tried.
+- **In Settings** (D463) the first press lights the first setting rather than the search or an "i" above it; Previous from there goes to its section's "i", then to what is above. **In an "i"'s sheet** the skip keys scroll its words and Play closes it. No line stands under a setting's name, but why it is off: the "i" says the rest.
+- **A setting,** Settings, Buttons, "Skip keys move the selection": on at first on the V1, not offered on other players until tried.
 
 The trade is known: while browsing, Next moves the selection rather than skipping the track; the bottom bar's play button and Now Playing still skip. Lists are Home's rows, Music's, every library list, an album's, a book's or a show's tracks, Up next, the settings pages and the sheets' rows. The same focus is what the Shanling Q2's wheel would need ([Players](PLAYERS.md)).
 

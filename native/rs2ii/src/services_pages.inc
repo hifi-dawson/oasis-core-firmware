@@ -40,7 +40,12 @@ static void service_page(void) {
     if (which < 0 || which >= SERVICES || !oasis_services->get(which, &s))
         return;
     service_shown = s;
-    Group g = group(body, 0);
+    static const struct {
+        const char *section, *caps;
+    } ABOUT[SERVICES] = {[SERVICE_AIRPLAY] = {"airplay/AirPlay", "AIRPLAY"},
+                         [SERVICE_DLNA] = {"dlna/DLNA", "DLNA"},
+                         [SERVICE_TRANSFER] = {"transfer/Wi-Fi transfer", "WI-FI TRANSFER"}};
+    Group g = group(body, own_section(ABOUT[which].section, ABOUT[which].caps, SERVICE_TITLES[which], 0));
     grow(&g, service_icon(which), T(SERVICE_TITLES[which]), NULL, END_SWITCH, s.on, NULL, A_SERVICE_SWITCH, which);
     int y = group_end(&g);
     if (!wifi_joined()) {
@@ -227,7 +232,7 @@ static void services_poll(void) {
             pending = true;
         }
     }
-    if (route.page == SETTINGS)
+    if (settings_showing())
         for (int i = 0; i < SERVICES; i++)
             if (oasis_services->get(i, &s) && (s.on != services_listed[i].on || s.running != services_listed[i].running ||
                                                s.playing != services_listed[i].playing ||

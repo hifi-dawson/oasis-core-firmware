@@ -5,7 +5,8 @@
  *   Settings, Connections   Wi-Fi sync, its state at the row's right
  *   its page                the switch; what it is doing (waiting, connected, syncing and how far); Sync now; the
  *                           computers paired, each with a page of its own: Disconnect or Reconnect, and Forget
- *   Sync details            a sync under way row by row, or what the last one did (D445)
+ *   Sync details            a sync under way row by row, or what the last one did (D445): over Wi-Fi, by cable or in a
+ *                           card reader (D462, last_sync.h). With no Wi-Fi its row is in Settings, under USB transfer
  *   a sheet over any page   a computer asking to pair: its name, the six digits, Pair and Don't pair
  *
  * The actions enum is full (A_EXIT), so Wi-Fi sync's actions are A_SERVICE_PAGE's values from WS_ACT on (ui.c). */
@@ -182,20 +183,55 @@ static void ws_running_rows(const WifiSyncState *s, WsRows *r) {
         ws_row(r, "Started", text);
     }
 }
+/* "Nov 21, 14:05" */
+static void ws_when(long long t, char *out, size_t size) {
+    char day[24], at[32];
+    ws_day(t, day, sizeof(day));
+    ws_time(t, at, sizeof(at));
+    snprintf(out, size, "%s%s%s", day, day[0] ? ", " : "", at);
+}
+/* One that came by cable or in a card reader (D462): what the computer wrote on the card, which has no counts. */
+static void ws_other_rows(const LastSyncOther *o, WsRows *r) {
+    char text[200];
+    ws_row(r, "Computer", o->computer);
+    ws_row(r, "How it ended",
+           o->state == LAST_SYNC_FINISHED  ? T("Finished")
+           : o->state == LAST_SYNC_STOPPED ? T("Stopped on the computer")
+                                           : T("Not finished"));
+    if (o->ended > 0) {
+        ws_when(o->ended, text, sizeof(text));
+        ws_row(r, "When", text);
+    }
+    if (o->how == LAST_SYNC_CABLE || o->how == LAST_SYNC_READER)
+        ws_row(r, "How it was synced", o->how == LAST_SYNC_CABLE ? T("Cable") : T("Card reader"));
+    ws_row(r, "Synced", T("The card"));
+}
+static bool ws_other_shown, ws_other_reading; /* what the page was last built with */
+static bool ws_other(LastSyncOther *o, bool *reading, bool *unread) {
+    *reading = *unread = false;
+    return oasis_last_sync && oasis_last_sync(o, reading, unread);
+}
 static void ws_last_rows(const WifiSyncLast *l, WsRows *r) {
-    char text[200], day[24], at[32];
+    char text[200], at[32];
     ws_row(r, "Computer", l->computer);
+    if (l->outcome == WIFI_SYNC_CUT) { /* the player went off in it: what it had done isn't known, and isn't None */
+        ws_row(r, "How it ended", T("Not finished"));
+        ws_when(l->ended, text, sizeof(text));
+        ws_row(r, "Started", text);
+        ws_row(r, "How it was synced", T("Wi-Fi"));
+        ws_row(r, "Synced", T("The card"));
+        return;
+    }
     ws_row(r, "How it ended",
            l->outcome == WIFI_SYNC_STOPPED  ? T("The connection ended first")
            : l->outcome == WIFI_SYNC_BYE    ? T("Disconnected on the computer")
            : l->outcome == WIFI_SYNC_PAUSED ? T("Disconnected here")
                                             : T("Finished"));
-    ws_day(l->ended, day, sizeof(day));
-    ws_time(l->ended, at, sizeof(at));
-    snprintf(text, sizeof(text), "%s%s%s", day, day[0] ? ", " : "", at);
+    ws_when(l->ended, text, sizeof(text));
     ws_row(r, "When", text);
     ws_span(l->seconds, text, sizeof(text));
     ws_row(r, "Took", text);
+    ws_row(r, "How it was synced", T("Wi-Fi"));
     ws_row(r, "Synced", T("The card"));
     if (l->tracks > 0) {
         card_size_words(l->bytes, at, sizeof(at));
@@ -216,15 +252,15 @@ static void ws_last_rows(const WifiSyncLast *l, WsRows *r) {
 }
 static void wifisync_details_page(void) {
     static WsRows rows_of; /* 5 KB of words, built and drawn on the interface thread alone */
-    WifiSyncState s;
+    WifiSyncState s = {0};
     WifiSyncLast l;
-    oasis_wifisync->state(&s);
+    if (oasis_wifisync)
+        oasis_wifisync->state(&s);
     ws_shown = s;
     ws_details_at = lv_tick_get();
     rows_of.n = 0;
     if (s.syncing) {
-        section(body, T("SYNCING NOW"), 0);
-        int y = 28, percent = ws_percent(&s.progress);
+        int y = own_section("syncdetails/Syncing now", "SYNCING NOW", "Syncing now", 0), percent = ws_percent(&s.progress);
         if (percent >= 0) {
             lv_obj_t *way = box(body, 0, y + 4, (432 - WD), 8, raised);
             lv_obj_set_style_radius(way, 4, 0);
@@ -238,23 +274,35 @@ static void wifisync_details_page(void) {
             y += 26;
         }
         ws_running_rows(&s, &rows_of);
-        y = detail_card(rows_of.row, rows_of.n, y) + 16;
-        note(T("The computer sends the music and this player writes it, then takes in the computer's plays and favorites "
-               "(Finishing). How far is the music's bytes against the computer's plan. Music added shows in the library once "
-               "the folders that changed are read, after the sync."), y);
+        detail_card(rows_of.row, rows_of.n, y);
         return;
     }
-    section(body, T("LAST SYNC"), 0);
-    int y;
-    if (oasis_wifisync->last(&l)) {
-        ws_last_rows(&l, &rows_of);
-        y = detail_card(rows_of.row, rows_of.n, 28) + 16;
+    int y = own_section("syncdetails/Last sync", "LAST SYNC", "Last sync", 0);
+    LastSyncOther o;
+    bool unread, other = ws_other(&o, &ws_other_reading, &unread), wifi;
+    ws_other_shown = other;
+    other = other && !ws_other_reading; /* which one is the last isn't known yet: a few seconds at most */
+    wifi = !other && !ws_other_reading && oasis_wifisync && oasis_wifisync->last(&l);
+    if (other || wifi) {
+        if (other)
+            ws_other_rows(&o, &rows_of);
+        else
+            ws_last_rows(&l, &rows_of);
+        y = detail_card(rows_of.row, rows_of.n, y) + 16;
     } else {
-        Group g = group(body, 28);
-        grow(&g, NO_ICON, T("No sync yet on this player"), NULL, END_NONE, false, NULL, 0, 0);
+        Group g = group(body, y);
+        grow(&g, NO_ICON,
+             ws_other_reading ? T("Reading the card")
+             : unread         ? T("The last sync couldn't be read")
+                              : T("No sync yet on this player"),
+             NULL, END_NONE, false, NULL, 0, 0);
         y = group_end(&g);
     }
-    note(T("No sync is running. A sync from Oasis Core on a Mac or a PC shows here as it runs, and what it did once it ends."), y);
+    /* How this one stands stays on the page; what the page is, is behind the i. */
+    if ((other || wifi) && unread) /* before the rest: what that record held isn't known */
+        note(T("What a computer last wrote on the card couldn't be read, so there may be a newer sync by cable or in a card reader."), y);
+    else if (other && o.state == LAST_SYNC_UNFINISHED)
+        note(T("This sync was cut off before it ended. Syncing again carries on from there."), y);
 }
 /* The card at the page's top: what the service is doing. */
 static int wifisync_card(const WifiSyncState *s, int y) {
@@ -342,6 +390,7 @@ static void wifisync_page(void) {
     if (wifisync_on() && s.running && ws_list_count && !s.syncing) {
         lv_obj_t *now = button(body, s.want[0] ? T("Asked: waiting for a computer") : T("Sync now"), 0, y, (432 - WD), 56,
                                A_SERVICE_PAGE, WS_NOW);
+        find_mark(T("Sync now"), now);
         if (s.want[0])
             lv_obj_add_state(now, LV_STATE_DISABLED);
         y += 72;
@@ -351,17 +400,21 @@ static void wifisync_page(void) {
         char sub[200] = "";
         if (s.syncing)
             ws_stage_words(&s.progress, sub, sizeof(sub));
-        else if (oasis_wifisync->last(&l)) {
-            char day[24];
-            ws_day(l.ended, day, sizeof(day));
-            snprintf(sub, sizeof(sub), "%s%s%s", l.computer, day[0] ? ", " : "", day);
+        else {
+            LastSyncOther o;
+            bool reading, unread, other = ws_other(&o, &reading, &unread);
+            if (!reading && (other || oasis_wifisync->last(&l))) {
+                char day[24];
+                const char *who = other ? o.computer : l.computer;
+                ws_day(other ? o.ended : l.ended, day, sizeof(day));
+                snprintf(sub, sizeof(sub), "%s%s%s", who, who[0] && day[0] ? ", " : "", day);
+            }
         }
         g = group(body, y);
         grow(&g, IC_INFO, T("Sync details"), sub[0] ? sub : NULL, END_CHEVRON, false, NULL, A_SERVICE_PAGE, WS_DETAILS); /* D445 */
         y = group_end(&g);
     }
-    section(body, T("COMPUTERS"), y);
-    g = group(body, y + 28);
+    g = group(body, own_section("wifisync/Computers", "COMPUTERS", "Computers", y));
     for (int i = 0; i < ws_list_count; i++) {
         char paired[48], day[24];
         ws_day(ws_list_shown[i].paired, day, sizeof(day));
@@ -371,11 +424,7 @@ static void wifisync_page(void) {
     }
     if (!ws_list_count)
         grow(&g, NO_ICON, T("No computers yet"), NULL, END_NONE, false, NULL, 0, 0);
-    y = group_end(&g);
-    note(T("Oasis Core on a Mac or a PC on the same network syncs this player's card as it does a card in a reader. "
-           "Pair once, from the player's page in its Devices. Music here plays on: the computer waits while it plays. "
-           "Wi-Fi rests with the screen dark, as ever, unless a sync is under way or the player is charging."),
-         y);
+    group_end(&g);
 }
 /* A paired computer: how it stands, and Disconnect or Reconnect, and Forget. */
 static void wifisync_computer_page(void) {
@@ -397,14 +446,11 @@ static void wifisync_computer_page(void) {
     snprintf(lines[0].value, sizeof(lines[0].value), "%s", away ? away : T("Not connected"));
     snprintf(lines[1].name, sizeof(lines[1].name), "%s", T("Paired"));
     ws_day(c->paired, lines[1].value, sizeof(lines[1].value));
-    int y = detail_card(lines, 2, 0) + 16;
+    int y = detail_card(lines, 2, own_section("computer/Computer", "COMPUTER", "Computer", 0)) + 16;
     bool held = c->away != WIFI_SYNC_HERE;
     button(body, held ? T("Reconnect") : T("Disconnect"), 0, y, (432 - WD), 56, A_SERVICE_PAGE, held ? WS_RECONNECT : WS_DISCONNECT);
     lv_obj_t *forget = button(body, T("Forget this computer"), 0, y + 72, (432 - WD), 56, A_SERVICE_PAGE, WS_FORGET);
     lv_obj_set_style_text_color(lv_obj_get_child(forget, 0), lv_color_hex(danger), 0);
-    note(T("Disconnected, it doesn't sync this player until Reconnect, here or on the computer. Forgotten, it pairs "
-           "again with a new code."),
-         y + 144);
 }
 /* The sheet: a computer asks to pair. Its heading is the computer's name, "Asks to pair" under it (modal_ui). */
 static const char *wifisync_pair_heading(void) { return ws_shown.pair_computer[0] ? ws_shown.pair_computer : T("A computer"); }
@@ -473,6 +519,15 @@ static void wifisync_action(int v) {
 /* Once a frame: a pairing asked for brings its sheet over whatever is showing, and takes it away once answered or
  * gone; the pages and Settings follow what they show. */
 static void wifisync_poll(void) {
+    if (route.page == WIFI_SYNC_DETAILS) { /* the card's record read meanwhile (D462) */
+        LastSyncOther o;
+        bool reading, unread, other = ws_other(&o, &reading, &unread);
+        if (other != ws_other_shown || reading != ws_other_reading) {
+            ws_other_shown = other;
+            ws_other_reading = reading;
+            pending = true;
+        }
+    }
     if (!oasis_wifisync)
         return;
     WifiSyncState s;
@@ -499,7 +554,7 @@ static void wifisync_poll(void) {
         ws_details_at = lv_tick_get();
         pending = true;
     }
-    if (route.page == SETTINGS && s.serial != ws_shown.serial) {
+    if (settings_showing() && s.serial != ws_shown.serial) {
         char words[64], was[64];
         snprintf(was, sizeof(was), "%s", ws_settings_words);
         wifisync_words(words, sizeof(words));

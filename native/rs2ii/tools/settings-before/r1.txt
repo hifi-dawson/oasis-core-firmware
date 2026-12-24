@@ -1,0 +1,644 @@
+Settings	words	MUSIC
+Settings	row	Music settings	Sound and library		-	102	17
+Settings	row	Now Playing	Bottom player		-	102	18
+Settings	words	DISPLAY AND CONTROLS
+Settings	row	Display	Oasis Core · 1 minute		-	102	19
+Settings	row	Home	Cover wall · 2 pins		-	23	0
+Settings	row	Quick controls	Pull-down menu		-	102	21
+Settings	row	Controls	Play: Play/pause		-	102	29
+Settings	words	CONNECTIONS
+Settings	row	Wi-Fi	Off		-	225	0
+Settings	row	Bluetooth	Off		-	232	0
+Settings	row	AirPlay	Off		-	249	0
+Settings	row	Wi-Fi transfer	Off		-	249	1
+Settings	row	DLNA	Off		-	249	2
+Settings	row	Wi-Fi sync	Off		-	249	100
+Settings	row	Pick music			-	249	1000
+Settings	row	USB DAC	On the player only		-	102	43
+Settings	row	USB transfer	Not connected		-	190	0
+Settings	words	SYSTEM
+Settings	row	Battery and power	Charges to full		-	102	42
+Settings	row	Language	English		-	105	0
+Settings	row	Keyboard	English		-	113	0
+Settings	row	Date and time	Nov 2, 14:05		-	102	20
+Settings	row	Software update	Up to date		-	191	0
+Settings	row	Backup and restore	Nov 6		-	102	64
+Settings	row	Check card			-	170	4
+Settings	row	Format card			-	170	1
+Settings	row	Reset all settings			-	170	0
+Settings	row	About	Oasis Core		-	102	30
+Music settings	words	SOUND
+Music settings	row	DAC	Fast roll-off, low latency · Low gain		-	78	0
+Music settings	row	Equalizer	Off		-	205	0
+Music settings	row	Parametric EQ	Off		-	205	2
+Music settings	row	MSEB	Off		-	205	1
+Music settings	row	DSD output	DoP		-	121	17
+Music settings	words	VOLUME
+Music settings	row	Replay gain	Off		-	102	63
+Music settings	row	Channel balance	Off		-	102	61
+Music settings	row	Volume limit	Off		-	102	62
+Music settings	row	Line out	The jack at a fixed full level, for an amplifier		n	56	6
+Music settings	row	Volume at start	Last used		-	121	16
+Music settings	words	PLAYBACK
+Music settings	row	Gapless playback			y	56	0
+Music settings	row	Crossfade	Off		-	121	15
+Music settings	row	Resume where you left off	Off: the last track starts again from the beginning		y	56	2
+Music settings	row	Albums play in order	Starting an album turns shuffle off		y	54	0
+Music settings	row	Shuffle albums	Next album or folder plays at random.		n	56	9
+Music settings	row	Next album in order	At an album's end the next one, or the next folder in Files		n	56	10
+Music settings	row	Stay paused when skipping	Next and previous don't start the music		y	55	0
+Music settings	row	Track opens Now Playing	Off: the page stays when you tap a track to play it		y	55	1
+Music settings	row	Immersive Now Playing	The art, the track and the controls. Tap the art for lyrics		n	52	1
+Music settings	words	LIBRARY
+Music settings	row	Library scan	The card, folders, or what changed		-	102	44
+Music settings	row	Organize	As tagged		-	178	0
+Music settings	row	Keep M3U files in step	Playlists as .m3u files in the Playlist folder, both ways		y	69	0
+Music settings	row	Same song check	When adding to a playlist	Artist	-	121	27
+Music settings	words	BROWSING
+Music settings	row	Music page	Tiles		-	102	32
+Music settings	row	Albums	Year, oldest first		-	102	33
+Music settings	row	Artists page	Album artists		-	121	18
+Music settings	row	Show artists as	List		-	121	23
+Music settings	row	Artist page header	A cover, the name, Play and Shuffle at the top		y	55	5
+Music settings	row	Albums on artist pages	List		-	121	26
+Music settings	row	Show this choice on artist pages	List, Covers and Sleeves above the albums		n	55	6
+Music settings	row	Album counts for artists			y	122	0
+Music settings	row	Show track lengths	In track lists, on album pages and in Up next		n	152	2
+Music settings	row	Show numbers in Up next	Each track's place in the queue		n	152	1
+Music settings	row	Playlist order	Name, A to Z		-	102	37
+Music settings	row	Oasis's folders in Files	Its library, sync record and backups on the card		n	69	1
+Music settings	row	Lyrics and pictures in Files	.lrc files and JPEG, PNG and GIF pictures		y	69	2
+Music settings	words	SLEEVES
+Music settings	row	Immersive Sleeves	The covers alone: no names, letters or years		n	20	0
+Music settings	row	Sleeves slider	Along the bottom, to move through the albums quickly		n	20	1
+Music settings	row	Covers keep their shape	One that isn't square is shown whole, not cut square		n	55	8
+Music settings	words	AUDIOBOOKS AND PODCASTS
+Music settings	row	Audiobooks			-	102	34
+Music settings	row	Podcasts			-	102	35
+Now Playing	row	Bottom player bar			y	26	0
+Now Playing	row	Next track on Now Playing			y	52	0
+Now Playing	words	With both players off, Now Playing and Up next can be added to the pull-down menu, from Settings, Quick controls.
+Display	words	APPEARANCE
+Display	row	Day			-	116	1
+Display	row	Oasis Core			-	116	0
+Display	row	Night			-	116	2
+Display	row	Automatic	Day from 7:00 to 19:00, Oasis Core at night		n	116	3
+Display	row	Album color	Color from the album playing		y	27	0
+Display	row	Album color behind pages	In lists and on albums and artists		n	55	2
+Display	row	Volume in the status bar	On the left		y	46	0
+Display	row	Time in the status bar	In the middle		y	47	0
+Display	words	SCREEN
+Display	slider				-	0	0
+Display	words	50%
+Display	row	Screen off after	1 minute		-	86	0
+Display	row	Screensaver	Album art		-	107	0
+Display	row	Boot logo	Standard		-	109	0
+Display	row	Hide bars while scrolling	The heading and the player bar, in lists of music		y	55	7
+Display	row	Vertical flip (180°)	The picture and the touch turn over		n	115	0
+Display	words	ACCESSIBILITY
+Display	row	Larger text	A step up for every size of type		n	90	0
+Display	row	Long names	Wrap		-	121	20
+Display	row	Larger controls	Bigger buttons and seek bar on Now Playing		n	45	0
+Display	row	Reduced motion	Pages change without sliding		n	44	0
+Home	words	HOME STYLE
+Home	row	Cover wall			-	126	0
+Home	row	List			-	126	1
+Home	row	Tiles			-	126	2
+Home	words	Your pins come first on the wall, after what is playing.
+Home	words	MENU WHILE PLAYING
+Home	row	Frosted			-	127	0
+Home	row	See-through			-	127	1
+Home	row	Solid			-	127	2
+Home	row	Covers change	Automatic (every 5 s)		-	121	19
+Home	words	YOUR PINS
+Home	row	Add pin			-	35	0
+Home	row	Evening listening	Playlist		-	0	0
+Home	row	Forest Floor	Album		-	0	0
+Home	words	Drag to move.
+Home	words	SECTIONS
+Home	row	Music			-	31	0
+Home	row	Playlists			-	31	3
+Home	row	Albums			-	31	1
+Home	row	Artists			-	31	2
+Home	row	Audiobooks			-	31	12
+Home	row	Podcasts			-	31	13
+Home	row	Darwin			-	31	8
+Home	row	Music settings			-	31	9
+Home	row	Files			-	31	14
+Home	row	Settings			-	31	7
+Home	words	Tap to hide. Drag to move.
+Home	words	HIDDEN
+Home	row	All tracks			-	31	4
+Home	row	Favorites			-	31	5
+Home	row	Up next			-	31	6
+Home	row	USB DAC			-	31	10
+Home	row	Library scan			-	31	11
+Home	row	Equalizer			-	31	15
+Home	row	Parametric EQ			-	31	16
+Home	row	MSEB			-	31	17
+Home	row	All artists			-	31	18
+Home	row	Genres			-	31	19
+Home	row	Most played			-	31	20
+Home	row	History			-	31	21
+Home	row	Sleeves			-	31	22
+Home	row	Shuffle all			-	31	23
+Home	row	Recently added			-	31	24
+Home	words	Tap to add.
+Quick controls	row	Home and Close at the bottom	Large buttons, away from the gain		n	222	18
+Quick controls	words	2 OF 6
+Quick controls	row	Theme			-	222	2
+Quick controls	row	Settings			-	222	3
+Quick controls	words	Tap to hide. Drag to move.
+Quick controls	words	HIDDEN
+Quick controls	row	Equalizer			-	222	4
+Quick controls	row	Parametric EQ			-	222	5
+Quick controls	row	MSEB			-	222	6
+Quick controls	row	Share the card			-	222	9
+Quick controls	row	Search			-	222	10
+Quick controls	row	Files			-	222	12
+Quick controls	row	Wi-Fi			-	222	14
+Quick controls	row	Bluetooth			-	222	15
+Quick controls	row	Line out			-	222	16
+Quick controls	row	Shuffle albums			-	222	17
+Quick controls	words	Tap to add.
+Quick controls	words	Pull down from the top of the screen to open the menu. A tile for one of the equalizers opens its page, and is lit while it is on.
+Controls	words	BUTTONS
+Controls	row	Play	Play/pause		-	103	3
+Controls	row	Next	Next track		-	103	4
+Controls	row	Volume up	Volume up		-	103	6
+Controls	row	Volume down	Volume down		-	103	7
+Controls	row	Double click	Off		-	111	0
+Controls	row	Touch the volume bar	Drag it as well as pressing the buttons		y	58	0
+Controls	row	Headphone remote	Play, skip and volume from the cable		y	56	8
+Controls	row	Lock buttons when dark	Power always works		y	156	0
+Controls	words	LOCKED WITH THE SCREEN OFF
+Controls	row	Play and pause			y	157	2
+Controls	row	Next			y	157	8
+Controls	row	Headphone remote			n	157	32
+Controls	row	Volume buttons			y	157	1
+Controls	words	Key lock on a button turns the others off until it is pressed again. Holding power still opens the power menu.
+Wi-Fi	row	Wi-Fi			n	226	0
+Wi-Fi	words	Wi-Fi joins a network for AirPlay, Wi-Fi transfer and the clock. It goes off by itself while the screen is dark and nothing is using it, to save the battery.
+Bluetooth	row	Bluetooth			n	233	0
+Bluetooth	words	Bluetooth sends the music to headphones and speakers. It goes off by itself while the screen is dark and nothing is connected, to save the battery.
+AirPlay	row	AirPlay			n	250	0
+AirPlay	row	Wi-Fi	Off		-	225	0
+AirPlay	words	This needs a Wi-Fi network joined.
+Wi-Fi transfer	row	Wi-Fi transfer			n	250	1
+Wi-Fi transfer	row	Wi-Fi	Off		-	225	0
+Wi-Fi transfer	words	This needs a Wi-Fi network joined.
+DLNA	row	DLNA			n	250	2
+DLNA	row	Wi-Fi	Off		-	225	0
+DLNA	words	This needs a Wi-Fi network joined.
+Wi-Fi sync	row	Wi-Fi sync			n	249	101
+Wi-Fi sync	row	Wi-Fi	Off		-	225	0
+Wi-Fi sync	words	This needs a Wi-Fi network joined.
+Wi-Fi sync	row	Sync details			-	249	108
+Wi-Fi sync	words	COMPUTERS
+Wi-Fi sync	row	Studio Mac	Paired Nov 20		-	249	200
+Wi-Fi sync	row	DESK-PC	Disconnected on the computer		-	249	201
+Wi-Fi sync	words	Oasis Core on a Mac or a PC on the same network syncs this player's card as it does a card in a reader. Pair once, from the player's page in its Devices. Music here plays on: the computer waits while
+Pick music	row	Wi-Fi	Off		-	225	0
+Pick music	words	This needs a Wi-Fi network joined.
+Pick music	words	LIBRARIES
+Pick music	row	Studio Mac	Paired		-	249	1200
+Pick music	row	DESK-PC	Not paired · 803 tracks		-	249	1201
+Pick music	row	Enter an address			-	249	1001
+Pick music	words	Browse a computer's library here, tick the music this card should have, and send it: Oasis Core there then syncs the card. On the computer, turn on Share my library, and Let this player choose its mu
+USB DAC	words	The demo cannot be a USB DAC; a session on the player can.
+Battery and power	words	BATTERY
+Battery and power	row	Stop at about 80%	The charge ends at 4.20 V		n	158	0
+Battery and power	row	Charge at 500 mA	Slower and cooler		n	159	0
+Battery and power	row	Battery display	Icon and percent		-	121	8
+Battery and power	words	POWER SAVING
+Battery and power	row	Standby	After a minute dark, nothing playing		y	155	0
+Battery and power	row	Auto power-off	Never		-	121	3
+Battery and power	words	Only when nothing is playing and the player has been left alone.
+Battery and power	row	Status light	On		-	121	6
+Battery and power	words	The light still shows red while charging.
+Language	row	English			-	106	-1
+Language	row	中文			-	106	0
+Language	row	Čeština			-	106	1
+Language	row	Deutsch			-	106	2
+Language	row	Español			-	106	3
+Language	row	Français			-	106	4
+Language	row	Italiano			-	106	5
+Language	row	日本語			-	106	6
+Language	row	Nederlands			-	106	7
+Language	row	Polski			-	106	8
+Language	row	Português (Brasil)			-	106	9
+Language	row	Русский			-	106	10
+Keyboard	row	English	QWERTY, also Italian, Dutch, Polish		-	114	0
+Keyboard	row	Deutsch	QWERTZ		-	114	1
+Keyboard	row	Español	QWERTY		-	114	2
+Keyboard	row	Français	AZERTY		-	114	3
+Keyboard	row	Português	QWERTY		-	114	4
+Keyboard	row	Čeština	QWERTZ		-	114	5
+Keyboard	row	Русский	ЙЦУКЕН		-	114	6
+Date and time	words	DATE
+Date and time	words	TIME
+Date and time	row	24-hour clock			y	201	0
+Date and time	words	TIME ZONE
+Date and time	row	Daylight saving	An hour on top of the zone		y	202	0
+Date and time	row	Set date and time			-	204	0
+Date and time	words	There is no network on this player, so it keeps this time itself, and across a power off.
+Backup and restore	row	Back up now	Settings and the library		-	63	0
+Backup and restore	row	Include the library	Its index, plays, favorites, playlists and replay gain		y	64	0
+Backup and restore	row	Back up every day	The last 7 kept, and one before each update		y	65	0
+Backup and restore	words	Backups are in the Oasis Backups folder on the card. Copy one to a computer or another card to keep it safe from this one.
+Backup and restore	words	BACKUPS
+Backup and restore	row	Nov 6, 2026, 16:30	Manual · with the library · 17.6 MB		-	66	0
+Backup and restore	row	Nov 5, 2026, 9:00	Daily · settings · 9 KB		-	66	1
+Backup and restore	row	Nov 4, 2026, 22:10	Before an update · with the library · 17.2 MB		-	66	2
+Backup and restore	row	Before the trip	Dec 22, 2026, 14:02 · settings		-	66	3
+About	row	Oasis Core	A music-first interface for the R1		-	0	0
+About	row	Version	Development		-	0	0
+About	row	Library	8 albums · 42 tracks		-	0	0
+About	words	THIS PLAYER
+About	words	Device
+About	words	HiBy RS2 II
+About	words	Serial number
+About	words	RS2II000000
+About	words	Firmware build
+About	words	021120262041
+About	words	Card
+About	words	211.4 GB of 238.3 GB used
+About	words	Second card slot
+About	words	Empty
+About	row	Licenses	Oasis Core is free software		-	102	31
+About	words	TROUBLESHOOTING
+About	row	Log to the card	Copied every 30 seconds		n	169	0
+About	words	Logs and screenshots go in the .oasis folder on the card.
+DAC	words	A preview: the board is not changed.
+DAC	words	FILTER
+DAC	row	Fast roll-off, low latency			-	251	0
+DAC	row	Fast roll-off, phase compensated			-	251	1
+DAC	row	Slow roll-off, low latency			-	251	2
+DAC	row	Slow roll-off, phase compensated			-	251	3
+DAC	words	The CS43131's own filter. It changes the highest frequencies and the delay a little; fast roll-off, low latency is the factory setting.
+DAC	row	NOS	Non-oversampling: the filter steps aside		n	252	0
+DAC	row	DRE	Dynamic range enhancement: less hiss in quiet passages		y	56	4
+DAC	words	GAIN
+DAC	row	Low			-	253	0
+DAC	row	High			-	253	1
+DAC	words	DSD GAIN COMPENSATION
+DAC	row	Off			-	254	0
+DAC	row	+1			-	254	1
+DAC	row	+2			-	254	2
+DAC	row	+3			-	254	3
+DAC	row	+4			-	254	4
+DAC	row	+5			-	254	5
+DAC	row	+6			-	254	6
+DAC	words	High gain lifts the whole volume scale by 6 dB, for headphones that need more.
+Equalizer	row	Equalizer			n	206	0
+Equalizer	row	Presets	Flat		-	207	0
+Equalizer	row	31	0 dB		-	215	140
+Equalizer	row	62	0 dB		-	215	141
+Equalizer	row	125	0 dB		-	215	142
+Equalizer	row	250	0 dB		-	215	143
+Equalizer	row	500	0 dB		-	215	144
+Equalizer	row	1k	0 dB		-	215	145
+Equalizer	row	2k	0 dB		-	215	146
+Equalizer	row	4k	0 dB		-	215	147
+Equalizer	row	8k	0 dB		-	215	148
+Equalizer	row	16k	0 dB		-	215	149
+Equalizer	row	Reset to flat			-	208	0
+Parametric EQ	row	Parametric EQ			n	206	2
+Parametric EQ	row	Presets			-	207	2
+Parametric EQ	words	20
+Parametric EQ	words	200
+Parametric EQ	words	2k
+Parametric EQ	words	20k
+Parametric EQ	row	Pre-gain	0.0 dB		-	215	103
+Parametric EQ	words	FILTERS
+Parametric EQ	row	Band 1	Off		-	215	0
+Parametric EQ	row	Band 2	Off		-	215	1
+Parametric EQ	row	Band 3	Off		-	215	2
+Parametric EQ	row	Band 4	Off		-	215	3
+Parametric EQ	row	Band 5	Off		-	215	4
+Parametric EQ	row	Band 6	Off		-	215	5
+Parametric EQ	row	Band 7	Off		-	215	6
+Parametric EQ	row	Band 8	Off		-	215	7
+Parametric EQ	row	Band 9	Off		-	215	8
+Parametric EQ	row	Band 10	Off		-	215	9
+Parametric EQ	row	Reset every band			-	208	2
+MSEB	row	MSEB			n	206	1
+MSEB	row	Presets	Flat		-	207	1
+MSEB	row	Range	100		-	121	13
+MSEB	row	Temperature	0		-	215	150
+MSEB	row	Extended bass	0		-	215	151
+MSEB	row	Bass texture	0		-	215	152
+MSEB	row	Note thickness	0		-	215	153
+MSEB	row	Vocals	0		-	215	154
+MSEB	row	Female overtones	0		-	215	155
+MSEB	row	Male vocal	0		-	215	156
+MSEB	row	Female vocal	0		-	215	157
+MSEB	row	Instruments	0		-	215	158
+MSEB	row	Air	0		-	215	159
+MSEB	row	Reset to flat			-	208	1
+Replay gain	row	Replay gain	Off		-	121	1
+Replay gain	words	Track evens out every track. Album keeps an album's loud and quiet parts as they were made.
+Replay gain	words	Pre-amp
+Replay gain	words	0.0 dB
+Replay gain	slider				-	0	0
+Replay gain	words	Added to every track's replay gain, before its peak keeps it from clipping. Tracks without replay gain are left as they are.
+Replay gain	words	TRACKS WITHOUT REPLAY GAIN
+Replay gain	words	12 tracks without replay gain
+Replay gain	words	Measuring by itself is off
+Replay gain	row	Measure while charging	By itself, at the lowest priority		n	59	0
+Replay gain	row	Save measured values	In Oasis's database		-	121	2
+Replay gain	words	Kept beside the library and used as the tags would be. Your music files are not changed.
+Replay gain	words	RESCAN
+Replay gain	row	Redo what's missing	Every track read again, and what has none measured		-	61	1
+Replay gain	row	Measure everything	Every track, Oasis's figures in place of the tags'		-	62	0
+Replay gain	words	A rescan starts at once, on battery too, and waits for a charge under 20%. It takes time: measuring everything takes about a day for 10,000 tracks.
+Channel balance	row	Channel balance			n	174	0
+Channel balance	words	Left and right
+Channel balance	words	Center
+Channel balance	slider				-	0	0
+Channel balance	row	Back to the center			-	175	0
+Channel balance	words	Leaning one way turns the other side down, so nothing clips.
+Volume limit	row	Volume limit			n	176	0
+Volume limit	words	3.5 mm jack
+Volume limit	words	100%
+Volume limit	slider				-	0	0
+Volume limit	words	USB-C
+Volume limit	words	100%
+Volume limit	slider				-	0	0
+Volume limit	words	The volume can't be raised past these, from the buttons or the screen.
+Library scan	words	42 tracks in the library
+Library scan	words	Scan everything, chosen folders, or only what changed.
+Library scan	words	SCAN
+Library scan	row	Look for changes	New, removed and retagged files		-	162	2
+Library scan	row	Scan folders	Read chosen folders again		-	167	-1
+Library scan	row	Scan the card	All your library folders, from scratch		-	164	0
+Library scan	row	Library folders	Music		-	177	0
+Library scan	words	AUDIOBOOKS AND PODCASTS
+Library scan	row	Scan audiobooks	5 books, in the Audiobooks folder		-	162	3
+Library scan	row	Look for new episodes	12 episodes, in the Podcast folder		-	145	0
+Library scan	words	TOOLS
+Library scan	row	Statistics	Formats, sample rates and missing files		-	102	82
+Library scan	row	Duplicates	Tracks that are here more than once		-	102	83
+Library scan	words	OPTIONS
+Library scan	row	When Oasis opens	Look for changes, a few seconds in		y	165	0
+Library scan	row	Notice retagged files	Read again when edited		y	166	0
+Library scan	words	RESET
+Library scan	row	Clear library	Empty it, then scan to fill it again		-	188	0
+Organize	words	ARTISTS
+Organize	row	Use track artist	In Now Playing, not the album's		n	179	4
+Organize	row	Split artists	Each artist lists the track		n	179	0
+Organize	words	GENRES
+Organize	row	Split genres	Each genre lists the track		n	179	2
+Organize	words	ALBUMS
+Organize	row	Join albums	Same name and folder, one album		n	179	3
+Organize	row	Ignore articles	The Beatles under B		y	179	5
+Organize	words	Your files aren't changed. The lists are made again from their tags when you leave this page. Ignore articles shows after the next card scan.
+Music page	row	Tiles			-	42	0
+Music page	row	List			-	42	1
+Music page	row	Categories	14 shown, in your order		-	24	0
+Music page	row	Show category counts			y	43	0
+Albums	row	Album order	Year, oldest first		-	121	4
+Albums	row	Albums	List		-	121	24
+Albums	row	Columns of covers	Automatic		-	121	25
+Albums	row	Show year	In album lists		y	124	0
+Albums	row	Detailed album pages			y	29	0
+Albums	row	Show genre			y	123	0
+Albums	row	Show track numbers			y	152	0
+Albums	row	Multi-disc albums	One list		-	121	5
+Playlist order	row	Name, A to Z			-	118	0
+Playlist order	row	Name, Z to A			-	118	1
+Playlist order	row	Created, newest first			-	118	2
+Playlist order	row	Created, oldest first			-	118	3
+Playlist order	row	Modified, newest first			-	118	4
+Playlist order	row	Modified, oldest first			-	118	5
+Playlist order	row	Manual			-	118	6
+Playlist order	words	The demo's playlists were made a day apart.
+Audiobooks	row	Skip back	30 seconds		-	121	9
+Audiobooks	row	Skip ahead	30 seconds		-	121	10
+Audiobooks	row	Rewind after a pause	5 seconds		-	121	21
+Podcasts	row	Skip back	15 seconds		-	121	11
+Podcasts	row	Skip ahead	30 seconds		-	121	12
+Podcasts	row	Rewind after a pause	5 seconds		-	121	22
+Screen off after	row	Turn the screen off	After a while left alone		y	87	0
+Screen off after	words	UNIT
+Screen off after	row	Seconds			-	88	0
+Screen off after	row	Minutes			-	88	1
+Screen off after	row	1 minute	Tap to type a value		-	89	0
+Screen off after	slider				-	0	0
+Screen off after	words	1
+Screen off after	words	30 min
+Screen off after	words	From 1 to 30 minutes. Playback and the buttons keep working while it is dark.
+Screensaver	row	Off			-	108	0
+Screensaver	row	Album art	What is playing		-	108	1
+Screensaver	row	Pictures	0 pictures on the card		-	108	2
+Screensaver	words	Shown when the screen wakes, with the time and what is playing. Swipe up or tap to carry on. Pictures come from a folder called Screensaver at the top of the card, JPEG or PNG, one at random each tim
+Boot logo	row	Standard			-	110	-1
+Boot logo	row	Oasis Core			-	110	1048576
+Boot logo	row	dunes.jpg			-	110	0
+Boot logo	row	oasis.png			-	110	1
+Boot logo	words	Shown as the player starts, fitted to the screen. It stays on the player, so the picture can leave the card.
+Play	row	Nothing			-	104	0
+Play	row	Key lock			-	104	1
+Play	row	Screen on/off			-	104	2
+Play	row	Vertical flip (180°)			-	104	3
+Play	row	Play/pause			-	104	4
+Play	row	Next track			-	104	5
+Play	row	Previous track			-	104	6
+Play	row	Now Playing			-	104	7
+Play	row	Up next			-	104	8
+Play	row	Home			-	104	9
+Play	row	DAC			-	104	10
+Play	row	Next filter			-	104	11
+Play	row	NOS on/off			-	104	12
+Play	row	Screenshot			-	104	14
+Play	row	Volume up			-	104	15
+Play	row	Volume down			-	104	16
+Next	row	Nothing			-	104	0
+Next	row	Key lock			-	104	1
+Next	row	Screen on/off			-	104	2
+Next	row	Vertical flip (180°)			-	104	3
+Next	row	Play/pause			-	104	4
+Next	row	Next track			-	104	5
+Next	row	Previous track			-	104	6
+Next	row	Now Playing			-	104	7
+Next	row	Up next			-	104	8
+Next	row	Home			-	104	9
+Next	row	DAC			-	104	10
+Next	row	Next filter			-	104	11
+Next	row	NOS on/off			-	104	12
+Next	row	Screenshot			-	104	14
+Next	row	Volume up			-	104	15
+Next	row	Volume down			-	104	16
+Volume up	row	Nothing			-	104	0
+Volume up	row	Key lock			-	104	1
+Volume up	row	Screen on/off			-	104	2
+Volume up	row	Vertical flip (180°)			-	104	3
+Volume up	row	Play/pause			-	104	4
+Volume up	row	Next track			-	104	5
+Volume up	row	Previous track			-	104	6
+Volume up	row	Now Playing			-	104	7
+Volume up	row	Up next			-	104	8
+Volume up	row	Home			-	104	9
+Volume up	row	DAC			-	104	10
+Volume up	row	Next filter			-	104	11
+Volume up	row	NOS on/off			-	104	12
+Volume up	row	Screenshot			-	104	14
+Volume up	row	Volume up			-	104	15
+Volume up	row	Volume down			-	104	16
+Volume down	row	Nothing			-	104	0
+Volume down	row	Key lock			-	104	1
+Volume down	row	Screen on/off			-	104	2
+Volume down	row	Vertical flip (180°)			-	104	3
+Volume down	row	Play/pause			-	104	4
+Volume down	row	Next track			-	104	5
+Volume down	row	Previous track			-	104	6
+Volume down	row	Now Playing			-	104	7
+Volume down	row	Up next			-	104	8
+Volume down	row	Home			-	104	9
+Volume down	row	DAC			-	104	10
+Volume down	row	Next filter			-	104	11
+Volume down	row	NOS on/off			-	104	12
+Volume down	row	Screenshot			-	104	14
+Volume down	row	Volume up			-	104	15
+Volume down	row	Volume down			-	104	16
+Double click	words	A second press soon after the first does something else. That button's own action then waits a moment, to see if one comes.
+Double click	words	BUTTON
+Double click	row	Off			-	112	3
+Double click	row	Play			-	112	1
+Double click	row	Next			-	112	2
+Double click	row	Volume up			-	112	4
+Double click	row	Volume down			-	112	5
+Sync details	words	LAST SYNC
+Sync details	row	No sync yet on this player			-	0	0
+Sync details	words	No sync is running. A sync from Oasis Core on a Mac or a PC shows here as it runs, and what it did once it ends.
+Studio Mac	words	Status
+Studio Mac	words	Disconnected on the computer
+Studio Mac	words	Paired
+Studio Mac	words	Nov 21
+Studio Mac	row	Reconnect			-	249	106
+Studio Mac	row	Forget this computer			-	249	107
+Studio Mac	words	Disconnected, it doesn't sync this player until Reconnect, here or on the computer. Forgotten, it pairs again with a new code.
+Scan folders	words	The folders at the top of the card
+Scan folders	words	Tick the folders to read again; the rest of the library stays as it is. The arrow opens a folder.
+Scan folders	row	Music			-	186	0
+Scan folders	row				-	167	0
+Scan folders	row	Podcasts			-	186	1
+Scan folders	row				-	167	1
+Library folders	words	Scans read the ticked folders. Anything else on the card stays out of the library.
+Library folders	row	Music folder (default)			-	185	-1
+Library folders	row	Music			-	185	0
+Library folders	row	Podcasts			-	185	1
+Categories	words	SHOWN
+Categories	row	Albums			-	31	1
+Categories	row	Sleeves			-	31	22
+Categories	row	Artists			-	31	2
+Categories	row	Playlists			-	31	3
+Categories	row	All tracks			-	31	4
+Categories	row	Shuffle all			-	31	23
+Categories	row	Favorites			-	31	5
+Categories	row	Up next			-	31	6
+Categories	row	Audiobooks			-	31	12
+Categories	row	Podcasts			-	31	13
+Categories	row	Genres			-	31	19
+Categories	row	Most played			-	31	20
+Categories	row	History			-	31	21
+Categories	row	Library scan			-	31	11
+Categories	words	Tap to hide. Drag to move.
+Categories	words	HIDDEN
+Categories	row	Files			-	31	14
+Categories	row	All artists			-	31	18
+Categories	row	Recently added			-	31	24
+Categories	words	Tap to add.
+== with more of it on
+Settings	row	Now Playing	No bottom player		-	102	18
+Settings	row	Wi-Fi	Home		-	225	0
+Settings	row	Bluetooth	Connected to Sennheiser Momentum 4		-	232	0
+Settings	row	AirPlay	Playing		-	249	0
+Settings	row	DLNA	On, waiting		-	249	2
+Settings	row	Wi-Fi sync	On		-	249	100
+Music settings	row	Organize	Artists split, and more		-	178	0
+Now Playing	row	Bottom player bar			n	26	0
+Now Playing	row	Next track on Now Playing			n	52	0
+Display	row	Reduced motion	Pages change without sliding		y	44	0
+Quick controls	row	Now Playing			-	222	0
+Quick controls	row	Up next			-	222	1
+Wi-Fi	row	Wi-Fi			y	226	0
+Wi-Fi	row	Home	Connected		-	228	0
+Wi-Fi	words	NETWORKS
+Wi-Fi	row	Lakeside 5G			-	228	1
+Wi-Fi	row	Corner Cafe	No password		-	228	2
+Wi-Fi	row	Neighbor's Wi-Fi			-	228	3
+Wi-Fi	row	Look again			-	227	0
+Bluetooth	row	Bluetooth			y	233	0
+Bluetooth	words	MY DEVICES
+Bluetooth	row	Sennheiser Momentum 4	Connected		-	235	0
+Bluetooth	row	Car Stereo	Not connected		-	235	1
+Bluetooth	row	AirPods Pro	Not connected		-	235	2
+Bluetooth	row	Pixel 9 Pro	Not connected		-	235	3
+Bluetooth	words	OTHER DEVICES
+Bluetooth	row	No other devices found			-	0	0
+Bluetooth	row	Look again			-	234	0
+Bluetooth	row	Shared volume	The headphones' buttons and this player's move one level		y	241	0
+Bluetooth	row	Receive from a phone	This player as headphones for a phone or computer		-	242	0
+Bluetooth	words	While this page is open, other devices can find this player as HiBy R1.
+AirPlay	row	AirPlay			y	250	0
+AirPlay	words	Angel
+AirPlay	words	Massive Attack · Mezzanine
+AirPlay	words	A phone or a computer on the same network plays out of this player's own DAC. It stays on until switched off, and what plays here stops when a phone starts.
+Wi-Fi transfer	words	On a computer on the same network, open the address in a browser to add music and files to the card. Music here stops while it is on, and leaving this page stops it.
+DLNA	row	DLNA			y	250	2
+DLNA	words	Waiting
+DLNA	words	Phones and computers on this network see HiBy R1.
+DLNA	words	A controller app on a phone or computer on the same network plays its music here, out of this player's own DAC. The queue stays on the controller: next and previous are its.
+Wi-Fi sync	row	Wi-Fi sync			y	249	101
+Wi-Fi sync	words	Waiting for a computer
+Wi-Fi sync	words	Computers on this network see HiBy R1.
+Wi-Fi sync	words	192.168.1.20
+Wi-Fi sync	row	Sync now			-	249	102
+Library scan	words	Last run: 2 new, 1 gone, 0 read again, 1.2 s.
+Organize	row	Split artists	Each artist lists the track		y	179	0
+Organize	row	Split at	;  /  &  feat.		-	180	0
+Organize	row	Artists not to split	AC/DC		-	182	0
+Organize	row	Split album artists	A record by two artists, under each		n	179	1
+Organize	row	Split genres	Each genre lists the track		y	179	2
+Organize	row	Split at	;  /  ,		-	180	1
+Home	words	Status
+Home	words	Connected
+Home	words	Signal
+Home	words	Strong
+Home	words	IP address
+Home	words	192.168.1.20
+Home	words	Wi-Fi address
+Home	words	d0:31:10:00:00:01
+Home	row	Leave this network			-	229	0
+Home	row	Forget this network			-	230	0
+Home	words	Forgotten, it asks for its password again next time.
+Sennheiser Momentum 4	words	Status
+Sennheiser Momentum 4	words	Not connected
+Sennheiser Momentum 4	words	A phone or computer plays to this player: open Receive from a phone, then choose this player on it.
+Sennheiser Momentum 4	row	Receive from a phone			-	242	0
+Sennheiser Momentum 4	row	Forget this device			-	239	0
+Receive from a phone	words	Getting ready
+Receive from a phone	words	A few seconds. Phones can find this player once it is ready.
+Receive from a phone	words	The music plays out of this player's own DAC, and its buttons control the phone. Leaving this page ends it.
+Studio Mac	words	Connecting
+Studio Mac	row	Forget this library			-	249	1005
+Split at	words	An artist tag is split wherever one of these appears. Words count only on their own.
+Split at	row	;			-	181	0
+Split at	row	/			-	181	1
+Split at	row	&			-	181	2
+Split at	row	,			-	181	3
+Split at	row	feat., ft., featuring			-	181	4
+Split at	row	vs., versus			-	181	5
+Split at	row	x			-	181	6
+Split at	row	+			-	181	7
+Split at	row	with			-	181	8
+Split at	row	and			-	181	9
+Artists not to split	words	These names stay whole wherever they appear.
+Artists not to split	row	Add an artist			-	183	0
+Artists not to split	words	AC/DC
+Artists not to split	row				-	184	0
+Split at	words	A genre tag is split wherever one of these appears.
+Split at	row	;			-	181	0
+Split at	row	/			-	181	1
+Split at	row	,			-	181	3

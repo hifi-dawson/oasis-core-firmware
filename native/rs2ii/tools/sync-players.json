@@ -1,0 +1,7 @@
+[
+  {"model": "HiBy RS2 II", "product": "RS2 II", "program": "hiby", "settings": "settings", "update": "oasis-update.bin", "image": "rs2ii", "install": "rs2ii.upt", "how": "HiBy's firmware update, from the card", "guide": "https://core.hifioasis.com/guide#hiby-rs2-ii"},
+  {"model": "HiBy R1", "product": "R1", "program": "hiby", "settings": "settings-r1", "update": "oasis-update.bin", "image": "r1", "install": "r1.upt", "how": "HiBy's firmware update, or on SonixOS Settings › System › Update firmware › From SD card", "guide": "https://core.hifioasis.com/guide#hiby-r1"},
+  {"model": "HiBy R3 Pro II", "product": "R3 Pro II", "program": "hiby", "settings": "settings-r3proii", "update": "oasis-update.bin", "image": "r3proii", "install": "r3proii.upt", "how": "HiBy's firmware update, or on SonixOS Settings › System › Update firmware › From SD card", "guide": "https://core.hifioasis.com/guide#hiby-r3-pro-ii"},
+  {"model": "Hidizs AP80 Pro Max", "product": "AP80 Pro Max", "program": "hiby", "settings": "settings-ap80max", "update": "oasis-update.bin", "image": "ap80max", "install": "ap80max.upt", "how": "Hidizs' firmware update, from the card", "guide": "https://core.hifioasis.com/guide#hidizs-ap80-pro-max"},
+  {"model": "Shanling M1 Plus", "product": "M1 Plus", "program": "m1plus", "settings": "settings-m1plus", "update": "oasis-update.bin", "image": "m1plus", "install": "update.bin", "how": "Shanling's System update › TF card update, from Shanling's firmware V2.1", "guide": "https://core.hifioasis.com/guide#shanling-m1-plus"}
+]

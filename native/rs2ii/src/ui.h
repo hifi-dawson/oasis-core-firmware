@@ -38,7 +38,7 @@ extern bool (*oasis_screenshot)(void);
 extern void (*oasis_reset_settings_asked)(void);
 /* Backups (D153), alone: the session's, which the Backup and restore page lists and asks for. A backup is
  * made in its own thread; restoring is staged, and Oasis starts again to do it. */
-extern int (*oasis_backups_list)(OasisBackup *out, int max);
+extern int (*oasis_backups_list)(OasisBackup *out, int max, bool keep_named); /* keep_named: backup_list_named */
 extern bool (*oasis_backup_now)(void); /* false while one is being made */
 extern volatile int oasis_backup_busy, oasis_backup_ended; /* ended counts those done; _ok says how the last went */
 extern volatile bool oasis_backup_ok;

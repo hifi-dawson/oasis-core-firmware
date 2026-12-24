@@ -94,8 +94,8 @@ Already on Oasis Core? Update using the file for your player.
 | RS2 II, R1, R3 Pro II, AP80 Pro Max | `Oasis-Core-Firmware-<version>-hiby.bin` |
 | M1 Plus | `Oasis-Core-Firmware-<version>-m1plus.bin` |
 
-- **Over Wi-Fi** (R1, R3 Pro II, AP80 Pro Max, M1 Plus): join Wi-Fi and open Settings › Software update. Choose Check for updates and then Download, if they're there, then Install update.
-- **From the card** (any player, and the RS2 II, which has no Wi-Fi): copy the update file from [the latest release](https://github.com/hifi-dawson/oasis-core-firmware/releases/latest) to the top of the card, then open Settings › Software update › Install update. [Oasis Core Player](https://core.hifioasis.com/sync) for Mac and Windows can also put it on the card at a sync.
+- **Over Wi-Fi** (R1, R3 Pro II, AP80 Pro Max, M1 Plus): join Wi-Fi and open Settings › System › Software update. Before 0.9.0-beta.22 it was Settings › Software update. Choose Check for updates and then Download, if they're there, then Install update.
+- **From the card** (any player, and the RS2 II, which has no Wi-Fi): copy the update file from [the latest release](https://github.com/hifi-dawson/oasis-core-firmware/releases/latest) to the top of the card, then open Settings › System › Software update › Install update. [Oasis Core Player](https://core.hifioasis.com/sync) for Mac and Windows can also put it on the card at a sync.
 
 If the new version fails to start, the one before it comes back by itself.
 
@@ -107,7 +107,7 @@ From 0.9.0-beta.15, the RS2 II's image is built on HiBy's firmware 1.3, where th
 
 Software update can't install this image over an earlier one, because it has another kernel. It says that the file needs the recovery key. That's expected, and this is how:
 
-1. **Update first.** Install the newest `hiby` update file through Settings › Software update, as usual. An update already on the player keeps running after the new image goes on, and one from before beta 7 doesn't know the new steps.
+1. **Update first.** Install the newest `hiby` update file through Software update, as usual. An update already on the player keeps running after the new image goes on, and one from before beta 7 doesn't know the new steps.
 2. Download `rs2ii.upt` from the same release, and check its SHA-256 against `SHA256SUMS`. The recovery doesn't check that it's the right file for you.
 3. On a computer, look at the top of the card. If there's an `rs2ii.upt` there, rename it, for example to `rs2ii-old.upt`. Then copy the new `rs2ii.upt` to the top of the card, not into a folder.
 4. Charge the player to at least half. Put the card in, and take out the cable and your headphones.
@@ -230,7 +230,7 @@ Oasis Core is an independent project. It isn't made by or affiliated with HiBy, 
 
 Oasis Core is free software under the [GNU General Public License, version 3](LICENSE). It comes with no warranty.
 
-It also includes third-party components under their own terms, listed in [docs/THIRD-PARTY.md](docs/THIRD-PARTY.md) and on the player under Settings, About, Licenses. Darwin and HiBy are HiBy's names, and the Darwin emblem is HiBy's artwork. The images on the releases page carry each maker's own system software, which belongs to its maker.
+It also includes third-party components under their own terms, listed in [docs/THIRD-PARTY.md](docs/THIRD-PARTY.md) and on the player under Settings, System, About, Licenses. Darwin and HiBy are HiBy's names, and the Darwin emblem is HiBy's artwork. The images on the releases page carry each maker's own system software, which belongs to its maker.
 
 ## Building
 

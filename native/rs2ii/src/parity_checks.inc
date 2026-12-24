@@ -43,9 +43,9 @@ static int cut_of(lv_obj_t *o, const char *const *words, int n, const char *wher
     return cut;
 }
 /* The rows on Music settings that came by parity, and what is under them. */
-static const char *const PARITY_MUSIC_WORDS[] = {"Next album in order", "At an album's end the next one, or the next folder in Files", "Track opens Now Playing", "Off: the page stays when you tap a track to play it", "Show artists as", "List", "Covers",
-    "Artist page header", "A cover, the name, Play and Shuffle at the top", "The page as it was before", "Albums on artist pages", "Show this choice on artist pages",
-    "List, Covers and " FLOW_LABEL " above the albums", FLOW_LABEL, "Play", "Shuffle"};
+static const char *const PARITY_MUSIC_WORDS[] = {"Next album in order", "Goes on to the next album or folder", "Track opens Now Playing", "When you tap a track in a list", "Show artists as", "List", "Covers",
+    "Artist page header", "Cover, name, Play and Shuffle on top", "Albums on artist pages", "Show this choice on artist pages",
+    "List, Covers or " FLOW_LABEL ", on the page", FLOW_LABEL, "Play", "Shuffle"};
 #define PARITY_MUSIC_COUNT (int)(sizeof(PARITY_MUSIC_WORDS) / sizeof(PARITY_MUSIC_WORDS[0]))
 static int bottom_of(lv_obj_t *o) {
     lv_area_t a;
@@ -179,7 +179,7 @@ static void parity_track_opens(void (*capture)(const char *)) {
     char file[80];
     for (int d = 0; d < parity_sizes(); d++) {
         test_device(PARITY_ON[d].device);
-        parity_at(SET_MUSIC, -1);
+        parity_at(SET_PAGE, SP_NOW_PLAYING);
         lv_obj_t *row = lv_obj_get_parent(find_text(root, "Track opens Now Playing"));
         lv_obj_scroll_to_view_recursive(row, LV_ANIM_OFF);
         oasis_update(38);
@@ -209,7 +209,7 @@ static void parity_color_pages(void (*capture)(const char *)) {
                    {FAVORITES, -1}, {GENRES, -1},       {GENRE, 0},        {PLAYLISTS, -1},  {PLAYLIST, 0},     {MOST_PLAYED, -1},
                    {HISTORY, -1},   {RECENTLY_ADDED, -1}, {AUDIOBOOKS, -1}, {PODCASTS, -1},  {SHOW, 0},         {BOOK, 0},
                    {SEARCH, -1},    {SEARCH_ALL, 0},    {ALBUM, 2},        {FILES, 0}},
-      OTHERS[] = {{HOME, -1}, {SETTINGS, -1}, {SET_DISPLAY, -1}, {QUEUE, -1}, {COVER_FLOW_PAGE, -1}, {SET_MUSIC, -1}, {STATS_PAGE, -1}};
+      OTHERS[] = {{HOME, -1}, {SETTINGS, -1}, {SET_DISPLAY, -1}, {QUEUE, -1}, {COVER_FLOW_PAGE, -1}, {SET_PAGE, SP_ALBUMS}, {STATS_PAGE, -1}};
     static Model fresh;
     model_init(&fresh);
     assert(!fresh.color_pages && fresh.album_color);
@@ -297,6 +297,31 @@ static void parity_color_pages(void (*capture)(const char *)) {
 static const WifiSyncProgress PARITY_COPYING = {.plan_files = 340, .plan_bytes = 10540000000LL, .plan_removing = 2, .written = 11, .replaced = 1,
                                                 .bytes = 373000000, .music_bytes = 372000000, .now = "Music/Massive Attack/Mezzanine",
                                                 .stage = WIFI_SYNC_COPYING, .checked = 2412, .started = 1766325900, .seconds = 65, .rate = 5720000};
+/* One that came by cable or in a card reader (D462), as the session would answer. */
+static struct {
+    LastSyncOther is;
+    bool there, reading, unread;
+} parity_other;
+/* The page's one "i", opened, says this; closed again. */
+static int about_buttons(lv_obj_t *o, lv_obj_t **out, int n, int max);
+static bool parity_i_says(const char *what) {
+    lv_obj_t *b[4];
+    lv_obj_update_layout(root);
+    assert(about_buttons(body, b, 0, 4) == 1);
+    lv_obj_send_event(b[0], LV_EVENT_SHORT_CLICKED, NULL);
+    oasis_update(38);
+    bool said = modal == ABOUT_SHEET && find_part(sheet, what);
+    action(A_CLOSE, 0);
+    oasis_update(38);
+    assert(modal == NONE);
+    return said;
+}
+static bool parity_last_sync(LastSyncOther *out, bool *reading, bool *unread) {
+    *out = parity_other.is;
+    *reading = parity_other.reading;
+    *unread = parity_other.unread;
+    return parity_other.there;
+}
 static void parity_sync_details(void (*capture)(const char *)) {
     static const char *const COPYING[] = {"Studio Mac", "The card", "Copying music", "Massive Attack \xc2\xb7 Mezzanine", "3 %", "2412", "12 of 340",
                                           "372 MB of 10.5 GB", "373 MB", "0 of 2", "5.7 MB/s", "About 29 min 37 s"},
@@ -350,13 +375,84 @@ static void parity_sync_details(void (*capture)(const char *)) {
     parity_wait(80, 38);
     for (size_t i = 0; i < sizeof(LAST) / sizeof(LAST[0]); i++)
         assert(find_text(root, LAST[i]));
+    assert(find_text(root, "How it was synced") && find_text(root, "Wi-Fi"));
+    /* D462: the card's record still read, then newer than that one, then each of its states and ways. */
+    static const LastSyncOther CABLE = {.computer = "Desktop PC", .state = LAST_SYNC_FINISHED, .how = LAST_SYNC_CABLE, .ended = 1766413200};
+    parity_other = (typeof(parity_other)){.reading = true};
+    oasis_last_sync = parity_last_sync;
+    parity_wait(80, 38);
+    assert(find_text(root, "Reading the card") && !find_text(root, "Studio Mac"));
+    parity_other = (typeof(parity_other)){.is = CABLE, .there = true};
+    parity_wait(80, 38);
+    assert(find_text(root, "Desktop PC") && find_text(root, "Finished") && find_text(root, "Cable") && find_text(root, "When"));
+    assert(!find_text(root, "Tracks added") && !find_text(root, "Took") && !find_text(root, "None"));
+    parity_at(WIFI_SYNC_PAGE, 0);
+    assert(!find_text(root, "Studio Mac") || !strstr(lv_label_get_text(find_text(root, "Studio Mac")), ","));
+    parity_other.is = (LastSyncOther){.computer = "Desktop PC", .state = LAST_SYNC_UNFINISHED, .how = LAST_SYNC_READER};
+    parity_at(WIFI_SYNC_DETAILS, 0);
+    assert(find_text(root, "Not finished") && find_text(root, "Card reader") && !find_text(root, "When"));
+    parity_other.is.state = LAST_SYNC_STOPPED, parity_other.is.how = LAST_SYNC_UNKNOWN, parity_other.is.ended = 1766413200;
+    parity_at(WIFI_SYNC_DETAILS, 0);
+    assert(find_text(root, "Stopped on the computer") && !find_text(root, "How it was synced"));
+    /* A record that can't be read after one that could: that comes before what the one before it would say. */
+    static const char UNREAD[] = "What a computer last wrote on the card couldn't be read, so there may be a newer sync by cable or in a card reader.";
+    parity_other.is.state = LAST_SYNC_UNFINISHED, parity_other.unread = true;
+    parity_at(WIFI_SYNC_DETAILS, 0);
+    assert(find_text(root, "Not finished") && find_text(root, UNREAD));
+    parity_other = (typeof(parity_other)){.unread = true};
+    parity_at(WIFI_SYNC_DETAILS, 0);
+    assert(find_text(root, UNREAD));
+    assert(find_text(root, "Studio Mac") && find_text(root, "340, 10.6 GB")); /* the last one known, and that there may be a newer */
+    oasis_wifisync_demo_last(NULL);
+    parity_at(WIFI_SYNC_DETAILS, 0);
+    assert(find_text(root, "The last sync couldn't be read") && !find_text(root, "No sync yet on this player"));
+    /* The player off in a Wi-Fi sync: no counts, and no None for them. */
+    static const WifiSyncLast off = {.computer = "Studio Mac", .outcome = WIFI_SYNC_CUT, .ended = 1766327768};
+    parity_other = (typeof(parity_other)){0};
+    oasis_wifisync_demo_last(&off);
+    parity_at(WIFI_SYNC_DETAILS, 0);
+    assert(find_text(root, "Not finished") && find_text(root, "Started") && !find_text(root, "None") && !find_text(root, "Took"));
+    /* With Wi-Fi sync off, and on a player with no Wi-Fi, whose row is in Settings. */
+    oasis.wifi_sync = false;
+    parity_other = (typeof(parity_other)){.is = CABLE, .there = true};
+    parity_at(WIFI_SYNC_PAGE, 0);
+    tap_text("Sync details");
+    oasis_update(38);
+    finish_test_slide();
+    assert(route.page == WIFI_SYNC_DETAILS && find_text(root, "Desktop PC"));
+    oasis.wifi_sync = true;
+    const bool was_alone = oasis_alone;
+    oasis_alone = true;
+    oasis_wifisync = NULL;
+    oasis_wifi = NULL;
+    parity_at(SET_PAGE, SP_USB);
+    tap_text("Sync details");
+    oasis_update(38);
+    finish_test_slide();
+    assert(route.page == WIFI_SYNC_DETAILS && find_text(root, "Desktop PC") && find_text(root, "Cable"));
+    assert(parity_i_says("This is what the computer wrote on the card as it synced."));
+    parity_other = (typeof(parity_other)){0};
+    parity_at(WIFI_SYNC_DETAILS, 0);
+    assert(find_text(root, "No sync yet on this player"));
+    assert(parity_i_says("The last sync from Oasis Core on a Mac or a PC shows here"));
+    oasis_alone = was_alone;
+    oasis_wifi = &oasis_wifi_demo;
+    oasis_wifisync = &oasis_wifisync_demo;
+    oasis_wifisync_demo_last(&last);
     char file[80], where[80];
     int cut = 0;
     for (int d = 0; d < parity_sizes(); d++) {
         test_device(PARITY_ON[d].device);
         for (int l = -1; l < (getenv("OASIS_TEST_ALL_WORDS") ? WORD_LANGUAGE_COUNT : 0); l++) {
             word_language = l < 0 ? NULL : &WORD_LANGUAGES[l];
-            for (int state = 0; state < 4; state++) { /* copying, finishing, the last one, and the sync page with its row */
+            for (int state = 0; state < 9; state++) { /* copying, finishing, the last one, and the sync page with its row; then D462's */
+                parity_other = (typeof(parity_other)){0};
+                if (state >= 4)
+                    parity_other.is = CABLE, parity_other.there = state < 7, parity_other.reading = state == 7, parity_other.unread = state == 8;
+                if (state == 5)
+                    parity_other.is.state = LAST_SYNC_UNFINISHED, parity_other.is.how = LAST_SYNC_READER, parity_other.is.ended = 0;
+                if (state == 6)
+                    parity_other.is.state = LAST_SYNC_STOPPED;
                 oasis_wifisync_demo_sync(state < 2 ? "Studio Mac" : "", 0, state < 2 ? 340 : -1);
                 p = PARITY_COPYING;
                 p.stage = state ? WIFI_SYNC_FINISHING : WIFI_SYNC_COPYING;
@@ -367,7 +463,15 @@ static void parity_sync_details(void (*capture)(const char *)) {
                 cut += cut_labels(root, where);
                 if (l < 0) {
                     snprintf(file, sizeof(file), "parity-%s-sync-%s.ppm", PARITY_ON[d].name,
-                             state == 0 ? "copying" : state == 1 ? "finishing" : state == 2 ? "last" : "page");
+                             state == 0   ? "copying"
+                             : state == 1 ? "finishing"
+                             : state == 2 ? "last"
+                             : state == 3 ? "page"
+                             : state == 4 ? "cable"
+                             : state == 5 ? "unfinished"
+                             : state == 6 ? "stopped"
+                             : state == 7 ? "reading"
+                                          : "unread");
                     capture(file);
                 }
             }
@@ -375,6 +479,7 @@ static void parity_sync_details(void (*capture)(const char *)) {
     }
     word_language = NULL;
     assert(!cut);
+    oasis_last_sync = NULL;
     oasis_wifisync_demo_last(NULL);
     oasis_wifisync = kept;
     oasis_wifi = kept_wifi;
@@ -534,13 +639,13 @@ static void parity_covers(void (*capture)(const char *)) {
             for (int k = 0; k < 4; k++) {
                 word_language = l < 0 ? NULL : &WORD_LANGUAGES[l];
                 drop_open = k == 1 ? DROP_ARTISTS_AS : k == 2 ? DROP_ALBUMS_AS : k == 3 ? DROP_COLUMNS : DROP_NONE;
-                parity_at(k < 2 ? SET_MUSIC : SET_ALBUMS, -1);
+                parity_at(SET_PAGE, k < 2 ? SP_ARTISTS : SP_ALBUMS);
                 snprintf(file, sizeof(file), "covers-settings %s %s", PARITY_ON[d].name, l < 0 ? "en" : WORD_LANGUAGES[l].code);
                 cut += k < 2 ? cut_of(body, PARITY_MUSIC_WORDS, PARITY_MUSIC_COUNT, file) : cut_labels(body, file);
             }
         word_language = NULL;
         drop_open = DROP_NONE;
-        parity_at(SET_ALBUMS, -1);
+        parity_at(SET_PAGE, SP_ALBUMS);
         tap_text("Columns of covers");
         oasis_update(38);
         assert(!find_text(root, "4") == (SCREEN_W == 240));
@@ -658,7 +763,7 @@ static void parity_artist(void (*capture)(const char *)) {
             for (int k = 0; k < 2; k++) {
                 oasis.artist_head = !k;
                 drop_open = k ? DROP_ARTIST_ALBUMS : DROP_NONE;
-                parity_at(SET_MUSIC, -1);
+                parity_at(SET_PAGE, SP_ARTISTS);
                 snprintf(file, sizeof(file), "artist-settings %s %s", PARITY_ON[d].name, l < 0 ? "en" : WORD_LANGUAGES[l].code);
                 cut += cut_of(body, PARITY_MUSIC_WORDS, PARITY_MUSIC_COUNT, file);
             }
@@ -669,7 +774,7 @@ static void parity_artist(void (*capture)(const char *)) {
             oasis.artist_choice = false;
         }
         word_language = NULL;
-        parity_at(SET_MUSIC, -1);
+        parity_at(SET_PAGE, SP_ARTISTS);
         lv_obj_update_layout(root);
         lv_area_t row_at, page_at;
         lv_obj_get_coords(lv_obj_get_parent(find_text(body, "Artist page header")), &row_at);
@@ -761,7 +866,7 @@ static void parity_bars(void (*capture)(const char *)) {
     lv_indev_add_event_cb(input, oasis_pointer, LV_EVENT_ALL, NULL);
     char file[80];
     int cut = 0;
-    static const char *const WORDS[] = {"Hide bars while scrolling", "The heading and the player bar, in lists of music"};
+    static const char *const WORDS[] = {"Hide bars while scrolling", "In lists of music"};
     for (int d = 0; d < parity_sizes(); d++) {
         test_device(PARITY_ON[d].device);
         oasis.albums_covers = oasis.artists_covers = false;
@@ -927,13 +1032,13 @@ static void parity_shape(void (*capture)(const char *)) {
     assert(fresh.flow_own_shape);
     static char text[PREFS_MAX];
     assert(prefs_write(&fresh, text, sizeof(text)) > 0 && strstr(text, "\nflow_own_shape=1\n"));
-    static const char *const WORDS[] = {"Covers keep their shape", "One that isn't square is shown whole, not cut square"};
+    static const char *const WORDS[] = {"Covers keep their shape", "Not cut square"};
     int cut = 0;
     char file[80];
     for (int d = 0; d < parity_sizes(); d++) {
         test_device(PARITY_ON[d].device);
         for (int on = 0; on < 2; on++) {
-            parity_at(SET_MUSIC, -1);
+            parity_at(SET_PAGE, SP_SLEEVES);
             if (oasis.flow_own_shape != on)
                 tap_text("Covers keep their shape");
             oasis_update(38);
@@ -981,12 +1086,12 @@ static void parity_shape(void (*capture)(const char *)) {
         }
         for (int l = -1; l < (getenv("OASIS_TEST_ALL_WORDS") ? WORD_LANGUAGE_COUNT : 0); l++) {
             word_language = l < 0 ? NULL : &WORD_LANGUAGES[l];
-            parity_at(SET_MUSIC, -1);
+            parity_at(SET_PAGE, SP_SLEEVES);
             snprintf(file, sizeof(file), "shape-settings %s %s", PARITY_ON[d].name, l < 0 ? "en" : WORD_LANGUAGES[l].code);
             cut += cut_of(body, WORDS, 2, file);
         }
         word_language = NULL;
-        parity_at(SET_MUSIC, -1);
+        parity_at(SET_PAGE, SP_SLEEVES);
         tap_text("Covers keep their shape");
         assert(!oasis.flow_own_shape);
     }
@@ -1005,12 +1110,12 @@ static void parity_in_order(void (*capture)(const char *)) {
     char file[80];
     for (int d = 0; d < parity_sizes(); d++) {
         test_device(PARITY_ON[d].device);
-        parity_at(SET_MUSIC, -1);
+        parity_at(SET_PAGE, SP_PLAYING);
         lib->play_setting_set(PLAY_SHUFFLE_ALBUMS, 1);
         render();
         oasis_update(38);
         lv_obj_t *row = lv_obj_get_parent(find_text(root, "Next album in order")), *shuffle = lv_obj_get_parent(find_text(root, "Shuffle albums"));
-        assert(lv_obj_get_y(row) > lv_obj_get_y(shuffle) && find_text(root, "At an album's end the next one, or the next folder in Files"));
+        assert(lv_obj_get_y(row) > lv_obj_get_y(shuffle) && !find_text(root, "Goes on to the next album or folder") == POCKET); /* the V1's is behind the i */
         lv_obj_scroll_to_view_recursive(row, LV_ANIM_OFF);
         lv_obj_send_event(row, LV_EVENT_SHORT_CLICKED, NULL);
         lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
@@ -1046,6 +1151,7 @@ static void parity_in_order(void (*capture)(const char *)) {
     lib->set_modes(kept_shuffle, kept_repeat);
     puts("OASIS_PARITY_IN_ORDER_OK");
 }
+#include "settings_checks.inc"
 static const struct {
     const char *name;
     void (*check)(void (*capture)(const char *));
@@ -1059,6 +1165,7 @@ static const struct {
     {"bars", parity_bars},
     {"shape", parity_shape},
     {"order", parity_in_order},
+    {"settings", settings_checks},
 };
 /* All of them, or with OASIS_PARITY_ONLY the ones it names. */
 static void parity_checks(void (*capture)(const char *)) {

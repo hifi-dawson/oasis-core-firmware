@@ -88,11 +88,11 @@ static void copy_image(unsigned char *page, const unsigned char *image) {
                (size_t)lease_width * 2);
 }
 #define INPUT_MAX 7 /* the touch panel and session.c's KEY_SLOTS (D276) */
-#define STEPS_MAX 8
+#define STEPS_MAX 10 /* two of them mixers at most; the RS2 II can queue eight without the charger's two (D464) */
 #define PAN_RETRY_MS 1000 /* how long a refused flip is tried again (D74), and how often */
 #define PAN_RETRY_EVERY_MS 50
 #define GUARDIAN_IDLE_MS 100 /* the guardian's longest sleep with no frame rung for (D234) */
-#define ALONE_BOUND_MS 30000 /* with no deadline: for it to come up, and to end (STEPS_MAX mixers at 3 s) */
+#define ALONE_BOUND_MS 30000 /* with no deadline: for it to come up, and to end (its two mixers at 3 s each) */
 /* A value to put back before the stock player resumes: a sysfs attribute, or
  * an ALSA control set through the system's amixer, so that it works even when
  * the UI process is gone. */

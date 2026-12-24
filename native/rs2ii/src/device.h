@@ -144,6 +144,17 @@ typedef struct {
      * Pro Max, whose one chip and aerial has both, measured on the user's unit. The other players with both radios have
      * not been measured. Set by name. */
     bool wifi_rests_receiving;
+    /* What HiBy's own player app has a wall charger put into the battery, in mA, on a player HiBy's axp2101.ko charges:
+     * 2000 on the RS2 II, 1000 on the R1, AP80 Pro Max and V1, read from each stock hiby_player (D464). The driver
+     * itself starts at 700 and takes 500 from the cable, and leaves the rest to that app, whose place Oasis has
+     * (charger.h). 0 leaves the driver's settings alone. Set by name. */
+    int charge_wall_ma;
+    /* That app slows the charge from 40 degrees and stops it from 50: the RS2 II's alone. The R1's reads the
+     * temperature only for a warning on the screen, and the AP80 Pro Max's and V1's never read it. Set by name. */
+    bool charge_by_heat;
+    /* What is taken from the cable follows the battery's level and temperature, on the MP2731 of the R3 Pro II, as
+     * HiBy's 1.6 has it there (D467, mp2731_charge.h). Set by name. */
+    bool charge_by_level;
 } OasisDevice;
 /* STATUS_LIGHT_PLAIN: one plain LED, on or off by its brightness file, which Oasis writes itself: the F28's pwr_led,
  * as HiBy's own setting drives it (D273). STATUS_LIGHT_RGB: one colour, written by Oasis itself as the stock player

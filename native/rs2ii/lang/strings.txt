@@ -1749,3 +1749,272 @@ One that isn't square is shown whole, not cut square
 Next album in order
 At an album's end the next one, or the next folder in Files
 Show artists as
+When adding to a playlist
+Same song check
+\"%s\" is already in \"%s\", from the album %s. Add this one too?
+\"%s\" is already in \"%s\". Add this one too?
+All %d tracks are already in \"%s\", the same songs from other albums. Add them anyway?
+1 of %d tracks is already in \"%s\", the same song from another album. Add them all, or only the new ones?
+%d of %d tracks are already in \"%s\", the same songs from other albums. Add them all, or only the new ones?
+Add only new ones
+Add anyway
+Already there
+Stopped on the computer
+Not finished
+Cable
+Card reader
+The last sync couldn't be read
+This sync was cut off before it ended. Syncing again carries on from there.
+This is what the computer wrote on the card as it synced. What it copied shows in Oasis Core on the computer.
+What a computer last wrote on the card couldn't be read, so there may be a newer sync by cable or in a card reader.
+No sync is running. A Wi-Fi sync from Oasis Core on a Mac or a PC shows here as it runs. The last sync shows here however it was done: over Wi-Fi, by cable or in a card reader.
+The last sync from Oasis Core on a Mac or a PC shows here, by cable or in a card reader.
+How it was synced
+Choose what Music shows in Settings › Music page.
+The player's date is wrong, so it can't check safely. Set it in Settings › Date and time.
+Lyrics and pictures are hidden: Settings › Albums and artists.
+Brightness
+Search settings
+Scan and folders
+Buttons
+Joining again takes its password
+Found as %s
+Wi-Fi is off while a phone plays here
+No setting for “%s”.
+Power saving
+CHANNEL BALANCE
+VOLUME LIMIT
+Backups
+Reset
+REPLAY GAIN
+Tracks without replay gain
+Rescan
+ARTISTS NOT TO SPLIT
+Scan
+Tools
+Options
+SET AUTOMATICALLY
+Appearance
+Screen
+Accessibility
+SCREEN OFF AFTER
+SCREENSAVER
+BOOT LOGO
+PLAYLIST ORDER
+OASIS CORE
+Troubleshooting
+HARMONIC CONTROLLER
+Home style
+WI-FI
+BLUETOOTH
+Press and hold
+RECEIVE FROM A PHONE
+Syncing now
+Last sync
+Computers
+COMPUTER
+Libraries
+SEND
+Output and DAC
+Equalizers
+Volume and replay gain
+Music playback
+Audiobooks and podcasts
+Albums and artists
+Sync
+Play from other apps
+Sound
+Playback
+CONTROLS
+Connections
+System
+Output
+EQUALIZERS
+Volume
+BETWEEN TRACKS
+Between tracks
+STARTING AND SKIPPING
+Starting and skipping
+PAGES
+Pages
+LISTS
+Lists
+SYNC
+PLAY FROM OTHER APPS
+CARD
+Fixed full level, for an amplifier
+Puts the jack at a fixed full level, for an amplifier.
+Track evens out every track. Album keeps an album's loud and quiet parts as they were made. Track when shuffled is Track while shuffle is on and Album while it is off.
+Writes tags into your music files
+FLAC and MP3 files get replay gain tags of their own, and other formats keep Oasis's figures.
+The files on the card change, so a computer that copies its own back over them undoes it.
+Measures what has no replay gain
+Every track is read again, and what has none is measured.
+In place of the tags' own
+Every track is measured, and Oasis's figures take the place of the tags'.
+Less hiss in quiet passages
+Dynamic range enhancement: less hiss in quiet passages.
+No silence between tracks
+Runs one track straight into the next where both have the same format. Off, each track plays to its end and the next starts afresh, with a short silence between them.
+Fades each track in and out over its first and last seconds.
+Turns shuffle off as an album starts
+Turns shuffle off as an album starts, so its tracks play in order.
+The next album is picked at random
+At the end of an album or folder, the next one is picked at random. It and Next album in order are never both on.
+Goes on to the next album or folder
+At the end of an album, the next in the album order plays; in Files, the next folder. It and Shuffle albums are never both on.
+The last track goes on from where it stopped. Off, it starts from its beginning.
+Skipping doesn't start the music
+Next and previous don't start the music while it is paused.
+Books go in an Audiobooks folder at the top of the card, each in a folder of its own.
+In Now Playing the skips take the place of previous and next, the keys too; speed and the sleep timer sit either side.
+Goes back a little as a paused book plays again.
+Shows go in a Podcasts folder at the top of the card, each in a folder of its own.
+Goes back a little as a paused episode plays again.
+Each playlist as a file, both ways
+Keeps each playlist as an .m3u file in the card's Playlist folder. One changed on a computer is read in at the next scan.
+Names the track's own artist in Now Playing. Off, it names the album's, though a compilation's tracks keep their own.
+“A feat. B” is listed under both
+Lists “A feat. B” under both in All artists.
+Files an album under each artist
+Files an album by “A & B” under each in Artists.
+“Rock; Blues” is listed under both
+Lists a track tagged “Rock; Blues” under both.
+By name and folder, whatever the artist
+Groups tracks by album name and folder, whatever their artists.
+The Beatles is filed under B
+Files The Beatles under B, after the next card scan.
+Your files aren't changed by anything on this page: the lists are made again from their tags when you leave it.
+SPLIT AT
+An artist tag is split wherever one of these appears. Words count only on their own, so “x” splits “A x B” but not “Max”. Names in Artists not to split stay whole.
+These names stay whole wherever they appear, marks and all.
+Day from 7:00 to 19:00
+Day from 7 AM to 7 PM
+By the player's clock: Day from 7:00 to 19:00, Oasis Core at night.
+By the player's clock: Day from 7 AM to 7 PM, Oasis Core at night.
+Behind Now Playing
+Puts the color of the album playing behind Now Playing.
+Music, albums, artists and playlists
+Puts it behind Music and its lists, albums, artists and playlists too.
+In lists of music
+Folds the page's heading and the player bar away as you scroll down a list of music, so more of it shows, and brings them back as you scroll up.
+Not while the keys light a row, nor with Reduced motion.
+Not with Reduced motion.
+Wrap gives a name two lines, and one still too long is cut in the middle so its end shows. Scroll keeps one line, and the name playing, or lit by the keys, moves to show it whole.
+Wrap gives a name two lines, and one still too long is cut in the middle so its end shows. Scroll keeps one line, and the name playing moves to show it whole.
+Bigger buttons on Now Playing
+Makes Now Playing's buttons and seek bar bigger, and the player bar taller; the cover makes room.
+Changes pages, Now Playing and menus at once, keeps Home's covers still (no playing album across it) and lands Sleeves where it is thrown.
+Shown when the screen wakes, with the time and what is playing. Swipe up or tap to carry on.
+Pictures come from a folder called Screensaver at the top of the card, JPEG or PNG, one at random each time.
+Shown as the player starts, fitted to the screen.
+It stays on the player, so the picture can leave the card.
+On every page but Now Playing
+The track playing along the foot of every page but Now Playing. A tap or a swipe up opens Now Playing.
+With both players off, Now Playing and Up next can be added to the pull-down menu, in Settings › Quick controls.
+Names the next track on the Up next row at its foot; off, the row just says Up next.
+When you tap a track in a list
+Goes to Now Playing when you tap a track to play it; off, the page stays.
+Only the art, the track and controls
+Shows only the art, the track and the controls; tap the art for the lyrics.
+While nothing plays, one of the covers changes this often.
+In lists, albums and Up next
+Its library, sync record and backups
+Shows the folders Oasis keeps on the card: its library, sync record and backups.
+.lrc files and pictures
+Shows .lrc files, and JPEG, PNG and GIF pictures.
+As a list or as covers. The button on the Albums page switches it too.
+How many stand side by side where albums or artists show as covers; Automatic is two.
+Puts the year after the artist in album lists.
+Year, genre, tracks and format
+An album page has the year, the genre, the tracks and the format under its title.
+Pick a disc shows one disc of an album at a time.
+As a list or as covers. The button on the Artists page switches it too.
+Cover, name, Play and Shuffle on top
+List, Covers or Sleeves, on the page
+The covers alone, and larger
+The covers alone: no names, letters or years, so the covers are larger. A tap on the middle one still turns it round to its tracks.
+Puts a slider along the bottom, to move through the albums quickly.
+Not cut square
+Shows a cover that isn't square as it is, standing on the floor, rather than cut square; other pages keep them square.
+DOUBLE CLICK
+QUICK CONTROLS
+While this page is open, other devices can find this player.
+The headphones and player move one level
+The headphones' buttons and this player's move one level.
+For a phone's or a computer's music
+This player as headphones for a phone or computer.
+AIRPLAY
+WI-FI TRANSFER
+On a computer on the same network, open the address in a browser to add music and files to the card.
+Music here stops while it is on, and leaving this page stops it.
+Oasis Core on a Mac or a PC on the same network syncs this player's card as it does a card in a reader. Pair once, from the player's page in its Devices.
+Music here plays on: the computer waits while it plays. Wi-Fi rests with the screen dark, as ever, unless a sync is under way or the player is charging.
+The computer sends the music and this player writes it, then takes in the computer's plays and favorites (Finishing). How far is the music's bytes against the computer's plan.
+Music added shows in the library once the folders that changed are read, after the sync.
+Browse a computer's library here, tick the music this card should have, and send it: Oasis Core there then syncs the card.
+On the computer, turn on Share my library, and Let this player choose its music in the player's Sync page.
+It pairs once with a code of its own, apart from Wi-Fi sync's.
+In a dev session the computer's ADB link is off until DAC mode stops.
+Charging stops there and starts again a little below.
+The charge ends at 4.20 V.
+These are Oasis's: outside a session, SonixOS's own Power settings apply again.
+A charge going in still shows its red, as in SonixOS.
+Plays, favorites, playlists and more
+Its index, plays, favorites, playlists and replay gain.
+Keeps the last 7
+The last 7 are kept, and one before each update.
+Your library and playlists stay
+To take a screenshot, set the Fn slider to Screenshot in Settings › Buttons.
+Always PCM: this converter has no DoP
+Off while Reduced motion is on
+Quick controls can open Now Playing
+Menu while playing
+On Home
+Your pins
+Sections
+Locked with the screen off
+DSD gain compensation
+eq bass treble
+cover flow
+dlna airplay
+computer mac pc windows wireless
+export import save
+microsd sd erase
+new version upgrade install
+refresh update rescan
+keys fn slider wheel lock remote
+graphic bass treble
+parametric equalizer autoeq apo
+sound tuning warm
+fpga filter gain nos harmonic
+converter filter gain dre nos
+maximum loudest hearing
+power on boot
+left right
+amplifier amp dock
+replaygain normalize loudness pre-amp
+fade mix
+card location directory
+dark light night day mode
+background tint
+backlight dim
+clock pictures art
+font type bigger
+big buttons
+animations effects
+mini player
+tiles list
+browser upload copy
+choose computer library
+drive card reader copy mass storage
+sound card external dongle
+charge battery standby auto off led light
+repair fsck errors
+erase exfat fat32
+defaults factory
+bug report
+An update is online: Settings › Software update
+Asks before a song goes in a playlist that has it from another album, by its title and artist. A live version or a remix is another song.
+Album artist suits a library whose track artists also name guests. On compilations, the track's artist is compared.
+duplicate twice already there single other album

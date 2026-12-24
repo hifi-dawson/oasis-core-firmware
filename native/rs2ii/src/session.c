@@ -10,6 +10,7 @@
 #ifdef OASIS_SONIX
 #include "session.h"
 #include "data_root.h"
+#include "charger.h"
 #include "card.h"
 #include "fds.h"
 #include "wireless.h"
@@ -33,6 +34,7 @@
 #include "log_card.h"
 #include "volume_output.h"
 #include "look_owed.h"
+#include "last_sync.h"
 #include "clock_ask.h"
 #include "clock_place.h"
 #include "usb_release.h"
@@ -59,6 +61,7 @@
 #include <dirent.h>
 #include <strings.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -298,6 +301,12 @@ static uint32_t now_ms(void) {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint32_t)((uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000);
 }
+/* The same clock whole: now_ms() comes round again after 49 days. */
+static long long mono_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
 static int read_number(const char *path) {
     FILE *f = fopen(path, "r");
     int v = -1;
@@ -401,6 +410,32 @@ static BackupPlaces backup_places(void) {
     return (BackupPlaces){ALONE_HOME, OASIS_DATA_ROOT "/device_config.ini", CARD, oasis_device()->product, oasis_update_state.running};
 }
 static bool backup_allowed(void) { return oasis_alone && !oasis_no_card && !oasis_card_problem && !oasis_card_lent; }
+/* One thing at a time in Oasis Backups, whoever asks (D460): the interface's thread for a backup, or a computer's connection
+ * for one to be taken in. oasis_backup_busy says so, taken only by backup_hold and let go only by backup_release. A take-in
+ * looks at all the computer staged, as many files as it likes, and has the card flushed, so none waits for one to end but
+ * the backup before an update or a firmware, and that wait_ms at most: the interface's thread is the one waiting. */
+static pthread_mutex_t backup_mu = PTHREAD_MUTEX_INITIALIZER;
+static bool backup_taking; /* held for a take-in */
+#define BACKUP_BEFORE_WAIT_MS 2000
+static bool backup_hold(bool take_in, uint32_t wait_ms) {
+    for (uint32_t from = now_ms();; usleep(20000)) {
+        pthread_mutex_lock(&backup_mu);
+        bool ours = !oasis_backup_busy, taking = backup_taking;
+        if (ours) {
+            oasis_backup_busy = 1;
+            backup_taking = take_in;
+        }
+        pthread_mutex_unlock(&backup_mu);
+        if (ours || !taking || now_ms() - from >= wait_ms)
+            return ours;
+    }
+}
+static void backup_release(void) {
+    pthread_mutex_lock(&backup_mu);
+    oasis_backup_busy = 0;
+    backup_taking = false;
+    pthread_mutex_unlock(&backup_mu);
+}
 static void *backup_thread(void *arg) {
     int kind = (int)(intptr_t)arg;
     setpriority(PRIO_PROCESS, 0, 10);
@@ -410,16 +445,15 @@ static void *backup_thread(void *arg) {
         backup_prune(&p, BACKUP_DAILY, 7);
     oasis_backup_ok = ok;
     oasis_backup_ended++;
-    oasis_backup_busy = 0;
+    backup_release();
     return NULL;
 }
 static bool backup_start(int kind) {
-    if (oasis_backup_busy || !backup_allowed())
+    if (!backup_allowed() || !backup_hold(false, 0))
         return false;
-    oasis_backup_busy = 1;
     pthread_t t;
     if (pthread_create(&t, NULL, backup_thread, (void *)(intptr_t)kind)) {
-        oasis_backup_busy = 0;
+        backup_release();
         return false;
     }
     pthread_detach(t);
@@ -444,19 +478,36 @@ static void backup_daily_poll(void) {
     if (backup_made_today(&p, now) || backup_start(BACKUP_DAILY))
         done_day = t.tm_yday;
 }
-/* Before an update or a firmware flash, in place: what comes next may not keep them. The last 3 kept. */
+/* Before an update or a firmware flash, in place: what comes next may not keep them. The last 3 kept. None while another is
+ * being made, or a take-in goes on past its wait. */
 static void backup_before(int kind) {
-    if (oasis_backup_busy || !backup_allowed())
+    if (!backup_allowed() || !backup_hold(false, BACKUP_BEFORE_WAIT_MS))
         return;
     BackupPlaces p = backup_places();
     if (backup_make(&p, kind, oasis.backup_library, time(NULL), NULL, 0))
         backup_prune(&p, kind, 3);
+    backup_release();
 }
-static int backups_listed(OasisBackup *out, int max) {
+/* A computer's, over Wi-Fi sync (D460), on its connection's thread: moved from .oasis-sync/backups into Oasis Backups. */
+static bool backup_take_asked(const char *name, char *why, size_t size) {
+    if (!backup_hold(true, 0)) {
+        snprintf(why, size, "%s", BACKUP_MAKING);
+        return false;
+    }
+    bool ok = false;
+    if (backup_allowed()) {
+        BackupPlaces p = backup_places();
+        ok = backup_take_in(&p, name, why, size);
+    } else
+        snprintf(why, size, "%s", BACKUP_NOT_NOW);
+    backup_release();
+    return ok;
+}
+static int backups_listed(OasisBackup *out, int max, bool keep_named) {
     if (oasis_no_card)
         return 0;
     BackupPlaces p = backup_places();
-    return backup_list(&p, out, max);
+    return keep_named ? backup_list_named(&p, out, max) : backup_list(&p, out, max);
 }
 static bool backup_delete_asked(const char *name) {
     BackupPlaces p = backup_places();
@@ -1107,7 +1158,7 @@ static void online_poll(Session *s) {
         online_found_due = true;
     if (online_found_due && !s->screen_off && oasis_notice_free()) {
         online_found_due = false;
-        oasis_notice("An update is online: Settings, Software update");
+        oasis_notice("An update is online: Settings › Software update");
     }
 }
 /* The R3 Pro II's charge current (D243): the MP2731 driver's own setting, in microamps. Its load script gives it 3 A;
@@ -1144,7 +1195,7 @@ static void charge_apply(Session *s) {
         charge_current_keep(true);
         return;
     }
-    axpcharge_set(oasis.charge_limit, oasis.charge_slow);
+    charger_switches(oasis.charge_limit, oasis.charge_slow);
 }
 /* The status light (D54): on, off while the screen is dark, or off. Sonix's
  * LED code keeps a charge's red either way: the RS2 II's pattern, the R1's red LED (D279). The M1 Plus's one colour is
@@ -1220,7 +1271,7 @@ static void battery_poll(Session *s) {
     }
     charge_apply(s);
     light_apply(s);
-    axpcharge_tick(); /* the charge limit, asserted again every few seconds */
+    charger_poll(usb_vbus_present(), mono_ms()); /* the charger's figures, and the limit asserted again (D464) */
     battery_low(s, percent, supplied);
 }
 
@@ -1481,6 +1532,20 @@ static void auto_off_poll(Session *s) {
         puts("OASIS_POWER left alone: off");
         power_choice(OASIS_POWER_OFF);
     }
+}
+/* The charging screen's turn of its loop (Makefile.sonix puts it in after axpcharge_tick): the charger's figures there
+ * too (D464). Begun at the first turn, after the screen has given Sonix's part the two switches. */
+void oasis_charger_tick(void) {
+    static bool begun;
+    if (!oasis_device()->charge_wall_ma && !oasis_device()->charge_by_level)
+        return;
+    if (!begun) {
+        begun = true;
+        charger_setup("", oasis_device()->charge_wall_ma, oasis_device()->charge_by_heat, oasis_device()->charge_by_level,
+                      NULL);
+        charger_switches(config_get_bool("power", "charge_limit_80", false), config_get_bool("power", "charge_500ma", false));
+    }
+    charger_poll(usb_vbus_present(), mono_ms());
 }
 /* Before anything else has the screen or the keys, as sonix_player does first (D83).
  * The boot script runs this ahead of its count of tries, as a charge is not a failed
@@ -2795,6 +2860,65 @@ static const OasisWifiSyncOps session_wifisync = {wifi_sync_state,     wifi_sync
                                                   ws_forget,           wifi_sync_disconnect, wifi_sync_reconnect,
                                                   ws_sync_now,         ws_problem,          ws_name_of,
                                                   wifi_sync_last};
+/* ---- The last sync, however it was done (D462, last_sync.h) ---- */
+
+static struct {
+    WifiSyncLast wifi; /* as it was at the start: what the card's record is held against */
+    bool has_wifi;
+    volatile bool reading;
+} ls;
+static LastSyncWifi ls_of(const WifiSyncLast *l) {
+    return (LastSyncWifi){l->computer, l->ended - l->seconds, l->ended, l->outcome == WIFI_SYNC_DONE};
+}
+static bool ls_wifi(WifiSyncLast *l) { return oasis_wifi && wifi_sync_last(l); }
+/* At nice 10: a full card's record is several megabytes, and music may be playing by now. */
+static void *ls_thread(void *unused) {
+    (void)unused;
+    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
+    uint32_t from = now_ms();
+    LastSyncWifi w = ls_of(&ls.wifi);
+    last_sync_read(CARD, ls.has_wifi ? &w : NULL, (long long)time(NULL));
+    printf("OASIS_LAST_SYNC read in %u ms\n", now_ms() - from);
+    __sync_synchronize();
+    ls.reading = false;
+    return NULL;
+}
+static bool ls_ask(LastSyncOther *out, bool *reading, bool *unread) {
+    WifiSyncLast l = {0};
+    bool wifi = ls_wifi(&l);
+    LastSyncWifi w = ls_of(&l);
+    *reading = ls.reading;
+    *unread = last_sync_unread();
+    return last_sync_other(wifi ? &w : NULL, out);
+}
+/* At each start, once the card is up: it was lent, or out, or neither, and its record says whether a computer synced it. */
+static void ls_start(bool returned) {
+    char computer[WIFI_SYNC_NAME];
+    long long began;
+    if (!oasis_alone)
+        return;
+    last_sync_open(ALONE_HOME "/last-sync.json");
+    if (oasis_wifi) {
+        wifi_sync_open(WIFI_SYNC_HOME);
+        if (last_sync_cut_off(computer, sizeof(computer), &began))
+            wifi_sync_last_cut(computer, began);
+    }
+    oasis_last_sync = ls_ask;
+    if (oasis_no_card || oasis_card_problem || !last_sync_look(CARD, returned))
+        return;
+    ls.has_wifi = ls_wifi(&ls.wifi);
+    pthread_t t;
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 256 * 1024);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    ls.reading = true;
+    if (pthread_create(&t, &a, ls_thread, NULL))
+        ls.reading = false;
+    pthread_attr_destroy(&a);
+}
+static void ls_began(const char *computer) { last_sync_wifi_began(computer, (long long)time(NULL)); }
+static void ls_left(const char *computer) { last_sync_wifi_left(CARD, computer, (long long)time(NULL)); }
 static void ws_start(void) {
     if (!ws_inited && !ws_init_failed) {
         ws_inited = wifi_sync_init(WIFI_SYNC_HOME, ws_why, sizeof(ws_why));
@@ -2813,7 +2937,9 @@ static void ws_start(void) {
     snprintf(ws_name, sizeof(ws_name), "%s", model);
     WifiSyncSetup setup = {.card = CARD, .home = WIFI_SYNC_HOME, .player_id = id, .model = model, .name = ws_name,
                            .firmware = firmware, .version = OASIS_VERSION, .program = OASIS_PROGRAM, .storage = storage, .format = format,
-                           .library_offered = shared_offer, .computer_unpaired = shared_forget_computer};
+                           .library_offered = shared_offer, .computer_unpaired = shared_forget_computer,
+                           .take_backup = backup_take_asked,
+                           .sync_began = ls_began, .sync_over = last_sync_wifi_over, .record_left = ls_left};
     ws_up = wifi_sync_start(&setup);
     WifiSyncState st;
     wifi_sync_state(&st);
@@ -3270,6 +3396,7 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
     if (oasis_alone && oasis_wifi) /* the player's own update over Wi-Fi (D336): never where there is no radio */
         oasis_online_begin(CARD, oasis.update_online);
     pk_after_sync(); /* the card may be back from a computer that took the picks in */
+    ls_start(returned);
     printf("OASIS_START card=%u library=%u queue=%u screen=%u first_page=%u radios=%u\n", start_card, start_library - start_card,
            start_queue - start_library, start_screen - start_queue, start_page - start_screen, now_ms() - t0 - start_page);
     printf("OASIS_SESSION_READY ms=%u volume=%d tracks=%d albums=%d resumed=%d screen_off=%d\n", now_ms() - t0,
@@ -3299,6 +3426,10 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
         if (queued && kind != STATUS_LIGHT_PLAIN && kind != STATUS_LIGHT_RGB)
             led_init();
     }
+    /* Before the first charge_apply: what a wall charger may give here, and the driver's own figures put back at the
+     * end (D464). */
+    charger_setup("", oasis_device()->charge_wall_ma, oasis_device()->charge_by_heat, oasis_device()->charge_by_level,
+                  rs2ii_lease_restore_file);
     /* The charge switches, asserted as Sonix's tick would (axpcharge.h), and
      * the status light: Oasis's Power settings, begun from Sonix's (D54). */
     charge_apply(s);

@@ -40,18 +40,14 @@ static void bt_page(void) {
     OasisBt b;
     oasis_bt->get(&b);
     bt_shown = b;
-    Group g = group(body, 0);
+    Group g = group(body, own_section("bt/Bluetooth", "BLUETOOTH", "Bluetooth", 0));
     grow(&g, IC_BLUETOOTH, T("Bluetooth"),
          b.busy ? (b.on ? T("Turning on, a few seconds the first time") : T("Turning off")) : NULL, END_SWITCH, b.on, NULL,
          A_BT_SWITCH, 0);
     int y = group_end(&g);
     bt_paired_count = bt_found_count = 0;
-    if (!b.on || b.busy) {
-        note(T("Bluetooth sends the music to headphones and speakers. It goes off by itself while the screen is dark "
-               "and nothing is connected, to save the battery."),
-             y);
+    if (!b.on || b.busy)
         return;
-    }
     bt_paired_count = oasis_bt->paired(bt_paired_list, OASIS_BT_DEVICES);
     bt_found_count = oasis_bt->found(bt_found_list, OASIS_BT_DEVICES);
     section(body, T("MY DEVICES"), y);
@@ -76,15 +72,14 @@ static void bt_page(void) {
     y += 72;
     if (!oasis_device()->bt_output_only) { /* D278 */
         g = group(body, y);
-        grow(&g, IC_VOLUME, T("Shared volume"), T("The headphones' buttons and this player's move one level"),
+        grow(&g, IC_VOLUME, T("Shared volume"), own_line("bt-volume"),
              END_SWITCH, b.volume_sync, NULL, A_BT_SYNC, 0);
-        grow(&g, IC_WAVE, T("Receive from a phone"), T("This player as headphones for a phone or computer"), END_CHEVRON,
+        grow(&g, IC_WAVE, T("Receive from a phone"), own_line("bt-receive"), END_CHEVRON,
              false, NULL, A_BT_RECEIVER, 0);
         y = group_end(&g);
     }
     char visible[160];
-    snprintf(visible, sizeof(visible), T("While this page is open, other devices can find this player as %s."),
-             b.local_name);
+    snprintf(visible, sizeof(visible), T("Found as %s"), b.local_name); /* by other devices, while this page is open */
     note(visible, y);
 }
 /* AirPods, connected (airpods.h): each part's battery, the noise control, and what holding a stem
@@ -129,13 +124,12 @@ static int airpods_part(const OasisAirPods *p, int y) {
         y = group_end(&g);
     }
     if (p->has_press_hold) {
-        section(body, T("PRESS AND HOLD"), y);
-        Group g = group(body, y + 28);
+        Group g = group(body, own_section("btdevice/Press and hold", "PRESS AND HOLD", "Press and hold", y));
         for (int i = 0; i < 3; i++)
             if (CYCLE_BITS[i] != OASIS_AIRPODS_CYCLE_ADAPTIVE || p->has_adaptive)
                 grow(&g, NO_ICON, T(NOISE_NAMES[i + 1]), NULL, p->cycle & CYCLE_BITS[i] ? END_CHECK : END_NONE, false,
                      NULL, A_AIRPODS_CYCLE, CYCLE_BITS[i]);
-        y = note(T("Holding a stem moves between the modes checked, two or more."), group_end(&g)) + 8;
+        y = group_end(&g);
     }
     return y;
 }
@@ -169,17 +163,16 @@ static void bt_device_page(void) {
         y = airpods_part(&pods, y);
     bt_codec_count = here ? oasis_bt->codecs(bt_codec_list, OASIS_BT_CODECS) : 0;
     if (bt_codec_count > 1) { /* a choice for this link only: the next one starts from the best again */
-        section(body, T("CODEC"), y);
-        Group g = group(body, y + 28);
+        Group g = group(body, own_section("btdevice/Codec", "CODEC", "Codec", y));
         for (int i = 0; i < bt_codec_count; i++)
             grow(&g, NO_ICON, bt_codec_list[i], NULL, strcmp(bt_codec_list[i], b.codec) ? END_NONE : END_CHECK, false, NULL,
                  A_BT_CODEC, i);
-        y = note(T("For this connection. The next one starts from the best both ends have."), group_end(&g)) + 8;
+        y = group_end(&g);
     }
     /* A phone plays to this player; a Connect from here, as headphones get, can only fail (D376). */
     bool sends = bt_target_sends();
     if (sends) {
-        y = note(T("A phone or computer plays to this player: open Receive from a phone, then choose this player on it."), y) + 8;
+        y = own_section("btdevice/Receive from a phone", "RECEIVE FROM A PHONE", "Receive from a phone", y);
         button(body, T("Receive from a phone"), 0, y, (432 - WD), 56, A_BT_RECEIVER, 0);
         y += here ? 72 : 0;
     }
@@ -242,7 +235,8 @@ static void bt_receiver_page(void) {
     rx_drawn++;
     const OasisBtReceiver r = rx_shown.r;
     bool ready = rx_shown.on && r.ready == BT_RX_READY, failed = rx_shown.on && r.ready == BT_RX_FAILED;
-    lv_obj_t *card = box(body, 0, 0, (432 - WD), 10, surface);
+    int first = own_section("btrx/Receive from a phone", "RECEIVE FROM A PHONE", "Receive from a phone", 0);
+    lv_obj_t *card = box(body, 0, first, (432 - WD), 10, surface);
     card_shape(card);
     lv_obj_set_clickable(card, false);
     lv_obj_t *mark = box(card, 20, 22, 56, 56, r.streaming ? accent : raised);
@@ -319,9 +313,9 @@ static void bt_receiver_page(void) {
         y += 72;
     }
     lv_obj_set_height(card, y);
-    y += 16;
+    y += first + 16;
     if (r.wifi_rests) /* D420 */
-        y = note(T("Wi-Fi is off while a phone plays here, as it can make the sound break up. It comes back when you leave this page."), y) + 8;
+        y = note(T("Wi-Fi is off while a phone plays here"), y) + 8;
     if (rx_shown.phone_count) { /* one that knows this player, asked to play here: its own Connect can find nothing to do */
         section(body, T("MY PHONES AND COMPUTERS"), y);
         Group g = group(body, y + 28);
@@ -335,9 +329,8 @@ static void bt_receiver_page(void) {
         for (int i = 0; i < rx_shown.codec_count; i++)
             grow(&g, NO_ICON, rx_shown.codecs[i], NULL, strcmp(rx_shown.codecs[i], r.codec) ? END_NONE : END_CHECK, false, NULL,
                  A_BT_RX_CODEC, i);
-        y = group_end(&g);
+        group_end(&g);
     }
-    note(T("The music plays out of this player's own DAC, and its buttons control the phone. Leaving this page ends it."), y);
 }
 /* Play, next and previous while receiving are the phone's, from the buttons, the Fn slider or the screen. */
 static bool bt_route_key(int a) {

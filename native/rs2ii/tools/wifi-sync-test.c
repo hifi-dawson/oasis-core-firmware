@@ -1,15 +1,17 @@
 /* Wi-Fi sync's player end (D297) on the host, with libcrypto as the players have it (dlopen; 1.1 or 3):
  *
  *   cc -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -fsanitize=address,undefined -I src tools/wifi-sync-test.c \
- *      src/wifi_sync.c src/wifi_sync_crypto.c src/wifi_sync_mdns.c src/ws_json.c -ldl -lpthread -o /tmp/wifi-sync-test
- *   /tmp/wifi-sync-test /tmp/wifi-sync               the checks, in a folder of their own
+ *      src/wifi_sync.c src/wifi_sync_crypto.c src/wifi_sync_mdns.c src/ws_json.c src/backup.c src/card_layout.c -ldl -lpthread \
+ *      -Wl,--wrap=lstat,--wrap=fsync -o /tmp/wifi-sync-test
+ *   /tmp/wifi-sync-test /tmp/wifi-sync tools/fixtures/named-backup-r1    the checks, in a folder of their own
  *   /tmp/wifi-sync-test serve <card> <home> [port]   a stand-in: the card served, every pairing taken, no mDNS
  *
  * The checks: sync-spec/WIFI.md's test values (keys, commitment, code, session keys, the first sealed frame), HKDF
  * against RFC 5869's first case, base64, the volume ID; the mDNS answers parsed back; then a computer written here in
  * C against the real service on 127.0.0.1: pairing (confirmed, turned down, unanswered, refused), hello (unpaired,
  * another key, a changed frame), every request of WIFI.md's table with its refusals, a sync's plan and done handed to
- * the "interface thread", bye, Disconnect and Reconnect here, Forget. */
+ * the "interface thread", a backup taken in (D460), bye, Disconnect and Reconnect here, Forget. */
+#include "backup.h"
 #include "wifi_sync.h"
 #include "wifi_sync_crypto.h"
 #include "wifi_sync_mdns.h"
@@ -576,6 +578,14 @@ static void *main_thread(void *u) {
     }
     return NULL;
 }
+/* Taking a backup in (D460), on the card served, as session.c does it; or what the player says before it looks. */
+static const char *take_card, *take_says;
+static bool main_take(const char *name, char *why, size_t why_size) {
+    BackupPlaces p = {.card = take_card};
+    if (take_says)
+        snprintf(why, why_size, "%s", take_says);
+    return !take_says && backup_take_in(&p, name, why, why_size);
+}
 /* The listener on the player: answers the next pairing shown. */
 static int answer_with = -1;
 static void *answerer(void *u) {
@@ -635,7 +645,279 @@ static char *write_file(Link *l, const char *path, const uint8_t *b, size_t n, s
     return a;
 }
 
-static void service(const char *root) {
+/* Whether an answer is a refusal in just these words. */
+static bool refuses(char *a, const char *why) {
+    bool so = a && is(a, "error", "refused") && is(a, "why", why);
+    if (!so)
+        printf("       %s\n", a ? a : "no answer");
+    free(a);
+    return so;
+}
+/* The shared spec's worked example, written into the computer's own folder as an app writes it. */
+static bool stage_backup(Link *l, const char *fixture) {
+    static const char *const FILES[] = {"backup.txt", "player/prefs.txt", "player/config.ini", "player/scan_folders.txt",
+                                        "player/artist_exceptions.txt", "player/device_config.ini", "card/.oasis/PEQ/one.txt",
+                                        "card/.oasis/EQ/two.json", "card/.oasis/.local/eq/three.txt"};
+    bool ok = true;
+    for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) {
+        char path[900], to[300];
+        uint8_t b[2048];
+        snprintf(path, sizeof(path), "%s/backup/Before the trip/%s", fixture, FILES[i]);
+        snprintf(to, sizeof(to), ".oasis-sync/backups/Before the trip/%s", FILES[i]);
+        FILE *f = fopen(path, "rb");
+        size_t n = f ? fread(b, 1, sizeof(b), f) : 0;
+        if (f)
+            fclose(f);
+        char *a = n ? write_file(l, to, b, n, n, NULL) : NULL;
+        ok = ok && a && strstr(a, "\"ok\":true");
+        free(a);
+    }
+    return ok;
+}
+static void taking_in(Link *l, const char *card, const char *fixture) {
+    static const char TAKE[] = "{\"op\":\"takeBackup\",\"id\":40,\"name\":\"Before the trip\"}";
+    char path[700], cmd[2000];
+    char *a = ask(l, "{\"op\":\"info\",\"id\":40}");
+    check("a player that takes a backup in says so in info", a && is(a, "takesBackup", "true") && !strstr(a, "\"backups\""));
+    free(a);
+    check("nothing staged: refused", refuses(ask(l, TAKE), "Not a backup this player can read"));
+    check("a backup staged with write", stage_backup(l, fixture));
+    /* What the computer may change is as ever, with one staged to be moved */
+#define NOT_HIS "Oasis may only change its own folder and the music, playlist, audiobook and podcast folders"
+    a = write_file(l, "Oasis Backups/x/backup.txt", (const uint8_t *)"made=x", 6, 6, NULL);
+    check("a write into Oasis Backups refused", refuses(a, NOT_HIS));
+    check("a mkdir there", refuses(ask(l, "{\"op\":\"mkdir\",\"id\":41,\"path\":\"Oasis Backups/x\"}"), NOT_HIS));
+    check("a move there from .oasis-sync/backups",
+          refuses(ask(l, "{\"op\":\"move\",\"id\":41,\"from\":\".oasis-sync/backups/Before the trip\",\"to\":\"Oasis Backups/x\"}"), NOT_HIS));
+    check("a copy there",
+          refuses(ask(l, "{\"op\":\"copy\",\"id\":41,\"from\":\".oasis-sync/backups/Before the trip\",\"to\":\"Oasis Backups/x\"}"), NOT_HIS));
+    snprintf(path, sizeof(path), "%s/Oasis Backups", card);
+    check("and none of them made it", !exists(path));
+    /* A name first, whatever else is so; then what the player says; then its words as they are */
+    take_says = "The player is making a backup";
+    check("no name: refused", refuses(ask(l, "{\"op\":\"takeBackup\",\"id\":42}"), "Not a backup's name"));
+    check("a name that is no text", refuses(ask(l, "{\"op\":\"takeBackup\",\"id\":42,\"name\":7}"), "Not a backup's name"));
+    check("a name with a NUL in it", refuses(ask(l, "{\"op\":\"takeBackup\",\"id\":42,\"name\":\"Before\\u0000\"}"), "Not a backup's name"));
+    check("the player making one", refuses(ask(l, TAKE), "The player is making a backup"));
+    take_says = NULL;
+    check("a name out of the folder", refuses(ask(l, "{\"op\":\"takeBackup\",\"id\":42,\"name\":\"../../Music\"}"), "Not a backup's name"));
+    check("an empty name", refuses(ask(l, "{\"op\":\"takeBackup\",\"id\":42,\"name\":\"\"}"), "Not a backup's name"));
+    a = ask(l, TAKE);
+    check("taken in", a && strstr(a, "\"ok\":true") && num(a, "id") == 40);
+    free(a);
+    snprintf(cmd, sizeof(cmd), "diff -r '%s/backup/Before the trip' '%s/Oasis Backups/Before the trip'", fixture, card);
+    check("whole, in Oasis Backups", system(cmd) == 0);
+    snprintf(path, sizeof(path), "%s/.oasis-sync/backups/Before the trip", card);
+    check("and staged no more", !exists(path));
+    check("asked again: nothing is staged", refuses(ask(l, TAKE), "Not a backup this player can read"));
+    check("staged again", stage_backup(l, fixture));
+    check("one of that name is there", refuses(ask(l, TAKE), "A backup of that name is there"));
+    check("a delete in Oasis Backups refused",
+          refuses(ask(l, "{\"op\":\"delete\",\"id\":43,\"path\":\"Oasis Backups/Before the trip\"}"), NOT_HIS));
+    check("a move out of it",
+          refuses(ask(l, "{\"op\":\"move\",\"id\":43,\"from\":\"Oasis Backups/Before the trip\",\"to\":\".oasis-sync/x\"}"), NOT_HIS));
+    check("still there, whole", system(cmd) == 0);
+    check("the staged one deleted by the computer", ask_ok(l, "{\"op\":\"delete\",\"id\":44,\"path\":\".oasis-sync/backups/Before the trip\"}"));
+#undef NOT_HIS
+}
+
+/* One chunk of a write, not its last. */
+static char *chunk(Link *l, const char *path, size_t offset, const char *text) {
+    char json[600];
+    snprintf(json, sizeof(json), "{\"op\":\"write\",\"id\":50,\"path\":\"%s\",\"offset\":%zu,\"end\":false}", path, offset);
+    uint8_t *data = NULL;
+    size_t n;
+    char *a = sealed_out(l, json, (const uint8_t *)text, strlen(text)) ? sealed_in(l, &data, &n) : NULL;
+    free(data);
+    return a;
+}
+static bool well(char *a) {
+    bool ok = a && strstr(a, "\"ok\":true");
+    free(a);
+    return ok;
+}
+/* A card that has stopped answering, from the look after this many at a write's temporary file; or as one is flushed, when
+ * it is also no more where it was. */
+static volatile int looks_left = -1; /* -1: it answers */
+static char flush_fails[700];        /* the temporary file's path; "": it is flushed */
+int __real_lstat(const char *path, struct stat *st);
+int __wrap_lstat(const char *path, struct stat *st);
+int __wrap_lstat(const char *path, struct stat *st) {
+    if (looks_left < 0 || !strstr(path, ".oasis-tmp") || looks_left-- > 0)
+        return __real_lstat(path, st);
+    looks_left = 0;
+    errno = EIO;
+    return -1;
+}
+int __real_fsync(int fd);
+int __wrap_fsync(int fd);
+int __wrap_fsync(int fd) {
+    if (!flush_fails[0])
+        return __real_fsync(fd);
+    unlink(flush_fails);
+    errno = EIO;
+    return -1;
+}
+static bool fails(char *a, const char *why) {
+    bool so = a && is(a, "error", "failed") && is(a, "why", why);
+    if (!so)
+        printf("       %s\n", a ? a : "no answer");
+    free(a);
+    return so;
+}
+#define MOVED "The file being written was moved"
+/* A write goes on only while its temporary file is where it was made: moved from there, it could be a backup's by now. */
+static void moved_writes(Link *l, const char *card, const char *fixture) {
+#define NOTE_TO ".oasis-sync/backups/Before the trip/backup.txt"
+#define NOTE_TEMP ".oasis-sync/backups/Before the trip/.backup.txt.oasis-tmp"
+    static const char FIRST[] = "made=2026-12-22 14:02\nkind=manual\nlibrary=0\n", MORE[] = "made=2099-01-01 00:00\nkind=daily\nlibrary=1\n";
+    char path[700], cmd[2000], note[200] = "";
+    snprintf(cmd, sizeof(cmd), "rm -rf '%s/Oasis Backups'", card);
+    check("a backup staged, its note half written", system(cmd) == 0 && stage_backup(l, fixture) && well(chunk(l, NOTE_TO, 0, FIRST)));
+    check("the note's temporary file moved into its place", ask_ok(l, "{\"op\":\"move\",\"id\":51,\"from\":\"" NOTE_TEMP "\",\"to\":\"" NOTE_TO "\"}"));
+    check("the backup taken in", ask_ok(l, "{\"op\":\"takeBackup\",\"id\":52,\"name\":\"Before the trip\"}"));
+    check("the write goes on no more", refuses(chunk(l, NOTE_TO, sizeof(FIRST) - 1, MORE), MOVED));
+    snprintf(path, sizeof(path), "%s/Oasis Backups/Before the trip/backup.txt", card);
+    FILE *f = fopen(path, "rb");
+    size_t n = f ? fread(note, 1, sizeof(note) - 1, f) : 0;
+    if (f)
+        fclose(f);
+    check("and the backup's note is as it was taken", n == sizeof(FIRST) - 1 && !strcmp(note, FIRST));
+    check("away again", system(cmd) == 0);
+    /* Another file at its old place is no more its own */
+    check("a write begun", well(chunk(l, "Music/w.txt", 0, "one")));
+    check("its temporary file moved", ask_ok(l, "{\"op\":\"move\",\"id\":51,\"from\":\"Music/.w.txt.oasis-tmp\",\"to\":\"Music/w2.txt\"}"));
+    snprintf(path, sizeof(path), "%s/Music/.w.txt.oasis-tmp", card);
+    put(path, "another");
+    check("another put in its place: refused", refuses(chunk(l, "Music/w.txt", 3, "two"), MOVED));
+    check("that one left as it is", size_of(path) == 7);
+    /* And so for a write that is given up, not gone on with */
+    check("another begun and moved", unlink(path) == 0 && well(chunk(l, "Music/w.txt", 0, "one")) &&
+                                         ask_ok(l, "{\"op\":\"move\",\"id\":51,\"from\":\"Music/.w.txt.oasis-tmp\",\"to\":\"Music/w2.txt\"}"));
+    put(path, "another");
+    check("and given up for another file's: the one in its place left too", well(chunk(l, "Music/v.txt", 0, "v")) && size_of(path) == 7);
+    snprintf(cmd, sizeof(cmd), "rm '%s/Music/.w.txt.oasis-tmp'", card);
+    snprintf(path, sizeof(path), "%s/Music/w.txt", card);
+    check("nothing put in the file's place", system(cmd) == 0 && !exists(path));
+    snprintf(path, sizeof(path), "%s/Music/w2.txt", card);
+    check("nothing more written to the one moved", size_of(path) == 3);
+    check("and it can be written afresh", well(write_file(l, "Music/w.txt", (const uint8_t *)"whole", 5, 2, NULL)));
+    snprintf(path, sizeof(path), "%s/Music/.v.txt.oasis-tmp", card);
+    check("a write given up in its own place goes, as ever", !exists(path));
+    /* A card that doesn't answer is no file moved: what it says is passed on, as for any write that fails */
+    snprintf(path, sizeof(path), "%s/Music/.w.txt.oasis-tmp", card);
+    check("a write begun", well(chunk(l, "Music/w.txt", 0, "one")));
+    looks_left = 0;
+    char *a = chunk(l, "Music/w.txt", 3, "two");
+    looks_left = -1;
+    check("the card not answering as it goes on: failed, not moved", fails(a, strerror(EIO)) && unlink(path) == 0);
+    looks_left = 1;
+    a = write_file(l, "Music/w.txt", (const uint8_t *)"other", 5, 5, NULL);
+    looks_left = -1;
+    check("nor at its end", fails(a, strerror(EIO)) && unlink(path) == 0);
+    snprintf(flush_fails, sizeof(flush_fails), "%s", path);
+    a = write_file(l, "Music/w.txt", (const uint8_t *)"other", 5, 5, NULL);
+    flush_fails[0] = 0;
+    check("what couldn't be flushed is told as that first", fails(a, strerror(EIO)));
+    check("both deleted", ask_ok(l, "{\"op\":\"delete\",\"id\":51,\"path\":\"Music/w.txt\"}") &&
+                              ask_ok(l, "{\"op\":\"delete\",\"id\":51,\"path\":\"Music/w2.txt\"}"));
+#undef NOTE_TO
+#undef NOTE_TEMP
+}
+/* card.json, which the computer writes, names the music and playlist folders: never the player's own. */
+static bool card_json(Link *l, const char *music, const char *playlist) {
+    char json[600];
+    int n = snprintf(json, sizeof(json), "{\"musicFolder\":\"%s\",\"playlistStyle\":{\"folder\":\"%s\"}}", music, playlist);
+    return well(write_file(l, ".oasis-sync/card.json", (const uint8_t *)json, (size_t)n, (size_t)n, NULL));
+}
+static bool folders_are(Link *l, const char *music, const char *playlist) {
+    char *a = ask(l, "{\"op\":\"info\",\"id\":60}");
+    bool so = a && is(a, "musicFolder", music) && is(a, "playlistFolder", playlist);
+    if (!so)
+        printf("       %s\n", a ? a : "no answer");
+    free(a);
+    return so;
+}
+/* An op on a path (or, for a move and a copy, DCIM to it), refused. */
+static bool kept_from(Link *l, const char *op, const char *path) {
+    char json[700];
+    bool two = !strcmp(op, "move") || !strcmp(op, "copy");
+    snprintf(json, sizeof(json), "{\"op\":\"%s\",\"id\":61,%s\"%s\":\"%s\"}", op, two ? "\"from\":\"DCIM\"," : "", two ? "to" : "path", path);
+    return !strcmp(error_of(l, json), "refused");
+}
+static void card_folders(Link *l, const char *card, const char *fixture) {
+    /* By name, whether it is there or not (a card drops dots at a name's end, and some take these letters as I and S);
+     * then by being the same folder, as a FAT card's short name ("OASISB~1") is: links stand in for one here. */
+    static const char *const NEVER[] = {"Oasis Backups", "OASIS BACKUPS", "Oasis Backups/x", "oasis backups/Before the trip/", "Oasis Backups.",
+                                        "Oasis Backups. ./x", "Oas\xC4\xB1s Backups", "Oa\xC5\xBFis Backups", ".oasis", ".OASIS", ".oasis/sync",
+                                        "Link", "Link/Before the trip", "Own"};
+    enum { BY_NAME = 11 };
+    char cmd[3000], none[700], what[200], path[700];
+    snprintf(none, sizeof(none), "%s/Oasis Backups", card);
+    for (size_t i = 0; i < BY_NAME; i++) {
+        snprintf(what, sizeof(what), "card.json naming %s, no backup there: not taken", NEVER[i]);
+        snprintf(path, sizeof(path), "%s/y", NEVER[i]);
+        check(what, card_json(l, NEVER[i], NEVER[i]) && folders_are(l, "Music", "Playlist") && kept_from(l, "mkdir", path) && !exists(none));
+    }
+    snprintf(cmd, sizeof(cmd), "mkdir -p '%s/Oasis Backups' && cp -r '%s/backup/Before the trip' '%s/Oasis Backups/' && "
+             "ln -s 'Oasis Backups' '%s/Link' && ln -s .oasis '%s/Own'", card, fixture, card, card, card);
+    check("a backup on the card, and other ways to its folder", system(cmd) == 0);
+    snprintf(cmd, sizeof(cmd), "diff -r '%s/backup/Before the trip' '%s/Oasis Backups/Before the trip' && [ \"$(ls '%s/Oasis Backups')\" = 'Before the trip' ]",
+             fixture, card, card);
+    for (size_t i = 0; i < sizeof(NEVER) / sizeof(NEVER[0]); i++) {
+        snprintf(what, sizeof(what), "card.json naming %s: not taken", NEVER[i]);
+        snprintf(path, sizeof(path), "%s/y", NEVER[i]);
+        check(what, card_json(l, NEVER[i], NEVER[i]) && folders_are(l, "Music", "Playlist") && kept_from(l, "mkdir", path) &&
+                        kept_from(l, "delete", "Oasis Backups/Before the trip") && system(cmd) == 0);
+    }
+    /* The card's root, where a playlist folder may be: as ever, nothing to change by it */
+    check("the root for either", card_json(l, "", "") && folders_are(l, "Music", ""));
+    check("gives nothing to change", kept_from(l, "mkdir", "x") && kept_from(l, "delete", "DCIM") && kept_from(l, "delete", "Oasis Backups/Before the trip") &&
+                                         kept_from(l, "delete", "Oasis Backups") && kept_from(l, "delete", ".oasis") && system(cmd) == 0);
+    check("an ordinary folder is taken", card_json(l, "My Music/FLAC", "Lists/Mine") && folders_are(l, "My Music/FLAC", "Lists/Mine"));
+    check("and written in", well(write_file(l, "My Music/FLAC/a.txt", (const uint8_t *)"a", 1, 1, NULL)) &&
+                                well(write_file(l, "Lists/Mine/b.txt", (const uint8_t *)"b", 1, 1, NULL)));
+    check("one whose name only begins so, too", card_json(l, "Oasis Backups of mine", "Oasis") && folders_are(l, "Oasis Backups of mine", "Oasis") &&
+                                                    ask_ok(l, "{\"op\":\"mkdir\",\"id\":62,\"path\":\"Oasis Backups of mine/x\"}"));
+    /* Taken while there was no such folder, and the player's own by the time something is changed */
+    check("a folder not there yet", card_json(l, "Later", "Playlist") && folders_are(l, "Later", "Playlist"));
+    snprintf(path, sizeof(path), "%s/Later", card);
+    check("then another way to the player's backups", symlink("Oasis Backups", path) == 0);
+    check("nothing is changed through it", kept_from(l, "delete", "Later/Before the trip") && kept_from(l, "move", "Later/DCIM") &&
+                                               kept_from(l, "copy", "Later/DCIM") && kept_from(l, "mkdir", "Later/y"));
+    char *a = write_file(l, "Later/x.txt", (const uint8_t *)"x", 1, 1, NULL);
+    check("nor written", a && is(a, "error", "refused") && system(cmd) == 0);
+    free(a);
+    check("card.json with neither again", well(write_file(l, ".oasis-sync/card.json", (const uint8_t *)"{}", 2, 2, NULL)) && folders_are(l, "Music", "Playlist"));
+    snprintf(cmd, sizeof(cmd), "cd '%s' && rm -rf Link Own Later 'Oasis Backups' 'Oasis Backups of mine' 'My Music' Lists .oasis-sync/card.json", card);
+    check("the card as it was", system(cmd) == 0);
+}
+
+/* Started with Wi-Fi sync off, which opens the last sync alone: the computers paired before are there all the same, and
+ * can be forgotten (the M1 Plus's page said "No computers yet" with one paired). Before anything sets the service up. */
+static void switched_off(const char *root) {
+    puts("Wi-Fi sync off since the start:");
+    char home[512], path[700], line[400], key[125], cmd[1100];
+    snprintf(home, sizeof(home), "%s/off", root);
+    snprintf(cmd, sizeof(cmd), "rm -rf '%s' && mkdir -p '%s'", home, home);
+    check("a home of its own", system(cmd) == 0);
+    memset(key, 'A', sizeof(key)); /* 91 zero bytes in Base64: a key's size, and nothing here opens it */
+    memcpy(key + 122, "==", 3);
+    snprintf(line, sizeof(line), "off-pc\t%s\t1796651744\t0\tDS9\nother-pc\t%s\t1796651745\t2\tThe other\n", key, key);
+    snprintf(path, sizeof(path), "%s/computers.txt", home);
+    put(path, line);
+    wifi_sync_open(home);
+    WifiSyncComputer list[4];
+    check("the paired computers are listed", wifi_sync_computers(list, 4) == 2 && !strcmp(list[0].id, "off-pc") && !strcmp(list[0].name, "DS9") &&
+          list[0].paired == 1796651744 && !list[0].connected && list[1].away == WIFI_SYNC_AWAY_PLAYER);
+    wifi_sync_forget("off-pc");
+    wifi_sync_reconnect("other-pc");
+    wifi_sync_open(home);
+    check("one forgotten and one reconnected, kept for the next start", wifi_sync_computers(list, 4) == 1 && !strcmp(list[0].id, "other-pc") &&
+          list[0].away == WIFI_SYNC_HERE);
+}
+
+static void service(const char *root, const char *fixture) {
     puts("The service, with a computer written here:");
     char card[512], home[512], path[700];
     snprintf(card, sizeof(card), "%s/card", root);
@@ -661,7 +943,8 @@ static void service(const char *root) {
     check("the key: 32 bytes, Oasis's alone", !stat(path, &st) && st.st_size == 32 && (st.st_mode & 077) == 0);
     WifiSyncSetup s = {.card = card, .home = home, .player_id = "HiBy-R1-TEST1", .model = "HiBy R1", .name = "Test R1",
                        .firmware = "Oasis Core on SonixOS 1.3.0", .version = "0.9.0-beta.2", .program = "hiby", .storage = "9CE2-91D3", .format = "exfat", .no_mdns = true,
-                       .computer_unpaired = main_unpaired};
+                       .computer_unpaired = main_unpaired, .take_backup = main_take};
+    take_card = card;
     check("started", wifi_sync_start(&s));
     WifiSyncState state;
     wifi_sync_state(&state);
@@ -884,7 +1167,14 @@ static void service(const char *root) {
     check("delete: a folder and all in it", ask_ok(&l, "{\"op\":\"delete\",\"id\":21,\"path\":\"Music/new\"}") && !exists(path) && !exists(path2));
     check("delete: missing", !strcmp(error_of(&l, "{\"op\":\"delete\",\"id\":22,\"path\":\"Music/new\"}"), "missing"));
     check("an unknown request", !strcmp(error_of(&l, "{\"op\":\"format\",\"id\":23}"), "refused"));
-    check("the Launcher's backups: not here", !strcmp(error_of(&l, "{\"op\":\"backups\",\"id\":24}"), "refused"));
+    static const char *const LAUNCHERS[] = {"backups", "readBackup", "putBackup"};
+    for (int i = 0; i < 3; i++) {
+        a = ask(&l, "{\"op\":\"%s\",\"id\":24,\"name\":\"Before the trip\",\"offset\":0,\"count\":10}", LAUNCHERS[i]);
+        check("the Launcher's backups: not here", refuses(a, "This player doesn't share its backups: they are in Oasis Backups on its card"));
+    }
+    taking_in(&l, card, fixture);
+    moved_writes(&l, card, fixture);
+    card_folders(&l, card, fixture);
     /* The offer of a library, refused with a reason the computer is told and the player's log keeps. These strings
      * are the only way either end can say which gate it was -- an older build, an offer missing its parts, or a rule
      * saying no -- so they are pinned here. This stand-in wires no listener, which is the first gate. */
@@ -1012,12 +1302,18 @@ static void service(const char *root) {
     wifi_sync_stop();
     wifi_sync_state(&state);
     check("stopped", !state.running);
+    s.take_backup = NULL; /* a player that can't take a backup in */
     check("started again", wifi_sync_start(&s));
     wifi_sync_state(&state);
     l = hello(state.port, &pc, why, sizeof(why));
     a = l.fd >= 0 ? ask(&l, "{\"op\":\"space\",\"id\":1}") : NULL;
     check("still paired after a restart, with the same key", code >= 0 && a && strstr(a, "\"ok\":true") && !memcmp(player_before, pc.player_key, WS_DER_LEN));
     free(a);
+    a = l.fd >= 0 ? ask(&l, "{\"op\":\"info\",\"id\":1}") : NULL;
+    check("one that can't take a backup in says nothing of it", a && strstr(a, "\"ok\":true") && !strstr(a, "takesBackup"));
+    free(a);
+    check("and doesn't know the request",
+          refuses(l.fd >= 0 ? ask(&l, "{\"op\":\"takeBackup\",\"id\":1,\"name\":\"Before the trip\"}") : NULL, "Unknown request takeBackup"));
     /* A write cut short by a restart leaves nothing behind at the next start */
     a = l.fd >= 0 ? ask(&l, "{\"op\":\"space\",\"id\":2}") : NULL;
     free(a);
@@ -1086,7 +1382,8 @@ static int serve_mode(const char *card, const char *home, int port) {
     }
     WifiSyncSetup s = {.card = card, .home = home, .player_id = "Oasis-Standin-1", .model = "HiBy R1", .name = "Firmware stand-in",
                        .firmware = "Oasis Core (stand-in)", .storage = "STAND-IN", .format = "exfat", .port = port, .no_mdns = true,
-                       .test_pair_yes = true};
+                       .test_pair_yes = true, .take_backup = main_take};
+    take_card = card;
     if (!wifi_sync_start(&s)) {
         WifiSyncState st;
         wifi_sync_state(&st);
@@ -1120,13 +1417,14 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (argc >= 4 && !strcmp(argv[1], "serve"))
         return serve_mode(argv[2], argv[3], argc > 4 ? atoi(argv[4]) : 0);
-    if (argc < 2) {
-        fprintf(stderr, "usage: %s <scratch folder> | serve <card> <home> [port]\n", argv[0]);
+    if (argc < 3) {
+        fprintf(stderr, "usage: %s <scratch folder> <tools/fixtures/named-backup-r1> | serve <card> <home> [port]\n", argv[0]);
         return 2;
     }
     vectors();
     mdns();
-    service(argv[1]);
+    switched_off(argv[1]);
+    service(argv[1], argv[2]);
     printf(failures ? "wifi-sync: %d FAILED\n" : "wifi-sync: all good\n", failures);
     return failures ? 1 : 0;
 }

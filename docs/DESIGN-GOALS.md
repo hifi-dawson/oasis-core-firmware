@@ -19,7 +19,7 @@ Use the Sleeve direction. Support Night and Day appearances. The first native ta
 
 ## Albums, playlists and queue
 
-- Offer Sleeves, the iPod's row of covers, for the full album library (a Music section) and for albums belonging to one artist (Albums on artist pages in Music settings: List, Covers or Sleeves, for every artist, D447; a List / Sleeves choice on each page at first, then a switch, D192). Keep an alternative list view.
+- Offer Sleeves, the iPod's row of covers, for the full album library (a Music section) and for albums belonging to one artist (Albums on artist pages in Settings, Albums and artists, Artists: List, Covers or Sleeves, for every artist, D447; a List / Sleeves choice on each page at first, then a switch, D192). Keep an alternative list view.
 - Detailed album information is the default album page; retain a compact alternative in Settings. Sleeves draws them as the iPod did: side covers turned with real perspective, drawn a column at a time by flow.c (D190).
 - Up next must remain reachable from Now Playing and the shade, even when both optional players are hidden.
 - Queue additions, removals and reordering must preserve entry identity, including duplicate tracks. Artist/album/playlist actions should apply to the intended collection.

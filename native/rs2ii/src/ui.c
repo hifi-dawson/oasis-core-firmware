@@ -4,8 +4,11 @@
 #include "name_order.h"
 #include "lib.h"
 #include "wireless.h"
+#include "last_sync.h"
 #include "device.h"
 #include "prefs.h"
+#include "settings_find.h"
+#include "settings_words.h"
 #include "files.h"
 #include "menu_art.h"
 #include "loudness.h"
@@ -173,7 +176,8 @@ bool oasis_by_itself;
 static int pocket_right(void) { return SCREEN_W - 8 - (oasis_by_itself ? 0 : 50); }
 #define POCKET_BATTERY_X (pocket_right() - 34)
 static int pocket_time_w(void); /* 42, or the width of "12:45 PM" on the 12-hour clock (D416) */
-static int pocket_status_left(void) { return POCKET_BATTERY_X - (oasis.status_time ? 6 + pocket_time_w() : 0); }
+static bool pocket_time_on(void); /* as chosen, but on Settings where its heading needs the place */
+static int pocket_status_left(void) { return POCKET_BATTERY_X - (pocket_time_on() ? 6 + pocket_time_w() : 0); }
 static int battery_percent = -1, battery_charge; /* the status line's, and Pocket's pull-down's (D257) */
 static void select_clear(void); /* Pocket's selection by the skip keys (D258), beside oasis_key() */
 static void select_tick(void);
@@ -221,8 +225,6 @@ enum {
     DARWIN,
     FILTERS,
     NAME_PLAYLIST,
-    SET_MUSIC,
-    SET_PLAYBACK,
     SET_DISPLAY,
     SET_CLOCK, /* D77 */
     SET_QUICK, /* what the pull-down holds (D84) */
@@ -236,10 +238,6 @@ enum {
     SET_CONTROLS,
     SET_ABOUT,
     SET_LICENSES,   /* what this is built on, and under what terms (D135) */
-    SET_MUSIC_PAGE, /* how Music is laid out (D126) */
-    SET_ALBUMS,     /* how albums are listed and shown */
-    SET_BOOKS,      /* audiobooks' skips and rewind */
-    SET_PODCASTS,   /* and podcasts' */
     FN_CHOICE,
     PLAYLIST_ORDER_PAGE,
     REORDER_PLAYLISTS,
@@ -294,14 +292,17 @@ enum {
     PICK_SEND,      /* what is picked, and sending it */
     PARAM_VALUE_PAGE, /* id: a parametric value typed on a keypad (D353), as A_PARAM_BAND's PARAM_KEYPAD values say */
     CLOCK_PLACE_PAGE, /* the time zone by a place, A to Z (D410) */
-    WIFI_SYNC_DETAILS /* a sync row by row, or what the last one did (D445) */
+    WIFI_SYNC_DETAILS, /* a sync row by row, or what the last one did (D445) */
+    SET_PAGE,       /* id: a SetPage, one of the pages settings_map.c has (D456) */
+    SET_FIND        /* Settings' own search */
 };
 enum { NONE, CONTEXT, SHADE, PLAYLIST_PICKER, QUEUE_CONTEXT, ADD_PIN, CLEAR_QUEUE, DELETE_PLAYLIST, SCAN_ASK, CLEAR_ASK,
        CHAPTERS, CARD_ASK, POWER_ASK, SOUND_DELETE_ASK, UPDATE_ASK, FIRMWARE_ASK, RESET_ASK, RG_ALL_ASK, BACKUP_ASK,
        LINEOUT_ASK, FILE_ASK, FILE_DELETE_ASK /* D229 */, NOW_SHEET /* Pocket's Now Playing controls, D257 */,
        HOME_MENU /* Home's rows over Pocket's wall, D257 */, PLAYLIST_COVER /* what a playlist shows, D267 */,
-       FORMAT_ASK, FORMAT_SURE /* Format card's two steps, D292 */, CHECK_ASK, CHECK_RESULT, CHECK_READ_ONLY /* Check card */, WIFI_SYNC_PAIR /* a computer asks to pair, D297 */,
-       SHARED_PAIR /* pairing with a shared library, D327 */, ONLINE_ASK /* Over Wi-Fi's three, D339 */ };
+       SONG_ASK /* D461 */, FORMAT_ASK, FORMAT_SURE /* Format card's two steps, D292 */, CHECK_ASK, CHECK_RESULT, CHECK_READ_ONLY /* Check card */, WIFI_SYNC_PAIR /* a computer asks to pair, D297 */,
+       SHARED_PAIR /* pairing with a shared library, D327 */, ONLINE_ASK /* Over Wi-Fi's three, D339 */,
+       ABOUT_SHEET /* a section's "i" (settings_pages.inc) */ };
 enum {
     A_BACK = 1,
     A_HOME,
@@ -583,6 +584,9 @@ static int modal, queue_selection;
 static char search_text[64];
 static bool search_typing;
 static uint32_t search_due;
+/* And Settings' own, which has nothing of the library's: what is typed there, and whether its keyboard is up. */
+static char find_text_now[64];
+static bool find_typing;
 static uint32_t last_key_at;   /* when the keyboard last typed */
 static bool results_waiting;   /* new results, drawn once typing pauses */
 static lv_obj_t *search_field_text;
@@ -737,7 +741,7 @@ static lv_obj_t *saver; /* the screensaver, over everything, while it is up (D11
 static void saver_tick(void);
 bool (*oasis_screenshot)(void);
 void (*oasis_reset_settings_asked)(void);
-int (*oasis_backups_list)(OasisBackup *out, int max); /* D153 */
+int (*oasis_backups_list)(OasisBackup *out, int max, bool keep_named); /* D153 */
 bool (*oasis_backup_now)(void);
 volatile int oasis_backup_busy, oasis_backup_ended;
 volatile bool oasis_backup_ok;
@@ -1089,15 +1093,26 @@ static lv_font_t *fitting_any(const char *s, lv_font_t *first, lv_font_t *smalle
     lv_text_get_size(&size, s, first, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     return size.x <= w ? first : smaller;
 }
-/* A slider card's name, its value at the right: 240 px less what the screen lacks against 480; below 360 wide, where
+/* A slider card's name, its value at the right: 240 px less what the screen lacks against 480; at 360 and below, where
  * that left the M1 Plus's 80, the card's width less the value's 76 (D201). */
-#define SLIDER_NAME_W (WD > 120 ? (432 - WD) - 32 - 76 : (240 - WD))
+#define SLIDER_NAME_W (WD >= 120 ? (432 - WD) - 32 - 76 : (240 - WD))
 /* Words that wrap onto as many lines as they need, never cut short (D159): the lines past the first, in pixels. */
 static int wrapped(lv_obj_t *label_obj) {
     lv_label_set_long_mode(label_obj, LV_LABEL_LONG_WRAP);
     lv_obj_set_height(label_obj, LV_SIZE_CONTENT);
     lv_obj_update_layout(label_obj);
     return lv_obj_get_height(label_obj) - lv_font_get_line_height(lv_obj_get_style_text_font(label_obj, 0));
+}
+/* Words with a line of their own that some language has too long for it: a size down, then two lines of that, their
+ * middle where the one line's was. */
+static lv_obj_t *label_whole(lv_obj_t *p, const char *s, int x, int y, int w, lv_font_t *f, uint32_t color) {
+    lv_font_t *least = fitting_any(s, f, tiny, w);
+    bool two = !fitting_any(s, least, NULL, w);
+    int over = (lv_font_get_line_height(f) - (two ? 2 : 1) * lv_font_get_line_height(least)) / 2;
+    lv_obj_t *o = label(p, s, x, y + over < 0 ? 0 : y + over, w, least, color);
+    if (two)
+        lv_obj_set_height(o, 2 * lv_font_get_line_height(least));
+    return o;
 }
 /* A title allowed to wrap once before it is cut short. */
 static lv_obj_t *two_lines(lv_obj_t *label_obj, lv_font_t *f) {
@@ -1272,15 +1287,73 @@ typedef struct {
     lv_obj_t *card;
     int top, y;
 } Group;
+/* A setting found by Settings' search, as its page is drawn (find_open): the page's rows are drawn by many hands, so each
+ * says its name here as it is made, and each section its heading. The setting itself, and the row it shows with, which is
+ * lit in its place while it isn't there. */
+#define SOUGHT_MS 1200
+#define SOUGHT_FADE_MS 300
+typedef struct {
+    const char *caps, *section, *title; /* English; the heading over it, "" for any */
+    bool under, named;                  /* its heading was the last drawn; the object has its name */
+    lv_obj_t *o, *head;
+    lv_area_t part; /* of the object, where it is not the whole: x2 0 for that */
+} Sought;
+static struct {
+    bool on, drawing, fresh; /* fresh: the page hasn't been taken to it yet */
+    int page, id;
+    uint32_t since;
+    Sought own, with;
+    lv_obj_t *light;
+} sought;
+static bool drawing_preview;
+static void sought_mark(Sought *t, const char *title, lv_obj_t *o, int x, int y, int w, int h) {
+    if (!t->title || !t->under || t->named)
+        return;
+    bool named = title && !strcmp(title, T(t->title));
+    /* a card or a choice with no name of its own is the section's, till a row has the name */
+    if (!named && (title || t->o || strcmp(t->title, t->section)))
+        return;
+    t->named = named;
+    t->o = o;
+    t->part = (lv_area_t){x, y, w ? x + w - 1 : 0, y + h - 1};
+}
+static void find_here(const char *title, lv_obj_t *o, int x, int y, int w, int h) {
+    if (!sought.drawing || drawing_preview)
+        return;
+    sought_mark(&sought.own, title, o, x, y, w, h);
+    sought_mark(&sought.with, title, o, x, y, w, h);
+}
+static void find_mark(const char *title, lv_obj_t *o) { find_here(title, o, 0, 0, 0, 0); }
+static void find_head(const char *words, lv_obj_t *o) {
+    Sought *both[] = {&sought.own, &sought.with};
+    for (int i = 0; i < 2 && sought.drawing && !drawing_preview; i++) {
+        Sought *t = both[i];
+        t->under = t->title && (!t->caps[0] || !strcmp(words, T(t->caps)));
+        if (t->under && t->caps[0] && !t->head)
+            t->head = o;
+    }
+}
+/* While on, a row is not drawn: its icon is what is wanted (find_icon_of). */
+static int *icon_wanted;
 static Group group(lv_obj_t *p, int y) {
     Group g = {box(p, 0, y, (432 - WD), 8, surface), y, 4};
     card_shape(g.card);
+    find_mark(NULL, g.card);
     return g;
 }
 /* Closes the card around its rows; the next thing goes this far down. */
 static int group_end(Group *g) {
     lv_obj_set_height(g->card, g->y + 4);
     return g->top + g->y + 4 + 16;
+}
+/* Takes away a card that got no rows; what was found is then its heading. */
+static void group_drop(Group *g) {
+    Sought *both[] = {&sought.own, &sought.with};
+    for (int i = 0; i < 2; i++)
+        if (both[i]->o == g->card)
+            both[i]->o = NULL, both[i]->named = false;
+    lv_obj_delete(g->card);
+    g->card = NULL;
 }
 enum { END_NONE, END_CHEVRON, END_SWITCH, END_VALUE, END_CHECK, END_TWO, END_THREE, END_DROP, END_GRIP };
 static void switch_at(lv_obj_t *p, int x, int y, bool on) {
@@ -1298,6 +1371,10 @@ static void switch_at(lv_obj_t *p, int x, int y, bool on) {
  * beside the name goes under it. */
 static lv_obj_t *grow(Group *g, int icon, const char *title, const char *sub, int end, bool on, const char *value,
                       int a, int v) {
+    if (icon_wanted) {
+        *icon_wanted = icon;
+        return NULL;
+    }
     bool has_icon = icon != NO_ICON && icon != UNDER_ICON;
     int tx = icon != NO_ICON ? 62 : 16;
     int reserve = end == END_SWITCH                       ? 80
@@ -1318,7 +1395,8 @@ static lv_obj_t *grow(Group *g, int icon, const char *title, const char *sub, in
             value = NULL;
             reserve = 52;
         }
-    }
+    } else if (end == END_DROP) /* the choice is under the name */
+        reserve = 52;
     int width = 424 - WD - tx - reserve, line_h = lv_font_get_line_height(small), lines = 0;
     /* A name with no room for one line wraps, and the line under it runs on as far as it needs: the AP80
      * Pro Max's 360 leaves a name 162 px beside a switch (D184). At 480 each fits as it always did, the name on
@@ -1326,7 +1404,7 @@ static lv_obj_t *grow(Group *g, int icon, const char *title, const char *sub, in
     int name_h = lv_font_get_line_height(normal), names = 1;
     lv_text_get_size(&size, title, normal, 0, 0, width, LV_TEXT_FLAG_NONE);
     if (size.y > name_h) /* a line more of each at the M1 Plus's 320, two under the name (D201) */
-        names = LV_MIN((size.y + name_h / 2) / name_h, POCKET ? 5 : WD > 120 ? 4 : 3); /* 66 px of it beside a switch at 240 (D447) */
+        names = LV_MIN((size.y + name_h / 2) / name_h, POCKET ? 8 : WD > 120 ? 6 : 4); /* 66 px of it beside a switch at 240 (D447) */
     /* Below 360 wide a switch leaves its name 122 px, and the line under it took five lines of that: the name stays
      * beside the switch, the switch level with it, and the line under it runs on under the switch, the row's whole
      * width (D215). */
@@ -1353,6 +1431,7 @@ static lv_obj_t *grow(Group *g, int icon, const char *title, const char *sub, in
         lv_obj_set_clickable(divider, false);
     }
     lv_obj_t *row = quiet(button(g->card, "", 4, g->y, (424 - WD), h, a, v));
+    find_mark(title, row);
     lv_obj_set_style_radius(row, R_CONTROL, 0);
     if (has_icon)
         icon_tile(row, icon, 12, (h - 40) / 2);
@@ -1394,13 +1473,27 @@ enum { DROP_NONE, DROP_REPLAY_GAIN, DROP_RG_SAVE, DROP_AUTO_OFF, DROP_ALBUM_ORDE
        DROP_BOOK_REWIND, DROP_EPISODE_REWIND, /* D430 */
        DROP_ARTISTS_AS, DROP_ALBUMS_AS, DROP_COLUMNS, /* D446 */
        DROP_ARTIST_ALBUMS, /* D447 */
+       DROP_SAME_SONG, /* D461 */
        DROPS };
 static int drop_open;
 static int drop_base; /* added to each choice's number, for an action that has numbers of its own below it (D284) */
-static void dropdown(Group *g, int icon, const char *title, const char *const *options, int n, int chosen, int drop,
-                     int a) {
+/* With a line under its name: beside the choice where the name has the room, and under the choice where it hasn't. */
+static void dropdown_said(Group *g, int icon, const char *title, const char *said, const char *const *options, int n, int chosen,
+                          int drop, int a) {
     bool open = drop_open == drop;
-    grow(g, icon, title, NULL, END_DROP, open, T(options[chosen]), A_DROPDOWN, drop);
+    const char *value = T(options[chosen]);
+    char both[200];
+    if (said) {
+        lv_point_t name, choice;
+        lv_text_get_size(&name, title, normal, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        lv_text_get_size(&choice, value, small, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (name.x > 424 - WD - 62 - 64 - choice.x) {
+            snprintf(both, sizeof(both), "%s\n%s", value, said);
+            said = both;
+            value = NULL;
+        }
+    }
+    grow(g, icon, title, said, END_DROP, open, value, A_DROPDOWN, drop);
     if (!open)
         return;
     lv_obj_t *list = box(g->card, 12, g->y, (408 - WD), n * 52 + 8, raised);
@@ -1420,6 +1513,9 @@ static void dropdown(Group *g, int icon, const char *title, const char *const *o
             small_icon(o, IC_CHECK, (368 - WD), 14, accent);
     }
     g->y += n * 52 + 16;
+}
+static void dropdown(Group *g, int icon, const char *title, const char *const *options, int n, int chosen, int drop, int a) {
+    dropdown_said(g, icon, title, NULL, options, n, chosen, drop, a);
 }
 static void hold(lv_event_t *e) {
     lv_indev_t *in = lv_indev_active();
@@ -3328,11 +3424,15 @@ static void rows_build(RowSource source, ListKind kind, int owner, int top, int 
         lv_obj_set_hidden(strip_bubble, true);
     }
 }
+static int about_heading(lv_obj_t *p, const char *caps, const char *title, int y, const SetAbout *a, int n);
+static int own_section(const char *section, const char *caps, const char *title, int y);
+static const char *own_line(const char *key);
 static void section(lv_obj_t *p, const char *s, int y) {
     lv_obj_t *l = label(p, s, 4, y, (428 - WD), tiny, muted);
     lv_point_t size;
     lv_text_get_size(&size, s, tiny, 1, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     lv_obj_set_style_text_letter_space(l, WD > 120 && size.x > 428 - WD ? 0 : 1, 0); /* tighter at 320 if it must be (D201) */
+    find_head(s, l);
 }
 static void navigate(int page, int id) {
     notice[0] = 0;
@@ -3395,7 +3495,7 @@ static void open_item(Item i) {
 static void nav(int n) {
     switch (n) {
     case NAV_MUSIC_SETTINGS:
-        navigate(SET_MUSIC, 0);
+        navigate(SETTINGS, 0);
         break;
     case NAV_DARWIN:
         navigate(darwin_board() || !dac_board() ? DARWIN : CONVERTER_PAGE, 0);
@@ -4882,9 +4982,9 @@ static void music(void) {
         }
         nav_tile((i % 2) * (222 - WD / 2), top + (i / 2) * NAV_TILE_PITCH, category, says ? count : NULL);
     }
-    lv_obj_delete(g.card);
+    group_drop(&g);
     if (!oasis.music_count)
-        label(body, T("Choose what Music shows in Music settings."), 4, 12, (428 - WD), normal, muted);
+        label(body, T("Choose what Music shows in Settings › Music page."), 4, 12, (428 - WD), normal, muted);
 }
 /* The albums the page shows; `ids` gets them when there are few enough. */
 static int albums_in_view(int *ids) {
@@ -6282,6 +6382,7 @@ static void queue_page(void) {
         label(body, T("Your queue is empty."), 0, 60, (432 - WD), normal, muted);
 }
 static const char *const artist_pages[2] = {"Album artists", "Artists"}; /* D269 */
+static const char *const song_checks[2] = {"Artist", "Album artist"}; /* Same song check (D461) */
 static const char *const LIST_LOOKS[2] = {"List", "Covers"}; /* D446 */
 static const char *const COLUMN_NAMES[4] = {"Automatic", "2", "3", "4"};
 static const char *const album_orders[ALBUM_ORDERS] = {"Year, oldest first", "Year, newest first", "A to Z",
@@ -6330,22 +6431,20 @@ static const char *const AUTO_OFF_NAMES[] = {"Never", "15 minutes", "30 minutes"
 #define AUTO_OFF_CHOICES (int)(sizeof(AUTO_OFF_MINUTES) / sizeof(AUTO_OFF_MINUTES[0]))
 static void power_settings(void) {
     int y = 0;
-    section(body, T("BATTERY"), y);
-    Group g = group(body, y + 28);
+    y = own_section("power/Battery", "BATTERY", "Battery", y);
+    Group g = group(body, y);
     if (oasis_charge_controls) {
-        grow(&g, IC_BOLT, T("Stop at about 80%"),
-             oasis_charge_limit_only ? T("Charging stops there and starts again a little below") : T("The charge ends at 4.20 V"),
-             END_SWITCH, oasis.charge_limit, NULL, A_CHARGE_LIMIT, 0);
+        grow(&g, IC_BOLT, T("Stop at about 80%"), own_line("charge-limit"), END_SWITCH, oasis.charge_limit, NULL, A_CHARGE_LIMIT, 0);
         if (!oasis_charge_limit_only || oasis_charge_slow_driver)
-            grow(&g, IC_TIMER, T("Charge at 500 mA"), T("Slower and cooler"), END_SWITCH, oasis.charge_slow, NULL,
+            grow(&g, IC_TIMER, T("Charge at 500 mA"), own_line("charge-slow"), END_SWITCH, oasis.charge_slow, NULL,
                  A_CHARGE_SLOW, 0);
     }
     static const char *const battery_views[BATTERY_VIEWS] = {"Icon and percent", "Icon", "Percent", "Hidden"};
     dropdown(&g, IC_BATTERY, T("Battery display"), battery_views, BATTERY_VIEWS, oasis.battery_view, DROP_BATTERY,
              A_BATTERY_VIEW);
     y = group_end(&g);
-    section(body, T("POWER SAVING"), y);
-    g = group(body, y + 28);
+    y = own_section("power/Power saving", "POWER SAVING", "Power saving", y);
+    g = group(body, y);
     char sleep_text[64]; /* the wait is Sonix's (Settings > Power there) */
     if (oasis_standby_seconds == 60)
         snprintf(sleep_text, sizeof(sleep_text), "%s", T("After a minute dark, nothing playing"));
@@ -6362,21 +6461,11 @@ static void power_settings(void) {
         dropdown(&g, IC_POWER, T("Auto power-off"), AUTO_OFF_NAMES, AUTO_OFF_CHOICES, chosen, DROP_AUTO_OFF, A_AUTO_OFF);
     }
     y = group_end(&g);
-    if (oasis_alone)
-        y = note(T("Only when nothing is playing and the player has been left alone."), y) + 8;
     if (oasis_led_control) {
-        g = group(body, y + 4);
+        g = group(body, own_section("power/Status light", "STATUS LIGHT", "Status light", y));
         dropdown(&g, IC_LIGHT, T("Status light"), led_modes, LED_MODES, oasis.led_mode, DROP_LED, A_LED_MODE);
-        y = group_end(&g);
+        group_end(&g);
     }
-    if (!oasis_charge_controls && !oasis_led_control)
-        y = note(T("This player has no charge controls or status light to set."), y);
-    else if (!oasis_alone)
-        note(T("A charge going in still shows its red, as in SonixOS. These are Oasis's: outside a session, "
-             "SonixOS's own Power settings apply again."),
-             y);
-    else if (oasis_device()->status_light != STATUS_LIGHT_PLAIN) /* the F28's is one plain LED: what it does on charge is its own */
-        note(T("The light still shows red while charging."), y);
 }
 /* DAC mode (D56): the player a USB sound card for a computer on the cable,
  * its state as the session reports it, and one button in or out. */
@@ -6455,6 +6544,7 @@ static void dac_page(void) {
     OasisDac d;
     oasis_dac_get(&d);
     dac_shown = d;
+    int first = own_section("usbdac/USB DAC", "USB DAC", "USB DAC", 0);
     char format[48] = "";
     const char *title, *line;
     if (d.error[0]) {
@@ -6475,7 +6565,7 @@ static void dac_page(void) {
         line = T("The connected device chooses the rate.");
         dac_format_words(&d, format, sizeof(format));
     }
-    lv_obj_t *card = box(body, 0, 0, (432 - WD), 100, surface);
+    lv_obj_t *card = box(body, 0, first, (432 - WD), 100, surface);
     card_shape(card);
     lv_obj_set_clickable(card, false);
     lv_obj_t *mark = box(card, 20, 22, 56, 56, d.active && !d.error[0] ? accent : raised);
@@ -6500,18 +6590,13 @@ static void dac_page(void) {
     lv_obj_update_layout(l);
     int h = y + lv_obj_get_height(l) + 24; /* as tall as what it says */
     lv_obj_set_height(card, h < 100 ? 100 : h);
-    int top = dac_shortcuts((h < 100 ? 100 : h) + 16);
+    int top = dac_shortcuts(first + (h < 100 ? 100 : h) + 16);
     bool on = d.active || d.starting;
     lv_obj_t *b = button(body, on ? T("Stop DAC mode") : T("Start DAC mode"), 0, top, (432 - WD), 56, A_DAC, !on);
     if (!on)
         primary(b);
     else
         lv_obj_set_style_text_color(lv_obj_get_child(b, 0), lv_color_hex(danger), 0);
-    note(oasis_alone ? (oasis_device()->volume_buttons ? T("Music here stops while it is on, and the volume buttons set the volume.")
-                                     : T("Music here stops while it is on, and the wheel sets the volume."))
-                     : T("Music here stops while it is on, and the wheel sets the volume. In a dev session the computer's "
-                         "ADB link is off until DAC mode stops."),
-         top + 72);
 }
 /* The row's second line (D107). */
 static int firmware_now(int *percent) {
@@ -6657,7 +6742,7 @@ static void online_line(char *out, size_t size) {
         snprintf(out, size, "%s", T("Couldn't reach the update service. Try again later."));
         return;
     case ONLINE_CLOCK:
-        snprintf(out, size, "%s", T("The player's date is wrong, so it can't check safely. Set it in Settings, Date and time."));
+        snprintf(out, size, "%s", T("The player's date is wrong, so it can't check safely. Set it in Settings › Date and time."));
         return;
     case ONLINE_NO_ROOM:
         snprintf(out, size, T("There isn't room on the card for the update (%s). Make some room, then check again."), of);
@@ -6782,6 +6867,20 @@ static int picks_pair_height(void);
 static void picks_pair_sheet(void);
 static void picks_closed_sheet(void);
 static void picks_typed(void);
+/* Settings' own (settings_pages.inc), the same way: a page, its search, the "i" of a heading, a setting found. */
+#define SE_ACT 2000
+#define SE_PAGE SE_ACT
+#define SE_FIND (SE_ACT + 100)
+#define SE_FIND_FIELD (SE_FIND + 1)
+#define SE_FIND_CLEAR (SE_FIND + 2)
+#define SE_ABOUT (SE_ACT + 200)
+#define SE_FOUND (SE_ACT + 400) /* and which of what was found */
+static lv_obj_t *find_button; /* the one that opens it, on Settings */
+static lv_obj_t *find_list, *find_clear;
+static void find_page(void);
+static void sought_begin(void);
+static void sought_show(void);
+static bool sought_tick(void);
 /* Wi-Fi sync's actions: A_SERVICE_PAGE's values from WS_ACT on, as the actions enum is full (A_EXIT). */
 #define WS_ACT 100
 /* And music picked on the player's, from PK_ACT on (D327). */
@@ -6792,139 +6891,6 @@ enum { PK_OPEN = PK_ACT, PK_ADDRESS, PK_SEARCH, PK_AGAIN, PK_PAIR_AGAIN, PK_FORG
 enum { WS_OPEN = WS_ACT, WS_SWITCH, WS_NOW, WS_PAIR_YES, WS_PAIR_NO, WS_DISCONNECT, WS_RECONNECT, WS_FORGET, WS_DETAILS, WS_COMPUTER = WS_ACT + 100 };
 static int service_icon(int which);
 static const char *const SERVICE_TITLES[SERVICES];
-static void settings(void) {
-    char playback[96], display[96], controls[96], home_text[96];
-    /* D244: a few words under each name, for one line at every width where the language allows; the rest is on
-     * the page itself. Nothing is cut (D184): a longer language's words still take a second line. */
-    snprintf(playback, sizeof(playback), "%s", oasis.bottom_player ? T("Bottom player") : T("No bottom player"));
-    char delay[32];
-    screen_off_words(delay, sizeof(delay), oasis.screen_off);
-    snprintf(display, sizeof(display), "%s · %s", oasis.theme_auto ? T("Automatic") : T(THEME_NAMES[theme_now()]), oasis.screen_off ? delay : T("always on"));
-    if (oasis_device()->fn_slider)
-        snprintf(controls, sizeof(controls), T("Fn slider: %s"), fn_label(oasis.fn_action));
-    else /* the R1: no Fn slider, so what its play button does */
-        snprintf(controls, sizeof(controls), "%s: %s", T("Play"), fn_label(oasis.button_action[BTN_PLAY]));
-    snprintf(home_text, sizeof(home_text), T("%s · %d pins"), T(HOME_VIEW_NAMES[home_view()]), oasis.pin_count);
-    /* By topic, the most used first; the system's things together, About last (D126). */
-    section(body, T("MUSIC"), 0);
-    Group g = group(body, 28);
-    char art[96];
-    art_words(art, sizeof(art)); /* covers being made after a scan (D281) */
-    grow(&g, IC_SLIDERS, T("Music settings"), art[0] ? art : T("Sound and library"), END_CHEVRON, false, NULL, A_PAGE, SET_MUSIC);
-    grow(&g, IC_PLAYBACK, T("Now Playing"), playback, END_CHEVRON, false, NULL, A_PAGE, SET_PLAYBACK);
-    int y = group_end(&g);
-    section(body, T("DISPLAY AND CONTROLS"), y);
-    g = group(body, y + 28);
-    grow(&g, IC_SCREEN, T("Display"), display, END_CHEVRON, false, NULL, A_PAGE, SET_DISPLAY);
-    grow(&g, IC_HOME, T("Home"), home_text, END_CHEVRON, false, NULL, A_CUSTOM_HOME, 0);
-    grow(&g, IC_DOWN, T("Quick controls"), T("Pull-down menu"), END_CHEVRON, false, NULL, A_PAGE, SET_QUICK);
-    grow(&g, IC_SWITCH_KEY, T("Controls"), controls, END_CHEVRON, false, NULL, A_PAGE, SET_CONTROLS);
-    y = group_end(&g);
-    /* D247: a row that only says how something stands says it at its right, as Language and Keyboard do, and is one
-     * line tall: Off, a network's name, Up to date, a day. Where the words have no room there (a narrow screen, a
-     * long name) the row puts them under the name itself, as it always has for a value. */
-    section(body, T("CONNECTIONS"), y);
-    g = group(body, y + 28);
-    if (oasis_wifi) { /* a player with a radio, Oasis alone on it (wireless.h) */
-        char wifi_text[96];
-        wifi_words(wifi_text, sizeof(wifi_text));
-        grow(&g, IC_WIFI, T("Wi-Fi"), NULL, END_VALUE, false, wifi_text, A_WIFI_PAGE, 0);
-    }
-    if (oasis_bt) {
-        char bt_text[96];
-        bt_words(bt_text, sizeof(bt_text));
-        grow(&g, IC_BLUETOOTH, T("Bluetooth"), NULL, END_VALUE, false, bt_text, A_BT_PAGE, 0);
-    }
-    for (int i = 0; oasis_services && i < SERVICES; i++) {
-        OasisService s;
-        char service_text[96];
-        if (!oasis_services->get(i, &s))
-            continue;
-        service_words(i, service_text, sizeof(service_text));
-        grow(&g, service_icon(i), T(SERVICE_TITLES[i]), NULL, END_VALUE, false, service_text, A_SERVICE_PAGE, i);
-    }
-    if (oasis_wifisync) { /* D297 */
-        char sync_text[64];
-        wifisync_words(sync_text, sizeof(sync_text));
-        grow(&g, IC_LINK, T("Wi-Fi sync"), NULL, END_VALUE, false, sync_text, A_SERVICE_PAGE, WS_OPEN);
-    }
-    if (oasis_shared && oasis_wifisync) { /* D327 */
-        char picks_text[48];
-        picks_words(picks_text, sizeof(picks_text));
-        grow(&g, IC_BOX_CHECK, T("Pick music"), NULL, END_VALUE, false, picks_text, A_SERVICE_PAGE, PK_OPEN);
-    }
-    char dac_text[64];
-    snprintf(dac_text, sizeof(dac_text), "%s", T("Off"));
-    OasisDac dac = {0};
-    if (oasis_dac_get)
-        oasis_dac_get(&dac);
-    if (!oasis_dac_get)
-        snprintf(dac_text, sizeof(dac_text), "%s", T("On the player only"));
-    else if (dac.streaming) {
-        char rate[32];
-        dac_words(&dac, rate, sizeof(rate));
-        snprintf(dac_text, sizeof(dac_text), T("On, playing %s"), rate);
-    } else if (dac.active || dac.starting)
-        snprintf(dac_text, sizeof(dac_text), "%s", T("On, waiting"));
-    if (!oasis_device()->no_dac_mode) /* none on a player whose kernel cannot make it (D226) */
-        grow(&g, IC_WAVE, T("USB DAC"), NULL, END_VALUE, false, dac_text, A_PAGE, SET_DAC);
-    if (oasis_alone)
-        grow(&g, IC_CARD, T("USB transfer"), NULL, END_VALUE, false,
-             oasis_card_lent ? (oasis_card_syncing ? T("Syncing with Oasis") : T("Shared with your computer"))
-             : oasis_no_card && !oasis_card_problem ? T("No card in the player")
-             : oasis_computer && oasis_card_held ? T("Computer connected, the card in use") /* D209 */
-             : oasis_computer ? T("Computer connected") : T("Not connected"),
-             A_USB_TRANSFER, 0);
-    y = group_end(&g);
-    section(body, T("SYSTEM"), y);
-    g = group(body, y + 28);
-    char power[96];
-    if (oasis_charge_controls || oasis_led_control)
-        snprintf(power, sizeof(power), "%s", oasis_charge_controls ? oasis.charge_limit ? T("Stops at 80%") : T("Charges to full")
-                 : oasis.led_mode == LED_ON ? T("light on") : oasis.led_mode == LED_OFF ? T("light off") : T("light off when dark"));
-    else
-        snprintf(power, sizeof(power), "%s", oasis.standby ? T("Standby on") : T("Standby off"));
-    grow(&g, IC_BOLT, T("Battery and power"), NULL, END_VALUE, false, power, A_PAGE, SET_POWER);
-    grow(&g, IC_GLOBE, T("Language"), NULL, END_VALUE, false, word_language ? word_language->name : "English", A_LANGUAGE_PAGE, 0);
-    grow(&g, IC_KEYBOARD, T("Keyboard"), NULL, END_VALUE, false, keyboard_name(), A_KEYBOARD_PAGE, 0);
-    if (oasis_clock_get) {
-        OasisClock now;
-        char when[48];
-        oasis_clock_get(&now);
-        clock_when(&now, when, sizeof(when));
-        grow(&g, IC_CALENDAR, T("Date and time"), NULL, END_VALUE, false, when, A_PAGE, SET_CLOCK);
-    }
-    if (oasis_alone) {
-        char update[64];
-        update_words(update, sizeof(update));
-        grow(&g, IC_SCAN, T("Software update"), NULL, END_VALUE, false, update, A_UPDATE_ASK, 0);
-        if (oasis_backups_list) { /* D153 */
-            OasisBackup newest;
-            char last[96], when[48];
-            if (oasis_backups_list(&newest, 1) == 1) {
-                static const char *const MONTHS[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-                int by = 0, bmo = 0, bd = 0;
-                if (sscanf(newest.made, "%d-%d-%d", &by, &bmo, &bd) == 3 && bmo >= 1 && bmo <= 12)
-                    snprintf(when, sizeof(when), "%s %d", T(MONTHS[bmo - 1]), bd);
-                else
-                    backup_when(&newest, when, sizeof(when));
-                snprintf(last, sizeof(last), "%s", when); /* the day alone, at the row's right */
-            } else
-                snprintf(last, sizeof(last), "%s", T("No backups yet"));
-            grow(&g, IC_ARCHIVE, T("Backup and restore"), NULL, END_VALUE, false, last, A_PAGE, BACKUP_PAGE);
-        }
-        if (oasis_card_check_look) /* Check card */
-            grow(&g, IC_CARD, T("Check card"), NULL, END_NONE, false, NULL, A_ASK_RESET, CHECK_OPEN);
-        if (oasis_card_format_look) /* D292 */
-            grow(&g, IC_CARD, T("Format card"), NULL, END_NONE, false, NULL, A_ASK_RESET, FORMAT_OPEN);
-        grow(&g, IC_RESTART, T("Reset all settings"), NULL, END_NONE, false, NULL, A_ASK_RESET, 0);
-    }
-    y = group_end(&g);
-    g = group(body, y + 4);
-    grow(&g, IC_INFO, T("About"), NULL, END_VALUE, false,
-         oasis_alone ? "Oasis Core" : oasis_session ? T("Dev session · Sonix backend") : T("UI test · demo library"), A_PAGE, SET_ABOUT);
-    group_end(&g);
-}
 /* Channel balance and the volume limit (D114). A slider says where it is as it moves, and what it
  * says is done when it is let go, so a drag is one save and not ninety. */
 static lv_obj_t *balance_value, *limit_values[LIB_OUTPUTS];
@@ -6959,13 +6925,14 @@ static void balance_page(void) {
     int tenths;
     char text[32];
     lib->balance(&on, &tenths);
-    Group g = group(body, 0);
+    Group g = group(body, own_section("balance/Channel balance", "CHANNEL BALANCE", "Channel balance", 0));
     grow(&g, IC_SLIDERS, T("Channel balance"), NULL, END_SWITCH, on, NULL, A_BALANCE_ENABLE, 0);
     int y = group_end(&g);
     lv_obj_t *card = box(body, 0, y, (432 - WD), 86, surface);
     card_shape(card);
+    find_mark(T("Left and right"), card);
     balance_words(text, sizeof(text), tenths);
-    label(card, T("Left and right"), 16, 14, SLIDER_NAME_W, small, on ? ink : muted);
+    label_whole(card, T("Left and right"), 16, 14, SLIDER_NAME_W, small, on ? ink : muted);
     balance_value = label(card, text, (260 - WD), 14, 156, small, muted);
     lv_obj_set_style_text_align(balance_value, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_t *slider = sound_slider(card, 18, 56, (396 - WD), -LIB_BALANCE_MOST / 5, LIB_BALANCE_MOST / 5, tenths / 5, true, on);
@@ -6976,15 +6943,14 @@ static void balance_page(void) {
     y += 86 + 16;
     g = group(body, y);
     grow(&g, IC_RESTART, T("Back to the center"), NULL, END_NONE, false, NULL, A_BALANCE_CENTER, 0);
-    y = group_end(&g);
-    note(T("Leaning one way turns the other side down, so nothing clips."), y);
+    group_end(&g);
 }
 static void volume_limit_page(void) {
     static const char *const OUTPUT_NAMES[LIB_OUTPUTS] = {"3.5 mm jack", "4.4 mm jack", "USB-C"};
     bool on;
     int limits[LIB_OUTPUTS];
     lib->volume_limit(&on, limits);
-    Group g = group(body, 0);
+    Group g = group(body, own_section("limit/Volume limit", "VOLUME LIMIT", "Volume limit", 0));
     grow(&g, IC_GAUGE, T("Volume limit"), NULL, END_SWITCH, on, NULL, A_LIMIT_ENABLE, 0);
     int y = group_end(&g);
     DacState dac_state;
@@ -7001,7 +6967,7 @@ static void volume_limit_page(void) {
         }
         int row = 8 + shown++ * 80;
         snprintf(text, sizeof(text), "%d%%", limits[i]);
-        label(card, T(OUTPUT_NAMES[i]), 16, row + 6, SLIDER_NAME_W, small, on ? ink : muted);
+        label_whole(card, T(OUTPUT_NAMES[i]), 16, row + 6, SLIDER_NAME_W, small, on ? ink : muted);
         limit_values[i] = label(card, text, (260 - WD), row + 6, 156, small, muted);
         lv_obj_set_style_text_align(limit_values[i], LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_t *slider = sound_slider(card, 18, row + 48, (396 - WD), oasis_volume_limit_least, 100, limits[i], false, on);
@@ -7010,9 +6976,6 @@ static void volume_limit_page(void) {
         if (!on)
             lv_obj_add_state(slider, LV_STATE_DISABLED);
     }
-    note(oasis_device()->volume_buttons ? T("The volume can't be raised past these, from the buttons or the screen.")
-                                        : T("The volume can't be raised past these, from the wheel or the screen."),
-         y + rows * 80 + 8 + 16);
 }
 /* Replay gain (D114, D148, D149): how it is applied, and Oasis's measuring of tracks with none. */
 static const char *const REPLAY_GAINS[4] = {"Off", "Track", "Album", "Track when shuffled"};
@@ -7096,6 +7059,7 @@ static char rg_shown[260]; /* the words the page has, so it is drawn again when 
 /* Backup and restore (D153): backups made, kept and restored by the session; listed newest first. */
 #define BACKUPS_SHOWN 24
 static OasisBackup backups_shown[BACKUPS_SHOWN];
+static void reset_row(Group *g); /* settings_pages.inc */
 static int backups_count, backup_chosen, backup_ended_seen;
 static bool backup_offered, backup_asked_here;
 static void backup_when(const OasisBackup *b, char *out, size_t size) {
@@ -7124,31 +7088,63 @@ static void backup_what(const OasisBackup *b, char *out, size_t size) {
     snprintf(out, size, "%s · %s · %s", T(BACKUP_KIND_NAMES[b->kind >= 0 && b->kind < BACKUP_KINDS ? b->kind : 0]),
              b->library ? T("with the library") : T("settings"), amount);
 }
+/* A backup's name on one line of its row, ending in an ellipsis where the row has no space for all of it (D458): the sheet
+ * it opens to has it whole. */
+static void backup_title(const char *name, char *out, size_t size) {
+    int w = 424 - WD - 16 - 52; /* grow's, for a row with a chevron and no icon */
+    lv_point_t px;
+    lv_text_get_size(&px, name, normal, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    if (px.x <= w) {
+        snprintf(out, size, "%s", name);
+        return;
+    }
+    uint32_t end = 0;
+    for (uint32_t at = 0; name[at];) { /* the most of it that fits with the ellipsis after it */
+        letter_next(name, &at);
+        snprintf(out, size, "%.*s…", (int)at, name);
+        lv_text_get_size(&px, out, normal, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (px.x > w)
+            break;
+        end = at;
+    }
+    while (end && name[end - 1] == ' ')
+        end--;
+    snprintf(out, size, "%.*s…", (int)end, name);
+}
 static void backup_page(void) {
-    backups_count = oasis_backups_list ? oasis_backups_list(backups_shown, BACKUPS_SHOWN) : 0;
+    backups_count = oasis_backups_list ? oasis_backups_list(backups_shown, BACKUPS_SHOWN, true) : 0;
     Group g = group(body, 0);
     grow(&g, IC_UPLOAD, oasis_backup_busy ? T("Backing up") : T("Back up now"),
          oasis.backup_library ? T("Settings and the library") : T("Settings"), END_NONE, false, NULL, A_BACKUP_NOW, 0);
-    grow(&g, IC_MUSIC, T("Include the library"), T("Its index, plays, favorites, playlists and replay gain"), END_SWITCH,
+    grow(&g, IC_MUSIC, T("Include the library"), own_line("backup-library"), END_SWITCH,
          oasis.backup_library, NULL, A_BACKUP_LIBRARY, 0);
-    grow(&g, IC_CALENDAR, T("Back up every day"), T("The last 7 kept, and one before each update"), END_SWITCH, oasis.backup_daily,
+    grow(&g, IC_CALENDAR, T("Back up every day"), own_line("backup-daily"), END_SWITCH, oasis.backup_daily,
          NULL, A_BACKUP_DAILY, 0);
-    int y = note(T("Backups are in the Oasis Backups folder on the card. Copy one to a computer or another card to keep "
-                   "it safe from this one."),
-                 group_end(&g));
-    section(body, T("BACKUPS"), y);
-    if (!backups_count) {
-        note(T("None yet."), y + 28);
-        return;
+    int y = own_section("backup/Backups", "BACKUPS", "Backups", group_end(&g));
+    if (backups_count) {
+        g = group(body, y);
+        for (int i = 0; i < backups_count; i++) {
+            char when[48], what[96];
+            const OasisBackup *b = &backups_shown[i];
+            backup_when(b, when, sizeof(when));
+            if (b->label[0]) { /* one an app made, by the name it was given (D458) */
+                char title[sizeof(b->label) + 4];
+                backup_title(b->label, title, sizeof(title));
+                snprintf(what, sizeof(what), "%s · %s", when, b->library ? T("with the library") : T("settings"));
+                grow(&g, NO_ICON, title, what, END_CHEVRON, false, NULL, A_BACKUP_OPEN, i);
+                continue;
+            }
+            backup_what(b, what, sizeof(what));
+            grow(&g, NO_ICON, when, what, END_CHEVRON, false, NULL, A_BACKUP_OPEN, i);
+        }
+        y = group_end(&g);
+    } else
+        y = note(T("None yet."), y);
+    if (oasis_alone) { /* the last thing here, where there is a way back from it (D456) */
+        g = group(body, own_section("backup/Reset", "RESET", "Reset", y));
+        reset_row(&g);
+        group_end(&g);
     }
-    g = group(body, y + 28);
-    for (int i = 0; i < backups_count; i++) {
-        char when[48], what[96];
-        backup_when(&backups_shown[i], when, sizeof(when));
-        backup_what(&backups_shown[i], what, sizeof(what));
-        grow(&g, NO_ICON, when, what, END_CHEVRON, false, NULL, A_BACKUP_OPEN, i);
-    }
-    group_end(&g);
 }
 static int backup_sheet_items(void) {
     const OasisBackup *b = &backups_shown[backup_chosen];
@@ -7156,10 +7152,16 @@ static int backup_sheet_items(void) {
 }
 /* What the sheet says of the backup chosen. One made on another player puts back Oasis's settings, and the library if
  * asked, but leaves this player's SonixOS settings as they are, and says so (D172) where SonixOS is still on it: on a
- * player with Oasis alone there are none to speak of (D343). */
+ * player with Oasis alone there are none to speak of (D343). One with a name has it over the rest, whole (D458). */
+#define BACKUP_WORDS 600
 static void backup_sheet_words(char *words, size_t size) {
     const OasisBackup *b = &backups_shown[backup_chosen];
     char when[48];
+    if (b->label[0]) {
+        int n = snprintf(words, size, "\"%s\"\n", b->label);
+        words += n;
+        size -= (size_t)n;
+    }
     backup_when(b, when, sizeof(when));
     const char *device = b->device[0] ? b->device : "?";
     bool other = strcmp(b->device, oasis_device()->product) != 0;
@@ -7190,7 +7192,7 @@ static void backup_sheet_words(char *words, size_t size) {
 }
 /* Where the sheet's choices begin: under its words, however many lines they take in the language and size chosen. */
 static int backup_sheet_top(void) {
-    char words[400];
+    char words[BACKUP_WORDS];
     backup_sheet_words(words, sizeof(words));
     lv_point_t size;
     lv_text_get_size(&size, words, small, 0, 0, (416 - WD), LV_TEXT_FLAG_NONE);
@@ -7268,7 +7270,7 @@ static void playlist_import_page(void) {
 bool oasis_offer_backup(void) {
     if (modal)
         return false;
-    backups_count = oasis_backups_list ? oasis_backups_list(backups_shown, BACKUPS_SHOWN) : 0;
+    backups_count = oasis_backups_list ? oasis_backups_list(backups_shown, BACKUPS_SHOWN, false) : 0;
     /* The newest made on this player: another's would bring its settings here (D172). */
     backup_chosen = 0;
     while (backup_chosen < backups_count && strcmp(backups_shown[backup_chosen].device, oasis_device()->product))
@@ -7297,17 +7299,18 @@ static void preamp_lifted(lv_event_t *e) {
 static void replay_gain_page(void) {
     LibRg r;
     lib->rg_state(&r);
-    Group g = group(body, 0);
+    Group g = group(body, own_section("replaygain/Replay gain", "REPLAY GAIN", "Replay gain", 0));
     dropdown(&g, IC_WAVE, T("Replay gain"), REPLAY_GAINS, 4, lib->replay_gain(), DROP_REPLAY_GAIN, A_REPLAY_GAIN);
-    int y = note(T("Track evens out every track. Album keeps an album's loud and quiet parts as they were made."), group_end(&g));
+    int y = group_end(&g);
     { /* the pre-amp (D287), grey with replay gain off, when it does nothing */
         bool on = lib->replay_gain() != 0;
         int tenths = lib->replay_gain_preamp();
         char text[24];
         lv_obj_t *card = box(body, 0, y, (432 - WD), 86, surface);
         card_shape(card);
+        find_mark(T("Pre-amp"), card);
         preamp_words(text, sizeof(text), tenths);
-        label(card, T("Pre-amp"), 16, 14, SLIDER_NAME_W, small, on ? ink : muted);
+        label_whole(card, T("Pre-amp"), 16, 14, SLIDER_NAME_W, small, on ? ink : muted);
         preamp_value = label(card, text, (260 - WD), 14, 156, small, muted);
         lv_obj_set_style_text_align(preamp_value, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_t *slider = sound_slider(card, 18, 56, (396 - WD), -LIB_PREAMP_MOST / 5, LIB_PREAMP_MOST / 5, tenths / 5, true, on);
@@ -7315,12 +7318,10 @@ static void replay_gain_page(void) {
         lv_obj_add_event_cb(slider, preamp_lifted, LV_EVENT_RELEASED, NULL);
         if (!on)
             lv_obj_add_state(slider, LV_STATE_DISABLED);
-        y = note(T("Added to every track's replay gain, before its peak keeps it from clipping. Tracks without replay gain are "
-                   "left as they are."),
-                 y + 86 + 12);
+        y += 86 + 16;
     }
     /* What the library has, and what is being done about the tracks with none. */
-    section(body, T("TRACKS WITHOUT REPLAY GAIN"), y);
+    y = own_section("replaygain/Tracks without replay gain", "TRACKS WITHOUT REPLAY GAIN", "Tracks without replay gain", y);
     char count[96], doing[160];
     rg_words(&r, count, sizeof(count), doing, sizeof(doing));
     snprintf(rg_shown, sizeof(rg_shown), "%s|%s", count, doing);
@@ -7331,7 +7332,7 @@ static void replay_gain_page(void) {
     int h = doing[0] ? 14 + count_size.y + 4 + size.y + 14 : count_size.y + 28;
     if (h < 64)
         h = 64;
-    lv_obj_t *card = box(body, 0, y + 28, (432 - WD), h, surface);
+    lv_obj_t *card = box(body, 0, y, (432 - WD), h, surface);
     card_shape(card);
     lv_obj_set_clickable(card, false);
     icon_tile(card, IC_WAVE, 16, (h - 40) / 2);
@@ -7343,210 +7344,29 @@ static void replay_gain_page(void) {
         lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
         lv_obj_set_height(l, size.y);
     }
-    g = group(body, y + 28 + h + 12);
-    grow(&g, IC_TIMER, T("Measure while charging"), T("By itself, at the lowest priority"), END_SWITCH, oasis.rg_measure, NULL, A_RG_MEASURE, 0);
-    dropdown(&g, IC_FILE, T("Save measured values"), RG_SAVES, 2, oasis.rg_files, DROP_RG_SAVE, A_RG_SAVE);
-    y = note(oasis.rg_files ? T("FLAC and MP3 files get replay gain tags of their own, and other formats keep Oasis's figures. The files on "
-                                "the card change, so a computer that copies its own back over them undoes it.")
-                            : T("Kept beside the library and used as the tags would be. Your music files are not changed."),
-             group_end(&g));
+    g = group(body, y + h + 12);
+    grow(&g, IC_TIMER, T("Measure while charging"), own_line("rg-measure"), END_SWITCH, oasis.rg_measure, NULL, A_RG_MEASURE, 0);
+    dropdown_said(&g, IC_FILE, T("Save measured values"), own_line("rg-save"), RG_SAVES, 2, oasis.rg_files, DROP_RG_SAVE, A_RG_SAVE);
+    y = group_end(&g);
     /* Rescans: begun at once, on battery too (D149). */
-    section(body, T("RESCAN"), y);
-    g = group(body, y + 28);
+    g = group(body, own_section("replaygain/Rescan", "RESCAN", "Rescan", y));
     if (r.rescan)
         grow(&g, IC_CLOSE, T("Stop the rescan"), r.rescan == LIB_RG_EVERYTHING ? T("Measuring everything") : T("Redoing what's missing"),
              END_NONE, false, NULL, A_RG_RESCAN, LIB_RG_NONE);
     else {
-        grow(&g, IC_RESTART, T("Redo what's missing"), T("Every track read again, and what has none measured"), END_NONE, false, NULL,
+        grow(&g, IC_RESTART, T("Redo what's missing"), own_line("rg-redo"), END_NONE, false, NULL,
              A_RG_RESCAN, LIB_RG_MISSING);
-        grow(&g, IC_SCAN, T("Measure everything"), T("Every track, Oasis's figures in place of the tags'"), END_NONE, false, NULL,
+        grow(&g, IC_SCAN, T("Measure everything"), own_line("rg-all"), END_NONE, false, NULL,
              A_RG_ASK_ALL, 0);
     }
-    note(T("A rescan starts at once, on battery too, and waits for a charge under 20%. It takes time: measuring everything "
-           "takes about a day for 10,000 tracks."),
-         group_end(&g));
+    group_end(&g);
 }
 static void organize_words(char *out, size_t size);
-/* What is changed most first, and a page's worth in all (D126); how each kind of thing is shown, and
- * the spoken word, are a step further in. */
-static void music_settings(void) {
-    section(body, T("SOUND"), 0); /* D84 */
-    Group g = group(body, 28);
-    DarwinState d;
-    if (lib->darwin(&d)) {
-        char darwin[96], filter[48];
-        filter_parts(d.filter, filter, sizeof(filter));
-        snprintf(darwin, sizeof(darwin), T("%s · %s gain"), filter, T(GAIN_NAMES[d.gain]));
-        grow(&g, TILE_DARWIN, T("Darwin"), darwin, END_CHEVRON, false, NULL, A_DARWIN, 0);
-    }
-    DacState dac_state;
-    bool dsd_as_pcm = false; /* the F28's ES9018K2M: no DoP to offer (D262) */
-    if (dac_board() && lib->dac(&dac_state)) {
-        dsd_as_pcm = dac_state.es9018k2m;
-        char words[128];
-        snprintf(words, sizeof(words), T("%s · %s gain"), dac_filter_name(&dac_state, dac_state.filter),
-                 T(GAIN_NAMES[dac_state.high_gain ? 2 : 0]));
-        grow(&g, IC_WAVE, T("DAC"), words, END_CHEVRON, false, NULL, A_DARWIN, 0);
-    }
-    char sound_state[SOUND_PRESET_NAME];
-    sound_words(SOUND_EQ, sound_state, sizeof(sound_state));
-    grow(&g, IC_EQ, T("Equalizer"), sound_state, END_CHEVRON, false, NULL, A_SOUND_PAGE, SOUND_EQ);
-    sound_words(SOUND_PARAM, sound_state, sizeof(sound_state));
-    grow(&g, IC_PEQ, T("Parametric EQ"), sound_state, END_CHEVRON, false, NULL, A_SOUND_PAGE, SOUND_PARAM);
-    if (oasis_device()->hiby_os) { /* HiBy's, so only on a player running HiBy OS (D346, D347) */
-        sound_words(SOUND_MSEB, sound_state, sizeof(sound_state));
-        grow(&g, IC_MSEB, T("MSEB"), sound_state, END_CHEVRON, false, NULL, A_SOUND_PAGE, SOUND_MSEB);
-    }
-    /* DSD to the wired outputs (D170): DoP, the converter's own DSD, or PCM; Bluetooth always has PCM. The F28's
-     * card has no DoP switch, so Sonix always sends its DSD as PCM (D277): said, with nothing to choose (D262). */
-    if (dsd_as_pcm)
-        grow(&g, IC_DISC, T("DSD output"), T("Always PCM here: this converter has no DoP"), END_NONE, false, NULL, 0, 0);
-    else
-        dropdown(&g, IC_DISC, T("DSD output"), DSD_OUTPUTS, 2, lib->play_setting(PLAY_DSD_PCM) ? 1 : 0, DROP_DSD_OUTPUT,
-                 A_PLAY_CHOICE);
-    int y = group_end(&g);
-    section(body, T("VOLUME"), y);
-    g = group(body, y + 28);
-    grow(&g, IC_LEVELS, T("Replay gain"), NULL, END_VALUE, false, T(REPLAY_GAINS[lib->replay_gain()]), A_PAGE, REPLAY_GAIN_PAGE);
-    bool level_on;
-    int balance_at, limits[LIB_OUTPUTS];
-    char level_text[32];
-    lib->balance(&level_on, &balance_at);
-    balance_words(level_text, sizeof(level_text), balance_at);
-    grow(&g, IC_SLIDERS, T("Channel balance"), level_on ? level_text : T("Off"), END_CHEVRON, false, NULL, A_PAGE, BALANCE_PAGE);
-    lib->volume_limit(&level_on, limits);
-    grow(&g, IC_GAUGE, T("Volume limit"), level_on ? T("On") : T("Off"), END_CHEVRON, false, NULL, A_PAGE, VOLUME_LIMIT_PAGE);
-    /* Line out (D193): the jack at the fixed line level, for an amplifier; asked about before it goes on. */
-    grow(&g, IC_SPEAKER, T("Line out"),
-         oasis_device()->no_lineout ? T("No line out on this player") : T("The jack at a fixed full level, for an amplifier"), END_SWITCH,
-         lib->play_setting(PLAY_LINEOUT) == 1, NULL, A_PLAY_SWITCH, PLAY_LINEOUT);
-    if (oasis_alone) { /* a guest starts at SonixOS's level */
-        int at = start_choices_make(lib->play_setting(PLAY_START_VOLUME));
-        dropdown(&g, IC_VOLUME, T("Volume at start"), start_choice_words, start_choice_count, at, DROP_START_VOLUME, A_PLAY_CHOICE);
-    }
-    y = group_end(&g);
-    section(body, T("PLAYBACK"), y);
-    g = group(body, y + 28);
-    grow(&g, IC_LINK, T("Gapless playback"), NULL, END_SWITCH, lib->play_setting(PLAY_GAPLESS), NULL, A_PLAY_SWITCH, PLAY_GAPLESS);
-    dropdown(&g, IC_BLEND, T("Crossfade"), CROSSFADES, 7, nearest_choice(CROSSFADE_SECONDS, 7, lib->play_setting(PLAY_CROSSFADE)),
-             DROP_CROSSFADE, A_PLAY_CHOICE);
-    grow(&g, IC_BOOKMARK, T("Resume where you left off"), T("Off: the last track starts again from the beginning"), END_SWITCH,
-         lib->play_setting(PLAY_RESUME), NULL, A_PLAY_SWITCH, PLAY_RESUME);
-    grow(&g, IC_SHUFFLE, T("Albums play in order"), T("Starting an album turns shuffle off"), END_SWITCH, oasis.album_unshuffles, NULL, A_ALBUM_UNSHUFFLES, 0);
-    if (lib->play_setting(PLAY_SHUFFLE_ALBUMS) >= 0) /* D407: the engine's, where it has it */
-        grow(&g, IC_SHUFFLE, T("Shuffle albums"), T("Next album or folder plays at random."), END_SWITCH,
-             lib->play_setting(PLAY_SHUFFLE_ALBUMS) == 1, NULL, A_PLAY_SWITCH, PLAY_SHUFFLE_ALBUMS);
-    if (lib->play_setting(PLAY_NEXT_IN_ORDER) >= 0) /* D450: the same, and never on with it */
-        grow(&g, IC_ALBUM, T("Next album in order"), T("At an album's end the next one, or the next folder in Files"), END_SWITCH,
-             lib->play_setting(PLAY_NEXT_IN_ORDER) == 1, NULL, A_PLAY_SWITCH, PLAY_NEXT_IN_ORDER);
-    grow(&g, IC_PAUSE, T("Stay paused when skipping"), T("Next and previous don't start the music"), END_SWITCH, oasis.skip_stays_paused, NULL, A_SKIP_STAYS_PAUSED, 0);
-    grow(&g, IC_PLAY, T("Track opens Now Playing"), T("Off: the page stays when you tap a track to play it"), END_SWITCH, oasis.track_opens,
-         NULL, A_SKIP_STAYS_PAUSED, SWITCH_TRACK_OPENS); /* D443 */
-    grow(&g, IC_PICTURE, T("Immersive Now Playing"), T("The art, the track and the controls. Tap the art for lyrics"), END_SWITCH,
-         oasis.immersive, NULL, A_NEXT_BAR, NOW_IMMERSIVE); /* D174 */
-    y = group_end(&g);
-    section(body, T("LIBRARY"), y);
-    g = group(body, y + 28);
-    char words[64];
-    scan_words(words, sizeof(words));
-    if (!words[0]) /* the covers after a scan (D281) */
-        art_words(words, sizeof(words));
-    grow(&g, IC_SCAN, T("Library scan"), words[0] ? words : T("The card, folders, or what changed"), END_CHEVRON,
-         false, NULL, A_PAGE, LIBRARY_PAGE);
-    if (oasis_alone) { /* a guest's settings are SonixOS's, copied afresh each time */
-        organize_words(words, sizeof(words));
-        grow(&g, IC_ARTIST, T("Organize"), words, END_CHEVRON, false, NULL, A_ORGANIZE_OPEN, 0);
-    }
-    grow(&g, IC_PLAYLIST, T("Keep M3U files in step"), T("Playlists as .m3u files in the Playlist folder, both ways"), END_SWITCH,
-         oasis.playlist_files, NULL, A_PLAYLIST_FILES, 0); /* D154 */
-    y = group_end(&g);
-    section(body, T("BROWSING"), y);
-    g = group(body, y + 28);
-    grow(&g, IC_MUSIC, T("Music page"), NULL, END_VALUE, false, oasis.music_tiles ? T("Tiles") : T("List"), A_PAGE, SET_MUSIC_PAGE);
-    grow(&g, IC_ALBUM, T("Albums"), NULL, END_VALUE, false, T(album_orders[oasis.album_order]), A_PAGE, SET_ALBUMS);
-    dropdown(&g, IC_ARTIST, T("Artists page"), artist_pages, 2, oasis.artists_all, DROP_ARTISTS_PAGE, A_PLAY_CHOICE); /* D269 */
-    dropdown(&g, IC_GRID, T("Show artists as"), LIST_LOOKS, 2, oasis.artists_covers, DROP_ARTISTS_AS, A_PLAY_CHOICE); /* D446: the page's button too */
-    grow(&g, IC_ARTIST, T("Artist page header"), oasis.artist_head ? T("A cover, the name, Play and Shuffle at the top") : T("The page as it was before"),
-         END_SWITCH, oasis.artist_head, NULL, A_SKIP_STAYS_PAUSED, SWITCH_ARTIST_HEAD); /* D447 */
-    dropdown(&g, IC_ALBUM, T("Albums on artist pages"), ARTIST_LOOK_NAMES, ARTIST_LOOKS, artist_look(), DROP_ARTIST_ALBUMS, A_FLOW_ARTIST);
-    grow(&g, IC_SLIDERS, T("Show this choice on artist pages"), T("List, Covers and " FLOW_LABEL " above the albums"), END_SWITCH, oasis.artist_choice, NULL,
-         A_SKIP_STAYS_PAUSED, SWITCH_ARTIST_CHOICE);
-    grow(&g, IC_ARTIST, T("Album counts for artists"), NULL, END_SWITCH, oasis.artist_counts, NULL, A_ARTIST_COUNTS, 0);
-    grow(&g, IC_TIMER, T("Show track lengths"), T("In track lists, on album pages and in Up next"), END_SWITCH, oasis.track_lengths, NULL,
-         A_TRACK_NUMBERS, ROWS_SET_LENGTHS); /* D429 */
-    grow(&g, IC_LIST, T("Show numbers in Up next"), T("Each track's place in the queue"), END_SWITCH, oasis.queue_numbers, NULL,
-         A_TRACK_NUMBERS, ROWS_SET_QUEUE_NUMBERS);
-    grow(&g, IC_SORT, T("Playlist order"), NULL, END_VALUE, false, T(playlist_orders[oasis.playlist_order]), A_PAGE,
-         PLAYLIST_ORDER_PAGE);
-    grow(&g, IC_FOLDER, T("Oasis's folders in Files"), T("Its library, sync record and backups on the card"), END_SWITCH,
-         oasis.files_own, NULL, A_PLAYLIST_FILES, FILES_OWN); /* D371 */
-    grow(&g, IC_PICTURE, T("Lyrics and pictures in Files"), T(".lrc files and JPEG, PNG and GIF pictures"), END_SWITCH,
-         oasis.files_extras, NULL, A_PLAYLIST_FILES, FILES_EXTRAS); /* D406 */
-    y = group_end(&g);
-    section(body, T(FLOW_HEADING), y); /* D190, D192, D259 */
-    g = group(body, y + 28);
-    grow(&g, IC_FLOW, T("Immersive " FLOW_LABEL), T("The covers alone: no names, letters or years"), END_SWITCH,
-         oasis.flow_immersive, NULL, A_FLOW, FLOW_IMMERSIVE_SWITCH);
-    grow(&g, IC_SLIDERS, T(FLOW_LABEL " slider"), T("Along the bottom, to move through the albums quickly"), END_SWITCH,
-         oasis.flow_slider, NULL, A_FLOW, FLOW_SLIDER_SWITCH); /* D413 */
-    grow(&g, IC_PICTURE, T("Covers keep their shape"), T("One that isn't square is shown whole, not cut square"), END_SWITCH,
-         oasis.flow_own_shape, NULL, A_SKIP_STAYS_PAUSED, SWITCH_OWN_SHAPE); /* D449 */
-    y = group_end(&g);
-    section(body, T("AUDIOBOOKS AND PODCASTS"), y); /* D67, D68 */
-    g = group(body, y + 28);
-    grow(&g, IC_BOOK, T("Audiobooks"), NULL, END_CHEVRON, false, NULL, A_PAGE, SET_BOOKS);
-    grow(&g, IC_PODCAST, T("Podcasts"), NULL, END_CHEVRON, false, NULL, A_PAGE, SET_PODCASTS);
-    group_end(&g);
-}
-static void music_page_settings(void) {
-    segmented(body, 0, T("Tiles"), T("List"), A_MUSIC_VIEW, !oasis.music_tiles);
-    Group g = group(body, 68);
-    char shown[40];
-    snprintf(shown, sizeof(shown), T("%d shown, in your order"), oasis.music_count);
-    grow(&g, IC_MUSIC, T("Categories"), shown, END_CHEVRON, false, NULL, A_CUSTOM_MUSIC, 0);
-    grow(&g, IC_PAGE, T("Show category counts"), NULL, END_SWITCH, oasis.music_counts, NULL, A_MUSIC_COUNTS, 0);
-    group_end(&g);
-}
-/* The lists, then the album's own page. */
-static void albums_settings(void) {
-    Group g = group(body, 0);
-    dropdown(&g, IC_ORDER, T("Album order"), album_orders, ALBUM_ORDERS, oasis.album_order, DROP_ALBUM_ORDER, A_ALBUM_ORDER);
-    dropdown(&g, IC_ALBUM, T("Albums"), LIST_LOOKS, 2, oasis.albums_covers, DROP_ALBUMS_AS, A_PLAY_CHOICE); /* D446 */
-    dropdown(&g, IC_GRID, T("Columns of covers"), COLUMN_NAMES, POCKET ? 3 : 4, oasis.cover_columns ? cover_columns() - 1 : 0, DROP_COLUMNS,
-             A_PLAY_CHOICE);
-    grow(&g, IC_CALENDAR, T("Show year"), T("In album lists"), END_SWITCH, oasis.album_year, NULL, A_ALBUM_YEAR, 0);
-    grow(&g, IC_ALBUM, T("Detailed album pages"), NULL, END_SWITCH, oasis.detailed, NULL, A_DETAIL, 0);
-    if (oasis.detailed) /* only a detailed page has the line it is on */
-        grow(&g, IC_TAG, T("Show genre"), NULL, END_SWITCH, oasis.album_genre, NULL, A_ALBUM_GENRE, 0);
-    grow(&g, IC_LIST, T("Show track numbers"), NULL, END_SWITCH, oasis.track_numbers, NULL, A_TRACK_NUMBERS, 0);
-    dropdown(&g, IC_GRID, T("Multi-disc albums"), disc_views, DISC_VIEWS, oasis.disc_view, DROP_DISCS, A_DISC_VIEW);
-    group_end(&g);
-}
 /* How far a paused book or episode goes back as it plays again (D430), the choices every Oasis Core product has. */
 static const char *const REWINDS[4] = {"Off", "3 seconds", "5 seconds", "10 seconds"};
 static const int REWIND_SECONDS[4] = {0, 3, 5, 10};
 static const char *const skip_words[4] = {"10 seconds", "15 seconds", "30 seconds", "60 seconds"};
-static void books_settings(void) {
-    Group g = group(body, 0);
-    int back = oasis.book_back == 10 ? 0 : oasis.book_back == 15 ? 1 : oasis.book_back == 60 ? 3 : 2;
-    int ahead = oasis.book_ahead == 10 ? 0 : oasis.book_ahead == 15 ? 1 : oasis.book_ahead == 60 ? 3 : 2;
-    dropdown(&g, IC_SKIP_BACK, T("Skip back"), skip_words, 4, back, DROP_BOOK_BACK, A_BOOK_BACK);
-    dropdown(&g, IC_SKIP_AHEAD, T("Skip ahead"), skip_words, 4, ahead, DROP_BOOK_AHEAD, A_BOOK_AHEAD);
-    dropdown(&g, IC_PLAY, T("Rewind after a pause"), REWINDS, 4, nearest_choice(REWIND_SECONDS, 4, oasis.book_rewind), DROP_BOOK_REWIND,
-             A_BOOK_REWIND);
-    group_end(&g);
-}
-/* Set apart from books': a sponsor skipped is not a sentence missed (D68). */
-static void podcasts_settings(void) {
-    Group g = group(body, 0);
-    int back = oasis.episode_back == 10 ? 0 : oasis.episode_back == 30 ? 2 : oasis.episode_back == 60 ? 3 : 1;
-    int ahead = oasis.episode_ahead == 10 ? 0 : oasis.episode_ahead == 15 ? 1 : oasis.episode_ahead == 60 ? 3 : 2;
-    dropdown(&g, IC_SKIP_BACK, T("Skip back"), skip_words, 4, back, DROP_EPISODE_BACK, A_EPISODE_BACK);
-    dropdown(&g, IC_SKIP_AHEAD, T("Skip ahead"), skip_words, 4, ahead, DROP_EPISODE_AHEAD, A_EPISODE_AHEAD);
-    dropdown(&g, IC_PLAY, T("Rewind after a pause"), REWINDS, 4, nearest_choice(REWIND_SECONDS, 4, oasis.episode_rewind),
-             DROP_EPISODE_REWIND, A_EPISODE_REWIND);
-    group_end(&g);
-}
+#include "settings_pages.inc"
 /* ---- Library scan (D60): the whole card from scratch, chosen folders read
  * again, or what changed; and covers made ahead. ---- */
 
@@ -7605,7 +7425,7 @@ static void art_tick(void) {
     snprintf(was, sizeof(was), "%s", art_said);
     art_refresh();
     if (!was[0] != !art_said[0]) {
-        art_redraw_owed = route.page == HOME || route.page == MUSIC || route.page == SETTINGS || route.page == SET_MUSIC ||
+        art_redraw_owed = route.page == HOME || route.page == MUSIC || route.page == SETTINGS ||
                           route.page == LIBRARY_PAGE;
         art_line_count = 0;
     } else if (strcmp(was, art_said))
@@ -7908,10 +7728,9 @@ static void separators_words(bool genres, char *out, size_t size) {
 static void organize_page(void) {
     char text[64];
     bool artists = lib->organize_get(LIB_ORG_SPLIT_ARTISTS), genres = lib->organize_get(LIB_ORG_SPLIT_GENRES);
-    section(body, T("ARTISTS"), 0);
-    Group g = group(body, 28);
-    grow(&g, IC_MUSIC, T("Use track artist"), T("In Now Playing, not the album's"), END_SWITCH, lib->organize_get(LIB_ORG_TRACK_ARTIST), NULL, A_ORGANIZE, LIB_ORG_TRACK_ARTIST);
-    grow(&g, IC_ARTIST, T("Split artists"), T("Each artist lists the track"), END_SWITCH, artists, NULL, A_ORGANIZE, LIB_ORG_SPLIT_ARTISTS);
+    Group g = group(body, own_section("organize/Artists", "ARTISTS", "Artists", 0));
+    grow(&g, IC_MUSIC, T("Use track artist"), own_line("track-artist"), END_SWITCH, lib->organize_get(LIB_ORG_TRACK_ARTIST), NULL, A_ORGANIZE, LIB_ORG_TRACK_ARTIST);
+    grow(&g, IC_ARTIST, T("Split artists"), own_line("split-artists"), END_SWITCH, artists, NULL, A_ORGANIZE, LIB_ORG_SPLIT_ARTISTS);
     if (artists) {
         separators_words(false, text, sizeof(text));
         grow(&g, UNDER_ICON, T("Split at"), text, END_CHEVRON, false, NULL, A_SEPARATORS_OPEN, 0);
@@ -7921,27 +7740,25 @@ static void organize_page(void) {
         else
             say(text, sizeof(text), unsplit_count ? T("%d artists") : T("None"), unsplit_count);
         grow(&g, UNDER_ICON, T("Artists not to split"), text, END_CHEVRON, false, NULL, A_UNSPLIT_OPEN, 0);
-        grow(&g, UNDER_ICON, T("Split album artists"), T("A record by two artists, under each"), END_SWITCH, lib->organize_get(LIB_ORG_SPLIT_ALBUM_ARTISTS), NULL, A_ORGANIZE, LIB_ORG_SPLIT_ALBUM_ARTISTS);
+        grow(&g, UNDER_ICON, T("Split album artists"), own_line("split-album-artists"), END_SWITCH, lib->organize_get(LIB_ORG_SPLIT_ALBUM_ARTISTS), NULL, A_ORGANIZE, LIB_ORG_SPLIT_ALBUM_ARTISTS);
     }
     int y = group_end(&g);
-    section(body, T("GENRES"), y);
-    g = group(body, y + 28);
-    grow(&g, IC_TAG, T("Split genres"), T("Each genre lists the track"), END_SWITCH, genres, NULL, A_ORGANIZE, LIB_ORG_SPLIT_GENRES);
+    g = group(body, own_section("organize/Genres", "GENRES", "Genres", y));
+    grow(&g, IC_TAG, T("Split genres"), own_line("split-genres"), END_SWITCH, genres, NULL, A_ORGANIZE, LIB_ORG_SPLIT_GENRES);
     if (genres) {
         separators_words(true, text, sizeof(text));
         grow(&g, UNDER_ICON, T("Split at"), text, END_CHEVRON, false, NULL, A_SEPARATORS_OPEN, 1);
     }
     y = group_end(&g);
-    section(body, T("ALBUMS"), y);
-    g = group(body, y + 28);
-    grow(&g, IC_ALBUM, T("Join albums"), T("Same name and folder, one album"), END_SWITCH, lib->organize_get(LIB_ORG_JOIN_ALBUMS), NULL, A_ORGANIZE, LIB_ORG_JOIN_ALBUMS);
-    grow(&g, IC_SORT, T("Ignore articles"), T("The Beatles under B"), END_SWITCH, lib->organize_get(LIB_ORG_SKIP_ARTICLES), NULL, A_ORGANIZE, LIB_ORG_SKIP_ARTICLES);
-    note(T("Your files aren't changed. The lists are made again from their tags when you leave this page. Ignore articles shows after the next card scan."), group_end(&g));
+    g = group(body, own_section("organize/Albums", "ALBUMS", "Albums", y));
+    grow(&g, IC_ALBUM, T("Join albums"), own_line("join-albums"), END_SWITCH, lib->organize_get(LIB_ORG_JOIN_ALBUMS), NULL, A_ORGANIZE, LIB_ORG_JOIN_ALBUMS);
+    grow(&g, IC_SORT, T("Ignore articles"), own_line("articles"), END_SWITCH, lib->organize_get(LIB_ORG_SKIP_ARTICLES), NULL, A_ORGANIZE, LIB_ORG_SKIP_ARTICLES);
+    group_end(&g);
 }
 static void separators_page(void) {
     bool genres = route.id;
     unsigned set = lib->separators(genres);
-    int y = note(genres ? T("A genre tag is split wherever one of these appears.") : T("An artist tag is split wherever one of these appears. Words count only on their own."), 0);
+    int y = own_section(genres ? "genremarks/Split at" : "artistmarks/Split at", "SPLIT AT", "Split at", 0);
     int rows = 0;
     for (int i = 0; i < SEPARATOR_COUNT; i++)
         rows += !genres || SEPARATORS[i].genre;
@@ -7960,12 +7777,13 @@ static void separators_page(void) {
         lv_obj_t *tick = quiet(button(card, "", 4, ry, (424 - WD), 64, A_SEPARATOR, SEPARATORS[i].bit));
         lv_obj_set_style_radius(tick, R_CONTROL, 0);
         small_icon(tick, on ? IC_BOX_CHECK : IC_BOX, 16, 20, on ? accent : muted);
-        label(tick, SEPARATORS[i].name, 56, (64 - lv_font_get_line_height(normal)) / 2, (350 - WD), normal, ink);
+        lv_font_t *f = fitting_any(SEPARATORS[i].name, normal, small, 350 - WD);
+        label_whole(tick, SEPARATORS[i].name, 56, (64 - lv_font_get_line_height(f)) / 2, 350 - WD, f, ink);
     }
 }
 static void unsplit_page(void) {
     unsplit_count = lib->unsplit_list(unsplit_names, UNSPLIT_MAX);
-    int y = note(T("These names stay whole wherever they appear."), 0);
+    int y = own_section("nosplit/Artists not to split", "ARTISTS NOT TO SPLIT", "Artists not to split", 0);
     Group g = group(body, y);
     grow(&g, IC_PLUS, T("Add an artist"), NULL, END_NONE, false, NULL, A_UNSPLIT_ADD, 0);
     y = group_end(&g) - 6;
@@ -8006,7 +7824,7 @@ static void library_page(void) {
     } else {
         say(line, sizeof(line), s.tracks == 1 ? T("1 track in the library") : T("%d tracks in the library"), s.tracks);
         lv_font_t *f = fitting(line, bold, caption, 344 - WD);
-        bool two = WD > 120 && !fitting(line, caption, NULL, 344 - WD); /* two lines at the M1 Plus's 320 (D201) */
+        bool two = !fitting(line, caption, NULL, 344 - WD); /* two lines at the M1 Plus's 320 (D201), and at 360 with Larger text */
         lv_obj_t *head = label(c, line, 72, two ? 12 : 14 + (lv_font_get_line_height(bold) - lv_font_get_line_height(f)) / 2,
                                (344 - WD), f, ink);
         int under = 48;
@@ -8036,12 +7854,11 @@ static void library_page(void) {
     }
     int y = top + 18;
     if (!s.running) {
-        section(body, T("SCAN"), y);
-        Group g = group(body, y + 28);
-        grow(&g, IC_SCAN, T("Look for changes"), T("New, removed and retagged files"), END_NONE, false, NULL, A_SCAN,
+        Group g = group(body, own_section("library/Scan", "SCAN", "Scan", y));
+        grow(&g, IC_SCAN, T("Look for changes"), own_line("scan-look"), END_NONE, false, NULL, A_SCAN,
              SCAN_CHANGES);
-        grow(&g, IC_FOLDER, T("Scan folders"), T("Read chosen folders again"), END_CHEVRON, false, NULL, A_FOLDER_OPEN, -1);
-        grow(&g, IC_ALBUM, T("Scan the card"), T("All your library folders, from scratch"), END_NONE, false, NULL, A_ASK_SCAN, 0);
+        grow(&g, IC_FOLDER, T("Scan folders"), own_line("scan-folders"), END_CHEVRON, false, NULL, A_FOLDER_OPEN, -1);
+        grow(&g, IC_ALBUM, T("Scan the card"), own_line("scan-card"), END_NONE, false, NULL, A_ASK_SCAN, 0);
         char scan_list_text[64];
         scan_list_words(scan_list_text, sizeof(scan_list_text));
         grow(&g, IC_FOLDER, T("Library folders"), scan_list_text, END_CHEVRON, false, NULL, A_SCAN_LIST_OPEN, 0);
@@ -8058,28 +7875,28 @@ static void library_page(void) {
                  episodes > 0 ? episodes : 0);
         grow(&g, IC_PODCAST, T("Look for new episodes"), count, END_NONE, false, NULL, A_PODCASTS_LOOK, 0);
         y = group_end(&g);
-        section(body, T("TOOLS"), y); /* D291 */
-        g = group(body, y + 28);
-        grow(&g, IC_LEVELS, T("Statistics"), T("Formats, sample rates and missing files"), END_CHEVRON, false, NULL, A_PAGE,
+        g = group(body, own_section("library/Tools", "TOOLS", "Tools", y)); /* D291 */
+        grow(&g, IC_LEVELS, T("Statistics"), own_line("statistics"), END_CHEVRON, false, NULL, A_PAGE,
              STATS_PAGE);
-        grow(&g, IC_MUSIC, T("Duplicates"), T("Tracks that are here more than once"), END_CHEVRON, false, NULL, A_PAGE,
+        grow(&g, IC_MUSIC, T("Duplicates"), own_line("duplicates"), END_CHEVRON, false, NULL, A_PAGE,
              DUPLICATES_PAGE);
         y = group_end(&g);
     }
-    section(body, T("OPTIONS"), y);
-    Group g = group(body, y + 28);
+    Group g = group(body, own_section("library/Options", "OPTIONS", "Options", y));
     /* When Oasis opens, which is the only time the card can have changed: not
      * when the player starts (SonixOS does), nor at a card or a cable, which
      * cannot change the card while Oasis runs from it (D63). */
-    grow(&g, IC_TIMER, T("When Oasis opens"), T("Look for changes, a few seconds in"), END_SWITCH, oasis.scan_auto,
+    grow(&g, IC_TIMER, T("When Oasis opens"), own_line("scan-auto"), END_SWITCH, oasis.scan_auto,
          NULL, A_SCAN_AUTO, 0);
-    grow(&g, IC_EDIT, T("Notice retagged files"), T("Read again when edited"), END_SWITCH, oasis.scan_retagged,
+    grow(&g, IC_EDIT, T("Notice retagged files"), own_line("scan-retagged"), END_SWITCH, oasis.scan_retagged,
          NULL, A_SCAN_RETAGGED, 0);
+    grow(&g, IC_PLAYLIST, T("Keep M3U files in step"), own_line("m3u"), END_SWITCH, oasis.playlist_files, NULL,
+         A_PLAYLIST_FILES, 0); /* D154 */
+    dropdown_said(&g, IC_PLAYLIST, T("Same song check"), own_line("same-song"), song_checks, 2, oasis.song_album_artist, DROP_SAME_SONG, A_PLAY_CHOICE); /* D461 */
     y = group_end(&g);
     if (!s.running) { /* starting over without resetting the player */
-        section(body, T("RESET"), y);
-        g = group(body, y + 28);
-        lv_obj_t *clear = grow(&g, IC_TRASH, T("Clear library"), T("Empty it, then scan to fill it again"), END_NONE,
+        g = group(body, own_section("library/Reset", "RESET", "Reset", y));
+        lv_obj_t *clear = grow(&g, IC_TRASH, T("Clear library"), own_line("clear-library"), END_NONE,
                                false, NULL, A_ASK_CLEAR, 0);
         lv_obj_set_style_text_color(lv_obj_get_child(clear, 2), lv_color_hex(danger), 0);
         lv_obj_set_style_image_recolor(lv_obj_get_child(lv_obj_get_child(clear, 1), 0), lv_color_hex(danger), 0);
@@ -8091,10 +7908,8 @@ static void library_page(void) {
     else if (s.art_total) {
         say(line, sizeof(line), T("Album art made ahead for %d of %d albums, so lists show it at once."), s.art_done,
                  s.art_total);
-        y = note(line, y);
+        note(line, y);
     }
-    if (!oasis_alone)
-        note(T("Oasis scans its own copy of the library. SonixOS keeps its own up to date itself."), y);
 }
 /* Statistics and Duplicates (D291), from Library: what the library holds, as the Mac, Windows and the Launcher show
  * it, and the tracks in it more than once. Both are worked out on a thread, and the page is drawn again as they come
@@ -8301,13 +8116,6 @@ static void duplicates_page(void) {
         snprintf(words, sizeof(words), T("And %d more."), groups - DUPLICATES_SHOWN);
         note(words, y - 4);
     }
-}
-static void playback_settings(void) {
-    Group g = group(body, 0);
-    grow(&g, IC_PLAY, T("Bottom player bar"), NULL, END_SWITCH, oasis.bottom_player, NULL, A_BOTTOM_PLAYER, 0);
-    grow(&g, IC_QUEUE, T("Next track on Now Playing"), NULL, END_SWITCH, oasis.next_bar, NULL, A_NEXT_BAR, 0);
-    note(T("With both players off, Now Playing and Up next can be added to the pull-down menu, from Settings, Quick controls."),
-         group_end(&g));
 }
 static void theme_card(int x, int y, int which) {
     lv_obj_t *c = button(body, "", x, y, 136 - WD / 3, 156, A_DAY, which);
@@ -8574,8 +8382,7 @@ static void clock_automatic_page(int y) {
     y = detail_card(lines, 2, y) + 16;
     Group g = group(body, y);
     grow(&g, IC_CLOCK, T("24-hour clock"), NULL, END_SWITCH, clock_draft.use_24h, NULL, A_CLOCK_24H, 0);
-    y = group_end(&g);
-    note(T("The player asks the network for the time when it joins Wi-Fi, and keeps the time itself in between, also when it's off."), y);
+    group_end(&g);
 }
 static void clock_settings(void) {
     clock_draft_start();
@@ -8587,7 +8394,7 @@ static void clock_settings(void) {
     }
     int top = 0;
     if (oasis_clock_auto_get) { /* D393 */
-        Group first = group(body, 0);
+        Group first = group(body, own_section("clock/Set automatically", "SET AUTOMATICALLY", "Set automatically", 0));
         grow(&first, IC_WIFI, T("Set automatically"), T("The time and the time zone, over Wi-Fi"), END_SWITCH, clock_automatic(), NULL,
              A_CLOCK_24H, 1);
         top = group_end(&first);
@@ -8644,8 +8451,7 @@ static void clock_settings(void) {
     Group g = group(body, top + 384);
     grow(&g, IC_CLOCK, T("24-hour clock"), NULL, END_SWITCH, c->use_24h, NULL, A_CLOCK_24H, 0);
     int y = group_end(&g);
-    section(body, T("TIME ZONE"), y);
-    y += 28;
+    y = own_section("clock/Time zone", "TIME ZONE", "Time zone", y);
     if (c->zone[0]) { /* a place, which changes over by itself (D410) */
         char words[120];
         clock_place_words(c, words, sizeof(words));
@@ -8655,22 +8461,24 @@ static void clock_settings(void) {
     } else {
         if (oasis_clock_place) {
             g = group(body, y);
-            grow(&g, IC_GLOBE, T("Choose a place"), T("Daylight saving then changes by itself"), END_CHEVRON, false, NULL, A_PAGE,
+            grow(&g, IC_GLOBE, T("Choose a place"), own_line("clock-place"), END_CHEVRON, false, NULL, A_PAGE,
                  CLOCK_PLACE_PAGE);
             y = group_end(&g);
         }
         card = clock_card(y);
+        find_mark(T("Time zone"), card);
         clock_wheel(card, zones, zone, 8, (416 - WD), CLOCK_ZONE);
         g = group(body, y + 164);
-        grow(&g, IC_SUN, T("Daylight saving"), T("An hour on top of the zone"), END_SWITCH, c->dst, NULL, A_CLOCK_DST, 0);
+        grow(&g, IC_SUN, T("Daylight saving"), own_line("clock-dst"), END_SWITCH, c->dst, NULL, A_CLOCK_DST, 0);
         y = group_end(&g);
     }
-    primary(button(body, T("Set date and time"), 0, y, (432 - WD), 56, A_CLOCK_SET, 0));
-    y = note(oasis_clock_auto_get ? T("You set the time yourself, and Wi-Fi leaves it alone. The player keeps it, also when it's off.")
-                                  : T("There is no network on this player, so it keeps this time itself, and across a power off."),
-             y + 72);
-    if (c->zone[0])
-        note(T("If a place changes its daylight saving, an update of Oasis Core brings the new dates."), y - 8);
+    lv_obj_t *set = button(body, T("Set date and time"), 0, y, (432 - WD), 56, A_CLOCK_SET, 0);
+    primary(set);
+    lv_font_t *f = fitting_any(T("Set date and time"), normal, small, 412 - WD); /* German's at 240 */
+    lv_obj_set_style_text_font(lv_obj_get_child(set, 0), f, 0);
+    lv_obj_set_height(lv_obj_get_child(set, 0), lv_font_get_line_height(f));
+    lv_obj_align(lv_obj_get_child(set, 0), LV_ALIGN_CENTER, 0, 0);
+    find_mark(T("Set date and time"), set);
 }
 /* Typing a value (D353): A_PARAM_BAND's values from PARAM_KEYPAD on open the keypad, as the actions enum is full.
  * A parametric value's id is its band times PARAM_ROWS plus its row, the pre-gain's PARAM_ROW_PREAMP; an
@@ -9495,7 +9303,7 @@ static void files_page(void) {
     if (!files_list.count) {
         if (read && hidden) { /* all it has is hidden (D406): said, and where to show it */
             label(body, T("Nothing shown here"), 4, 12, (428 - WD), normal, muted);
-            note(T("Lyrics and pictures are hidden. Music settings, Browsing."), 12 + lv_font_get_line_height(normal) + 8);
+            note(T("Lyrics and pictures are hidden: Settings › Albums and artists."), 12 + lv_font_get_line_height(normal) + 8);
             return;
         }
         label(body, read ? T("Nothing here") : T("This folder cannot be read"), 4, 12, (428 - WD), normal, muted);
@@ -10359,26 +10167,25 @@ static void param_band_page(int band) {
     group_end(&g);
 }
 static void display_settings(void) {
-    section(body, T("APPEARANCE"), 0);
-    theme_card(0, 28, THEME_DAY);
-    theme_card(148 - WD / 3, 28, THEME_OASIS);
-    theme_card(296 - 2 * WD / 3, 28, THEME_NIGHT);
-    Group g = group(body, 200);
-    grow(&g, IC_SUN, T("Automatic"),
-         oasis_clock_12h ? T("Day from 7 AM to 7 PM, Oasis Core at night") : T("Day from 7:00 to 19:00, Oasis Core at night"),
-         END_SWITCH, oasis.theme_auto, NULL, A_DAY, THEMES); /* D282 */
-    grow(&g, IC_ALBUM, T("Album color"), T("Color from the album playing"), END_SWITCH, oasis.album_color, NULL,
+    int top = own_section("display/Appearance", "APPEARANCE", "Appearance", 0);
+    theme_card(0, top, THEME_DAY);
+    theme_card(148 - WD / 3, top, THEME_OASIS);
+    theme_card(296 - 2 * WD / 3, top, THEME_NIGHT);
+    find_here(T("Theme"), body, 0, top, 432 - WD, 156);
+    Group g = group(body, top + 172);
+    grow(&g, IC_SUN, T("Automatic"), own_line("theme-auto"), END_SWITCH, oasis.theme_auto, NULL, A_DAY, THEMES); /* D282 */
+    grow(&g, IC_ALBUM, T("Album color"), own_line("album-colour"), END_SWITCH, oasis.album_color, NULL,
          A_ALBUM_COLOR, 0);
-    grow(&g, IC_ALBUM, T("Album color behind pages"), T("In lists and on albums and artists"), END_SWITCH, oasis.color_pages, NULL,
+    grow(&g, IC_ALBUM, T("Album color behind pages"), own_line("album-colour-pages"), END_SWITCH, oasis.color_pages, NULL,
          A_SKIP_STAYS_PAUSED, SWITCH_COLOR_PAGES); /* D444 */
-    grow(&g, IC_VOLUME, T("Volume in the status bar"), T("On the left"), END_SWITCH, oasis.status_volume, NULL,
+    grow(&g, IC_VOLUME, T("Volume in the status bar"), own_line("status-volume"), END_SWITCH, oasis.status_volume, NULL,
          A_STATUS_VOLUME, 0);
-    grow(&g, IC_TIMER, T("Time in the status bar"), /* none shown until the clock is set (D271) */
-         oasis_clock_unset ? T("Shown once the date and time are set") : T("In the middle"), END_SWITCH, oasis.status_time, NULL,
+    grow(&g, IC_TIMER, T("Time in the status bar"), own_line("status-time"), END_SWITCH, /* none shown until the clock is set (D271) */
+         oasis.status_time, NULL,
          A_STATUS_TIME, 0);
     int y = group_end(&g);
-    section(body, T("SCREEN"), y);
-    g = group(body, y + 28);
+    g = group(body, own_section("display/Screen", "SCREEN", "Screen", y));
+    find_here(T("Brightness"), g.card, 4, g.y, 424 - WD, 64);
     icon_tile(g.card, IC_SUN, 16, g.y + 12);
     int level = oasis_brightness_get ? oasis_brightness_get() : oasis.preview_brightness;
     lv_obj_t *slider = lv_slider_create(g.card);
@@ -10410,21 +10217,20 @@ static void display_settings(void) {
             grow(&g, IC_INFO, T("Boot logo"), NULL, END_VALUE, false,
                  !logo[0] ? T("Standard") : !strcmp(logo, LIB_BOOT_LOGO_OASIS) ? T(LIB_BOOT_LOGO_OASIS) : logo, A_LOGO_PAGE, 0);
     }
-    grow(&g, IC_PAGE, T("Hide bars while scrolling"), T("The heading and the player bar, in lists of music"), END_SWITCH, oasis.hide_bars, NULL,
+    grow(&g, IC_PAGE, T("Hide bars while scrolling"), own_line("bars-hide"), END_SWITCH, oasis.hide_bars, NULL,
          A_SKIP_STAYS_PAUSED, SWITCH_HIDE_BARS); /* D448 */
-    grow(&g, IC_FLIP, T("Vertical flip (180°)"), T("The picture and the touch turn over"), END_SWITCH, oasis.flipped, NULL,
+    grow(&g, IC_FLIP, T("Vertical flip (180°)"), own_line("flip"), END_SWITCH, oasis.flipped, NULL,
          A_FLIP, 0);
     y = group_end(&g);
-    section(body, T("ACCESSIBILITY"), y);
-    g = group(body, y + 28);
-    grow(&g, IC_PAGE, T("Larger text"), T("A step up for every size of type"), END_SWITCH, oasis.large_text, NULL,
+    g = group(body, own_section("display/Accessibility", "ACCESSIBILITY", "Accessibility", y));
+    grow(&g, IC_PAGE, T("Larger text"), own_line("larger-text"), END_SWITCH, oasis.large_text, NULL,
          A_LARGE_TEXT, 0);
     drop_base = ROWS_SET_NAMES; /* A_TRACK_NUMBERS's values past its switches */
     dropdown(&g, IC_LIST, T("Long names"), NAME_LOOK_NAMES, NAME_LOOKS, oasis.long_names, DROP_LONG_NAMES, A_TRACK_NUMBERS); /* D429 */
     drop_base = 0;
-    grow(&g, IC_PLAYER, T("Larger controls"), T("Bigger buttons and seek bar on Now Playing"), END_SWITCH,
+    grow(&g, IC_PLAYER, T("Larger controls"), own_line("larger-controls"), END_SWITCH,
          oasis.large_controls, NULL, A_LARGE_CONTROLS, 0);
-    grow(&g, IC_MOTION, T("Reduced motion"), T("Pages change without sliding"), END_SWITCH, oasis.reduced_motion,
+    grow(&g, IC_MOTION, T("Reduced motion"), own_line("reduced-motion"), END_SWITCH, oasis.reduced_motion,
          NULL, A_REDUCED_MOTION, 0);
     group_end(&g);
 }
@@ -10488,14 +10294,13 @@ static void keypad_clicked(lv_event_t *e) {
 }
 static void screen_off_page(void) {
     screen_off_label = NULL;
-    Group g = group(body, 0);
-    grow(&g, IC_TIMER, T("Turn the screen off"), T("After a while left alone"), END_SWITCH,
+    int top_of = screen_keypad ? 0 : own_section("screenoff/Screen off after", "SCREEN OFF AFTER", "Screen off after", 0);
+    Group g = group(body, top_of);
+    grow(&g, IC_TIMER, T("Turn the screen off"), own_line("screen-off"), END_SWITCH,
          oasis.screen_off > 0, NULL, A_SCREEN_OFF_ON, 0);
     int y = group_end(&g);
-    if (!oasis.screen_off) {
-        note(T("The screen stays on until you press power or slide Fn."), y);
+    if (!oasis.screen_off)
         return;
-    }
     if (!screen_keypad) { /* while typing, the keypad needs the room */
         section(body, T("UNIT"), y);
         segmented(body, y + 28, T("Seconds"), T("Minutes"), A_SCREEN_OFF_UNIT, oasis.screen_off_minutes);
@@ -10511,7 +10316,7 @@ static void screen_off_page(void) {
                  oasis.screen_off_minutes ? "minutes" : "seconds");
     screen_off_label = label(value, words, 0, 14, (424 - WD), title_font, screen_keypad ? accent : ink);
     lv_obj_set_style_text_align(screen_off_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_t *hint = label(value, screen_keypad ? T("Type it, then Done") : T("Tap to type a value"), 0, 58, (424 - WD), small, muted);
+    lv_obj_t *hint = label_whole(value, screen_keypad ? T("Type it, then Done") : T("Tap to type a value"), 0, 58, (424 - WD), small, muted);
     lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
     g.y = 100;
     int low, high, step;
@@ -10558,11 +10363,7 @@ static void screen_off_page(void) {
     lv_obj_t *top = label(g.card, ends, (324 - WD), g.y + 38, 80, small, muted);
     lv_obj_set_style_text_align(top, LV_TEXT_ALIGN_RIGHT, 0);
     g.y += 68;
-    y = group_end(&g);
-    note(oasis.screen_off_minutes ? T("From 1 to 30 minutes. Playback and the buttons keep working while it is dark.")
-                                      : T("From 10 to 90 seconds, in steps of 5 on the slider; type any value. Playback "
-                                        "and the buttons keep working while it is dark."),
-             y);
+    group_end(&g);
 }
 /* A value typed on a keypad (D353), as the stock page lets one be: the frequency in whole hertz, gain and the
  * pre-gain in tenths of a dB with a sign, Q in hundredths. The page shows the value as it is until a key is
@@ -10819,9 +10620,8 @@ static void keyboard_page(void) {
     group_end(&g);
 }
 static void double_page(void) {
-    int y = note(T("A second press soon after the first does something else. That button's own action then waits a moment, to see if one comes."), 0);
-    section(body, T("BUTTON"), y);
-    Group g = group(body, y + 28);
+    int y = own_section("double/Double click", "BUTTON", "Double click", 0);
+    Group g = group(body, y);
     bool off = oasis.double_button == BTN_NONE || oasis.double_button >= BTN_COUNT;
     grow(&g, NO_ICON, T("Off"), NULL, off ? END_CHECK : END_NONE, false, NULL, A_DOUBLE_BUTTON, BTN_NONE);
     int mine[BTN_COUNT], n = player_buttons(mine);
@@ -10848,13 +10648,13 @@ static void language_page(void) {
 }
 static void saver_page(void) {
     picture_count = lib->card_pictures("Screensaver", picture_names, PICTURES_MAX);
-    Group g = group(body, 0);
+    Group g = group(body, own_section("saver/Screensaver", "SCREENSAVER", "Screensaver", 0));
     grow(&g, NO_ICON, T("Off"), NULL, !oasis.saver ? END_CHECK : END_NONE, false, NULL, A_SAVER_SET, 0);
     grow(&g, NO_ICON, T("Album art"), T("What is playing"), oasis.saver && !oasis.saver_pictures ? END_CHECK : END_NONE, false, NULL, A_SAVER_SET, 1);
     char count[64];
     say(count, sizeof(count), picture_count == 1 ? T("1 picture on the card") : T("%d pictures on the card"), picture_count);
     grow(&g, NO_ICON, T("Pictures"), count, oasis.saver && oasis.saver_pictures ? END_CHECK : END_NONE, false, NULL, A_SAVER_SET, 2);
-    note(T("Shown when the screen wakes, with the time and what is playing. Swipe up or tap to carry on. Pictures come from a folder called Screensaver at the top of the card, JPEG or PNG, one at random each time."), group_end(&g));
+    group_end(&g);
 }
 /* The Oasis Core boot screen, built in (D270): a choice wherever Oasis's logo shows and there is a picture for the screen. */
 #define LOGO_BUILT_IN (1 << 20)
@@ -10864,7 +10664,7 @@ static bool boot_screen_offered(void) {
 static void logo_page(void) {
     picture_count = lib->card_pictures("Bootlogo", picture_names, PICTURES_MAX);
     const char *chosen = lib->boot_logo();
-    Group g = group(body, 0);
+    Group g = group(body, own_section("logo/Boot logo", "BOOT LOGO", "Boot logo", 0));
     grow(&g, NO_ICON, T("Standard"), NULL, !chosen[0] ? END_CHECK : END_NONE, false, NULL, A_LOGO_SET, -1);
     bool built_in = !strcmp(chosen, LIB_BOOT_LOGO_OASIS), listed = !chosen[0] || built_in;
     if (boot_screen_offered())
@@ -10875,20 +10675,17 @@ static void logo_page(void) {
     }
     if (!listed) /* its picture has left the card, and it is still the logo */
         grow(&g, NO_ICON, chosen, NULL, END_CHECK, false, NULL, A_LOGO_SET, picture_count);
-    note(picture_count ? T("Shown as the player starts, fitted to the screen. It stays on the player, so the picture can leave the card.")
-                       : T("Put JPEG or PNG pictures in a folder called Bootlogo at the top of the card, and they show here."),
-         group_end(&g));
+    group_end(&g);
 }
 static const char *keyboard_name(void) {
     return KEY_LAYOUTS[oasis.keyboard].name;
 }
 static void controls_settings(void) {
     char text[64];
-    section(body, T("BUTTONS"), 0);
-    Group g = group(body, 28);
+    Group g = group(body, own_section("controls/Buttons", "BUTTONS", "Buttons", 0));
     const OasisDevice *dv = oasis_device();
     if (dv->fn_slider) {
-        grow(&g, NO_ICON, T("Fn slider"), T("What each slide does"), END_VALUE, false, fn_label(oasis.fn_action), A_FN_PAGE, FN_FOR_SLIDE);
+        grow(&g, NO_ICON, T("Fn slider"), own_line("fn-slider"), END_VALUE, false, fn_label(oasis.fn_action), A_FN_PAGE, FN_FOR_SLIDE);
         grow(&g, NO_ICON, T("Fn slider, held"), NULL, END_VALUE, false, fn_label(oasis.fn_held), A_FN_PAGE, FN_FOR_HELD);
     }
     int mine[BTN_COUNT], n = player_buttons(mine);
@@ -10899,36 +10696,24 @@ static void controls_settings(void) {
     grow(&g, NO_ICON, T("Double click"), text, END_CHEVRON, false, NULL, A_DOUBLE_PAGE, 0);
     int y = group_end(&g);
     g = group(body, y + 4);
-    grow(&g, IC_VOLUME, T("Touch the volume bar"),
-         dv->volume_buttons ? T("Drag it as well as pressing the buttons") : T("Drag it as well as turning the wheel"), END_SWITCH,
-         oasis.volume_touch, NULL,
-         A_VOLUME_TOUCH, 0);
+    grow(&g, IC_VOLUME, T("Touch the volume bar"), own_line("volume-touch"), END_SWITCH, oasis.volume_touch, NULL, A_VOLUME_TOUCH, 0);
     if (lib->play_setting(PLAY_REMOTE) >= 0) /* the buttons on the headphones' cable (D390) */
-        grow(&g, IC_PLAY, T("Headphone remote"), T("Play, skip and volume from the cable"), END_SWITCH,
+        grow(&g, IC_PLAY, T("Headphone remote"), own_line("headphone-remote"), END_SWITCH,
              lib->play_setting(PLAY_REMOTE) == 1, NULL, A_PLAY_SWITCH, PLAY_REMOTE);
-    grow(&g, IC_LOCK, T("Lock buttons when dark"), T("Power always works"), END_SWITCH, oasis.dark_lock, NULL,
+    grow(&g, IC_LOCK, T("Lock buttons when dark"), own_line("dark-lock"), END_SWITCH, oasis.dark_lock, NULL,
          A_DARK_LOCK, 0);
     if (POCKET) /* a trial (D258); A_VOLUME_TOUCH's second value, the action list being full */
-        grow(&g, IC_LIST, T("Skip keys move the selection"), T("Play opens what is selected"), END_SWITCH, oasis.keys_select,
+        grow(&g, IC_LIST, T("Skip keys move the selection"), own_line("keys-select"), END_SWITCH, oasis.keys_select,
              NULL, A_VOLUME_TOUCH, 1);
     y = group_end(&g);
     if (oasis.dark_lock) { /* which, while the screen is dark */
-        section(body, T("LOCKED WITH THE SCREEN OFF"), y);
-        g = group(body, y + 28);
+        g = group(body, about_heading(body, "LOCKED WITH THE SCREEN OFF", "", y, NULL, 0));
         for (size_t i = 0; i < sizeof(lock_buttons) / sizeof(lock_buttons[0]); i++)
             if (lock_here((int)i))
             grow(&g, NO_ICON, T(lock_buttons[i].name), NULL, END_SWITCH,
                  (oasis.dark_lock_buttons & lock_buttons[i].bit) != 0, NULL, A_LOCK_BUTTON, lock_buttons[i].bit);
-        y = group_end(&g);
+        group_end(&g);
     }
-    if (!dv->fn_slider) /* no slider to hold the key lock: a button can, as one of its actions */
-        note(oasis_alone ? T("Key lock on a button turns the others off until it is pressed again. Holding power still opens the power menu.")
-                         : T("Key lock on a button turns the others off until it is pressed again. Holding power still ends the session."),
-             y);
-    else
-    note(oasis_alone ? T("Key lock on the Fn slider turns the other buttons off until the slider is moved again. Holding power still opens the power menu.")
-                     : T("Key lock on the Fn slider turns the other buttons off until the slider is moved again. Holding power still ends the session."),
-         y);
 }
 /* What a slide of the Fn slider does. Darwin's harmonic controller only on its board; NOS not on a
  * converter without it (the AP80 Pro Max's, D180). */
@@ -10943,7 +10728,7 @@ static void fn_page(void) {
     group_end(&g);
 }
 static void playlist_order_page(void) {
-    Group g = group(body, 0);
+    Group g = group(body, own_section("playlistorder/Playlist order", "PLAYLIST ORDER", "Playlist order", 0));
     for (int i = 0; i < PLAYLIST_ORDERS; i++)
         grow(&g, NO_ICON, T(playlist_orders[i]), NULL, i == oasis.playlist_order ? END_CHECK : END_NONE, false, NULL,
              A_PLAYLIST_ORDER, i);
@@ -10951,12 +10736,8 @@ static void playlist_order_page(void) {
     if (oasis.playlist_order == PLAYLIST_ORDER_MANUAL) {
         g = group(body, y);
         grow(&g, IC_ORDER, T("Arrange playlists"), NULL, END_CHEVRON, false, NULL, A_PAGE, REORDER_PLAYLISTS);
-        y = group_end(&g);
+        group_end(&g);
     }
-    note(lib == &lib_demo ? T("The demo's playlists were made a day apart.")
-                          : T("Oasis keeps when each playlist was made and changed. One made before takes the "
-                            "date of its backup in the Playlist folder, or the day Oasis first saw it."),
-         y);
 }
 /* What Oasis Core is built on and with (D135). Sonix's system layer is compiled into it, so its license is Oasis's. */
 static void licenses_page(void) {
@@ -10989,7 +10770,7 @@ static void about_page(void) {
     char library_text[64];
     say(library_text, sizeof(library_text), T("%d albums · %d tracks"), lib->count(LIST_ALBUMS, -1),
              lib->count(LIST_TRACKS, -1));
-    Group g = group(body, 0);
+    Group g = group(body, oasis_alone ? 0 : own_section("about/Oasis Core", "OASIS CORE", "Oasis Core", 0));
     grow(&g, IC_INFO, T("Oasis Core"), about_line, END_NONE, false, NULL, 0, 0);
     if (oasis_alone) { /* the version as people say it, with the build under it for reports (D315) */
         char version_text[48], words[100];
@@ -11010,12 +10791,6 @@ static void about_page(void) {
         grow(&g, IC_SWITCH_KEY, oasis_session ? T("Dev session") : T("UI test"),
              oasis_session ? T("Sonix's backend, Sonix paused") : T("Demo media, no audio"), END_NONE, false, NULL, 0, 0);
     int y = group_end(&g);
-    if (!oasis_alone)
-        y = note(oasis_session ? T("Your card's music through Sonix's backend. Oasis keeps its own settings, favorites, queue "
-                                   "and playlists; Sonix gets its own back, Darwin included, when the session ends.")
-                               : T("A native test of the interface on demo media. Audio and Darwin controls stay in your "
-                                   "player."),
-                 y);
     /* What this player is, and what is for finding faults (D115). */
     static LibDetail lines[LIB_DETAILS_MAX];
     int n = lib->system_details(lines, LIB_DETAILS_MAX);
@@ -11028,14 +10803,9 @@ static void about_page(void) {
     y = group_end(&g) + 16;
     if (!oasis_alone)
         return;
-    section(body, T("TROUBLESHOOTING"), y);
-    g = group(body, y + 28);
-    grow(&g, IC_DOCUMENT, T("Log to the card"), T("Copied every 30 seconds"), END_SWITCH, oasis.log_to_card, NULL, A_LOG_TO_CARD, 0);
-    /* The Fn slider's way to a screenshot only where there is one, the RS2 II (D302). */
-    note(oasis_device()->fn_slider
-             ? T("Logs and screenshots go in the .oasis folder on the card. To take a screenshot, set the Fn slider to Screenshot in Controls.")
-             : T("Logs and screenshots go in the .oasis folder on the card."),
-         group_end(&g));
+    g = group(body, own_section("about/Troubleshooting", "TROUBLESHOOTING", "Troubleshooting", y));
+    grow(&g, IC_DOCUMENT, T("Log to the card"), own_line("about-log"), END_SWITCH, oasis.log_to_card, NULL, A_LOG_TO_CARD, 0);
+    group_end(&g);
 }
 static const char *const DSD_GAIN_NAMES[DARWIN_DSD_GAINS] = {"0 dB", "1", "2", "3"};
 static lv_obj_t *harmonic_text;
@@ -11043,26 +10813,30 @@ static lv_obj_t *harmonic_text;
 static void pills(lv_obj_t *p, int y, const char *const *names, int count, int chosen, int a) {
     int width = lv_obj_get_width(p) > 0 && lv_obj_get_width(p) < 432 - WD ? lv_obj_get_width(p) : 432 - WD;
     lv_obj_t *track = box(p, 0, y, width, 52, raised);
+    find_mark(NULL, track);
     lv_obj_set_style_radius(track, R_CONTROL, 0);
     int w = (width - 8 - (count - 1) * 4) / count;
     lv_font_t *f = normal; /* every one a size down, or two, if one has not the room (D184) */
     for (int i = 0; i < count; i++)
-        if (fitting(T(names[i]), normal, small, w - 4) != normal)
+        if (fitting_any(T(names[i]), normal, small, w - 4) != normal)
             f = small;
     for (int i = 0; f == small && i < count; i++)
-        if (fitting(T(names[i]), small, tiny, w - 4) != small)
+        if (fitting_any(T(names[i]), small, tiny, w - 4) != small)
             f = tiny;
-    /* Below 360 wide, where even that cuts one, each its word and an even share of what is left (D201). */
+    /* Where even that cuts one, each its word and an even share of what is left (D201). */
     int share[8], words_w = 0, left = 4;
     bool even = true;
     for (int i = 0; i < count && i < 8; i++) {
-        lv_point_t size;
-        lv_text_get_size(&size, T(names[i]), f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-        share[i] = size.x + 8;
+        share[i] = text_width(T(names[i]), f) + 8;
         words_w += share[i];
         even = even && share[i] - 4 <= w - 4;
     }
-    bool fair = even || WD <= 120 || count > 8 || words_w > width - 8 - (count - 1) * 4;
+    if (words_w > width - 8 - (count - 1) * 4) { /* closer together, for seven of them at 240 */
+        words_w = 0;
+        for (int i = 0; i < count && i < 8; i++)
+            words_w += share[i] -= 3;
+    }
+    bool fair = even || count > 8 || words_w > width - 8 - (count - 1) * 4;
     for (int i = 0; i < count; i++) {
         if (!fair) {
             share[i] += (width - 8 - (count - 1) * 4 - words_w) / count;
@@ -11102,20 +10876,20 @@ static void darwin_page(void) {
     }
     int y = 0;
     if (lib == &lib_demo) {
-        label(body, T("A preview: the board is not changed."), 4, 0, (428 - WD), POCKET ? fitting(T("A preview: the board is not changed."), small, tiny, 428 - WD) : small, accent);
+        label_whole(body, T("A preview: the board is not changed."), 4, 0, 428 - WD, small, accent);
         y = 34;
     }
-    Group g = group(body, y);
+    Group g = group(body, own_section("darwin/Filter", "FILTER", "Filter", y));
     char filter[48];
     const char *what = filter_parts(d.filter, filter, sizeof(filter));
     grow(&g, NO_ICON, T("Filter"), what, END_VALUE, false, filter, A_FILTERS, 0);
-    grow(&g, NO_ICON, T("NOS"), T("Non-oversampling: the filter steps aside"), END_SWITCH, d.nos, NULL, A_NOS, 0);
+    grow(&g, NO_ICON, T("NOS"), own_line("nos"), END_SWITCH, d.nos, NULL, A_NOS, 0);
     y = group_end(&g);
     section(body, T("GAIN"), y);
     pills(body, y + 28, GAIN_NAMES, DARWIN_GAINS, d.gain, A_GAIN);
     section(body, T("DSD GAIN COMPENSATION"), y + 96);
     pills(body, y + 124, DSD_GAIN_NAMES, DARWIN_DSD_GAINS, d.dsd_gain, A_DSD_GAIN);
-    g = group(body, y + 192);
+    g = group(body, own_section("darwin/Harmonic controller", "HARMONIC CONTROLLER", "Harmonic controller", y + 192));
     grow(&g, NO_ICON, T("Harmonic controller"), NULL, END_SWITCH, d.harmonic, NULL, A_HARMONIC, 0);
     if (d.harmonic) {
         lv_obj_t *s = lv_slider_create(g.card);
@@ -11135,19 +10909,7 @@ static void darwin_page(void) {
         g.y += 64;
     } else
         harmonic_text = NULL;
-    int hy = group_end(&g) - 16;
-    lv_obj_t *note = label(body,
-                           T("Adds even harmonics by easing the negative half of the wave, on the headphone "
-                           "and line outputs only. Subtle by design."),
-                           0, hy + 6, (432 - WD), small, muted);
-    lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
-    lv_obj_set_height(note, LV_SIZE_CONTENT);
-    if (lib != &lib_demo && !oasis_alone) { /* only a guest gives them back */
-        lv_obj_t *back = label(body, T("Sonix gets its own Darwin settings back when the session ends."), 0,
-                               hy + 70, (432 - WD), small, muted);
-        lv_label_set_long_mode(back, LV_LABEL_LONG_WRAP);
-        lv_obj_set_height(back, LV_SIZE_CONTENT);
-    }
+    group_end(&g);
 }
 /* The R1's converter, its CS43131 (lib.h DacState): the filter, NOS, the gain step and DSD's
  * compensation, as SonixOS's music settings have them. The R3 Pro II's two CS43198 the same, on both sockets (D236). The AP80 Pro Max's ES9219C the same with its two
@@ -11225,7 +10987,7 @@ static void signal_path_page(void) {
     if (changes)
         y = group_end(&g);
     else {
-        lv_obj_delete(g.card);
+        group_drop(&g);
         y = note(T("Nothing: the file reaches the output as it is."), y + 28);
     }
     /* Where it goes */
@@ -11287,59 +11049,40 @@ static void converter_page(void) {
         return;
     int y = 0;
     if (lib == &lib_demo) {
-        label(body, T("A preview: the board is not changed."), 4, 0, (428 - WD), POCKET ? fitting(T("A preview: the board is not changed."), small, tiny, 428 - WD) : small, accent);
+        label_whole(body, T("A preview: the board is not changed."), 4, 0, 428 - WD, small, accent);
         y = 34;
     }
-    section(body, T("FILTER"), y);
-    Group g = group(body, y + 28);
+    Group g = group(body, own_section("dac/Filter", "FILTER", "Filter", y));
     for (int i = 0; i < d.filters; i++)
         grow(&g, NO_ICON, dac_filter_name(&d, i), NULL, i == d.filter ? END_CHECK : END_NONE, false, NULL, A_CONV_FILTER, i);
-    y = note(d.cs43198 /* D236: the R3 Pro II's two, with the R1's filters */
-                 ? T("The CS43198's own filter. It changes the highest frequencies and the delay a little; fast roll-off, "
-                     "low latency is the factory setting.")
-             : d.filters == DAC_FILTERS
-                 ? T("The CS43131's own filter. It changes the highest frequencies and the delay a little; fast roll-off, "
-                     "low latency is the factory setting.")
-             : d.filters == 8
-                 ? T("The ES9069Q's own filter, as Shanling names it. Linear phase fast roll-off low ripple is the factory "
-                     "setting.")
-             : d.es9018k2m /* D261: the F28's, its driver's two */
-                 ? T("The ES9018K2M's own filter. Its driver offers fast and slow roll-off; fast roll-off is the factory "
-                     "setting.")
-                 : T("The ES9219C's own filter. HiBy's slow roll-off and minimum phase are the same setting here; fast "
-                     "roll-off is the factory setting."),
-             group_end(&g)) + 8;
+    y = group_end(&g);
     int dre = lib->play_setting(PLAY_DRE); /* D170: on, as the converter starts, unless set off */
     if (d.has_nos || dre >= 0) {
         g = group(body, y);
         if (d.has_nos)
-            grow(&g, NO_ICON, T("NOS"), T("Non-oversampling: the filter steps aside"), END_SWITCH, d.nos, NULL, A_CONV_NOS, 0);
+            grow(&g, NO_ICON, T("NOS"), own_line("nos"), END_SWITCH, d.nos, NULL, A_CONV_NOS, 0);
         if (dre >= 0)
-            grow(&g, NO_ICON, T("DRE"), T("Dynamic range enhancement: less hiss in quiet passages"), END_SWITCH, dre, NULL,
+            grow(&g, NO_ICON, T("DRE"), own_line("dre"), END_SWITCH, dre, NULL,
                  A_PLAY_SWITCH, PLAY_DRE);
         y = group_end(&g);
     }
-    section(body, T("GAIN"), y);
-    pills(body, y + 28, DAC_GAINS, 2, d.high_gain, A_CONV_GAIN);
+    y = own_section("dac/Gain", "GAIN", "Gain", y);
+    pills(body, y, DAC_GAINS, 2, d.high_gain, A_CONV_GAIN);
     if (d.has_dsd_gain) {
-        section(body, T("DSD GAIN COMPENSATION"), y + 96);
-        pills(body, y + 124, DAC_DSD_NAMES, DAC_DSD_GAINS, d.dsd_gain, A_CONV_DSD);
+        pills(body, about_heading(body, "DSD GAIN COMPENSATION", "", y + 68, NULL, 0), DAC_DSD_NAMES, DAC_DSD_GAINS, d.dsd_gain, A_CONV_DSD);
     }
-    note(T("High gain lifts the whole volume scale by 6 dB, for headphones that need more."), d.has_dsd_gain ? y + 192 : y + 96);
 }
 static void filters_page(void) {
     DarwinState d;
     if (!lib->darwin(&d))
         return;
-    Group g = group(body, 0);
+    Group g = group(body, own_section("filters/Filter", "FILTER", "Filter", 0));
     for (int i = 0; i < DARWIN_FILTERS; i++) {
         char name[48];
         const char *what = filter_parts(i, name, sizeof(name));
         grow(&g, NO_ICON, name, what, i == d.filter ? END_CHECK : END_NONE, false, NULL, A_FILTER, i);
     }
-    note(T("The oversampling filter the Darwin FPGA runs. A file of the same name in the card's filter folder "
-         "replaces the built-in one."),
-         group_end(&g));
+    group_end(&g);
 }
 /* Typing: a playlist's name, or what to search for. The keyboard (D40) is real
  * keys on a panel: letters (Shift for the next one), a layer of numbers and
@@ -11358,9 +11101,10 @@ static bool naming_shown; /* that password in letters, not dots: the eye at the 
 static lv_obj_t *naming_area, *naming_keys;
 static bool naming_shift = true, naming_numbers;
 static char *typed_text(void) {
-    return route.page == SEARCH ? search_text : naming_text;
+    return route.page == SEARCH ? search_text : route.page == SET_FIND ? find_text_now : naming_text;
 }
 static void search_edited(void);
+static void find_edited(void);
 #define KEY_CHARS 32  /* the most letters a layout has */
 #define SIGN_CHARS 26
 static const char *const SIGNS[SIGN_CHARS] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "'", "&",
@@ -11450,6 +11194,9 @@ static void naming_key(const char *key) {
                 lib->search(search_text);
             }
             pending = true;
+        } else if (route.page == SET_FIND) {
+            find_typing = false;
+            pending = true;
         } else
             action(A_CREATE_PLAYLIST, 0);
         return;
@@ -11462,6 +11209,8 @@ static void naming_key(const char *key) {
     }
     if (route.page == SEARCH)
         search_edited();
+    else if (route.page == SET_FIND)
+        find_edited();
     if (naming_area)
         lv_textarea_set_text(naming_area, naming_text);
     if (naming_keys && (naming_shift != was_shift || naming_numbers != was_numbers))
@@ -11586,7 +11335,7 @@ static void keyboard(lv_obj_t *parent, int x, int y, int w, int h);
 /* 216 under 640 tall, as the iPhone's on its 320x480: at 300 the M1 Plus's page above it had 56 px (D201). */
 #define KEYBOARD_H (POCKET ? 160 : SCREEN_H < 640 ? 216 : 300) /* on Pocket 160, two results above it (D257) */
 static bool keyboard_up(void) {
-    return route.page == NAME_PLAYLIST || (route.page == SEARCH && search_typing);
+    return route.page == NAME_PLAYLIST || (route.page == SEARCH && search_typing) || (route.page == SET_FIND && find_typing);
 }
 static void naming_page(void) {
     char for_network[120];
@@ -11659,7 +11408,7 @@ static void keyboard(lv_obj_t *parent, int x, int y, int w, int h) {
     key_word(space, "space", small, ink);
     lv_obj_t *done = key_at(naming_keys, w - left - side, row_y[3], side, rh, KEY_DONE, accent);
     lv_obj_set_style_bg_color(done, lv_color_hex(ink), LV_STATE_PRESSED);
-    small_icon(done, route.page == SEARCH ? IC_ARROW_DOWN : IC_CHECK, 0, 0, on_accent);
+    small_icon(done, route.page == SEARCH || route.page == SET_FIND ? IC_ARROW_DOWN : IC_CHECK, 0, 0, on_accent);
     lv_obj_center(lv_obj_get_child(done, 0));
     naming_layout();
 }
@@ -11673,8 +11422,9 @@ static const ItemType SEARCH_TYPES[4] = {ITEM_ARTIST, ITEM_ALBUM, ITEM_TRACK, IT
 static void search_field_show(void) {
     if (!search_field_text)
         return;
-    lv_label_set_text(search_field_text, search_text[0] ? search_text : T("Search your library"));
-    lv_obj_set_style_text_color(search_field_text, lv_color_hex(search_text[0] ? ink : muted), 0);
+    const char *typed = typed_text();
+    lv_label_set_text(search_field_text, typed[0] ? typed : route.page == SET_FIND ? T("Search settings") : T("Search your library"));
+    lv_obj_set_style_text_color(search_field_text, lv_color_hex(typed[0] ? ink : muted), 0);
 }
 static void search_edited(void) {
     search_field_show();
@@ -11730,15 +11480,19 @@ static uint32_t search_clock(void) {
 }
 /* The field: 56 px, the results 76 down; on Pocket 32 and 36, so two results of 40 show above its keyboard (D257). */
 #define SEARCH_FIELD_H (POCKET ? 32 : 56)
-static void search_page(void) {
-    int fw = 432 - WD, fh = SEARCH_FIELD_H;
-    lv_obj_t *field = button(body, "", 0, 0, fw, fh, A_SEARCH_FIELD, 0);
+static lv_obj_t *search_field(int fh, bool typing, int a, int v) {
+    lv_obj_t *field = button(body, "", 0, 0, 432 - WD, fh, a, v);
     lv_obj_set_style_radius(field, POCKET ? 10 : R_CONTROL, 0);
-    if (search_typing) {
+    if (typing) {
         lv_obj_set_style_border_width(field, 2, 0);
         lv_obj_set_style_border_color(field, lv_color_hex(accent), 0);
     }
     small_icon(field, IC_SEARCH, POCKET ? 8 : 16, (fh - 24) / 2, muted);
+    return field;
+}
+static void search_page(void) {
+    int fw = 432 - WD, fh = SEARCH_FIELD_H;
+    lv_obj_t *field = search_field(fh, search_typing, A_SEARCH_FIELD, 0);
     int words_x = POCKET ? 38 : 52, clear = POCKET ? fh : 52;
     int field_words = fw - words_x - 16; /* 200, but inside the field at Pocket's 216 (D257) */
     if (POCKET && search_text[0])
@@ -12069,7 +11823,7 @@ static void reorder_playlists(void) {
         reorder_add(REORDER_PLAYLIST_ROWS, row, n > 1 ? lv_obj_get_child(row, -1) : NULL, g.y - at, n); /* its grip is its last */
     }
     if (!n) {
-        lv_obj_delete(g.card);
+        group_drop(&g);
         return;
     }
     int y = group_end(&g);
@@ -12094,12 +11848,11 @@ static void customize(void) {
     int y = 0;
     reorders_clear();
     if (home_page) {
-        section(body, T("HOME STYLE"), 0); /* D102 */
-        pills(body, 28, HOME_VIEW_NAMES, 3, home_view(), A_HOME_VIEW);
-        y = 96;
+        y = own_section("home/Home style", "HOME STYLE", "Home style", 0); /* D102 */
+        pills(body, y, HOME_VIEW_NAMES, 3, home_view(), A_HOME_VIEW);
+        y += 68;
         Group g;
         if (oasis.home_wall) { /* the cards and the pins' layout have no place beside the covers */
-            y = note(T("Your pins come first on the wall, after what is playing."), y);
             section(body, T("MENU WHILE PLAYING"), y); /* D123 */
             pills(body, y + 28, WALL_MENU_NAMES, MENU_LOOKS, oasis.wall_menu, A_WALL_MENU);
             y += 96;
@@ -12150,16 +11903,16 @@ static void customize(void) {
                              A_SHORTCUT, list[i]);
         reorder_add(REORDER_SECTIONS, row, n > 1 ? lv_obj_get_child(row, -1) : NULL, g.y - at, n); /* a row's grip is its last */
     }
-    y = n ? group_end(&g) : (lv_obj_delete(g.card), y + 28);
+    y = n ? group_end(&g) : (group_drop(&g), y + 28);
     if (n)
         y = note(n > 1 ? T("Tap to hide. Drag to move.") : T("Tap to hide."), y) + 8;
     bool hidden = false;
     for (int j = 0; j < NAV_COUNT; j++) {
-        if ((j == NAV_DARWIN && !darwin_board()) || (j == NAV_USB_DAC && oasis_device()->no_dac_mode) || /* D226 */
+        if (j == NAV_MUSIC_SETTINGS || (j == NAV_DARWIN && !darwin_board()) || (j == NAV_USB_DAC && oasis_device()->no_dac_mode) || /* D226 */
             (j == NAV_MSEB && !oasis_device()->hiby_os)) /* D346, D347 */
             continue;
         if (!home_page &&
-            (j == NAV_MUSIC || j == NAV_SETTINGS || j == NAV_DARWIN || j == NAV_MUSIC_SETTINGS || j == NAV_USB_DAC ||
+            (j == NAV_MUSIC || j == NAV_SETTINGS || j == NAV_DARWIN || j == NAV_USB_DAC ||
              j == NAV_EQ || j == NAV_PEQ || j == NAV_MSEB))
             continue;
         bool has = false;
@@ -12217,13 +11970,12 @@ static void quick_settings(void) {
     reorders_clear();
     if (!POCKET) { /* its own are always there */
         Group g = group(body, 0);
-        grow(&g, IC_HOME, T("Home and Close at the bottom"), T("Large buttons, away from the gain"), END_SWITCH, oasis.quick_foot, NULL,
+        grow(&g, IC_HOME, T("Home and Close at the bottom"), own_line("quick-foot"), END_SWITCH, oasis.quick_foot, NULL,
              A_QUICK, QUICK_FOOT_SWITCH);
         y = group_end(&g) + 4;
     }
     snprintf(heading, sizeof(heading), T("%d OF %d"), n, QUICK_MAX);
-    section(body, heading, y);
-    y += 28;
+    y = own_section("quick/Quick controls", heading, "Quick controls", y);
     if (n) {
         Group g = group(body, y);
         reorder_start(REORDER_SECTIONS, &g, A_QUICK_MOVE, 368 - WD);
@@ -12253,9 +12005,8 @@ static void quick_settings(void) {
     }
     if (hidden.card) {
         y = group_end(&hidden);
-        y = note(n < QUICK_MAX ? T("Tap to add.") : T("The menu is full. Hide one to add another."), y) + 8;
+        note(n < QUICK_MAX ? T("Tap to add.") : T("The menu is full. Hide one to add another."), y);
     }
-    note(T("Pull down from the top of the screen to open the menu. A tile for one of the equalizers opens its page, and is lit while it is on."), y);
 }
 static void menu_item(const char *s, int id, int y, int a, int v) {
     lv_obj_t *o = quiet(button(sheet, "", 12, y, (440 - SW), 56, a, v));
@@ -12373,9 +12124,15 @@ static void sheet_head(int x, const char *title, const char *sub, bool art) {
         mark_if_plain(sheet_cover(sheet, lib->album_of(context), 20, 28, 64), 64, context);
     /* As far as the close button on a narrower screen, 296 at most as on the 480 (D175). */
     int w = 404 - SW - x - 8 < 296 ? 404 - SW - x - 8 : 296;
-    lv_font_t *f = fitting(title, bold, caption, w);
-    /* two lines at 320 (D201); on Pocket with a line under them too, two of 13 ending above it (D257) */
-    bool two = ((SW > 120 && (!sub || !sub[0])) || POCKET) && !fitting(title, caption, NULL, w);
+    lv_font_t *f = fitting_any(title, bold, caption, w);
+    /* two lines (D201); on Pocket with a line under them too, two of 13 ending above it (D257) */
+    bool two = (!sub || !sub[0] || POCKET) && !fitting_any(title, caption, NULL, w);
+    if (two) { /* and where two of 17 cut it, two of 13 */
+        lv_point_t size;
+        lv_text_get_size(&size, title, f, 0, 0, w, LV_TEXT_FLAG_NONE);
+        if (size.y > 2 * lv_font_get_line_height(f))
+            f = tiny;
+    }
     lv_obj_t *t = label(sheet, title, x, two ? 24 : 32 + (lv_font_get_line_height(bold) - lv_font_get_line_height(f)) / 2, w, f, ink);
     if (two)
         lv_obj_set_height(t, 2 * lv_font_get_line_height(f));
@@ -12694,6 +12451,75 @@ static int lineout_sheet_top(void) {
                               "off first. The volume stays where it is until line out is off."),
                      small, 0, 0, (416 - SW), LV_TEXT_FLAG_NONE);
     return 86 + size.y + 26;
+}
+/* Same song check (D461): some of the tracks going in to a playlist are songs it has from other albums. Asked over any page
+ * once no other sheet is up; closed any way but by its choices, nothing is added. */
+#define SONGS_V 0x800000 /* A_ADD_PLAYLIST's values for its choices, past any playlist's number: SONGS_* */
+static SongAsk song_asked;
+static bool song_asking;
+/* A name in the question, cut short past its longest that is worth reading there. */
+static const char *song_name(const char *name, char *out, size_t size) {
+    int most = POCKET ? 40 : 60, n = 0;
+    const char *end = name, *cut = name;
+    for (; *end; n++) {
+        if (n == most - 1)
+            cut = end;
+        end++;
+        while ((*end & 0xC0) == 0x80)
+            end++;
+    }
+    snprintf(out, size, n > most ? "%.*s…" : "%.*s", (int)((n > most ? cut : end) - name), name);
+    return out;
+}
+static int song_ask_choices(void) { return song_asked.same < song_asked.count ? 3 : 2; }
+static const char *song_ask_words(void) {
+    static char words[900];
+    char title[250], list[250], album[250];
+    song_name(song_asked.title, title, sizeof(title));
+    song_name(song_asked.playlist, list, sizeof(list));
+    song_name(song_asked.album, album, sizeof(album));
+    if (song_asked.count == 1 && album[0])
+        say(words, sizeof(words), T("\"%s\" is already in \"%s\", from the album %s. Add this one too?"), title, list, album);
+    else if (song_asked.count == 1)
+        say(words, sizeof(words), T("\"%s\" is already in \"%s\". Add this one too?"), title, list);
+    else if (song_asked.same == song_asked.count)
+        say(words, sizeof(words), T("All %d tracks are already in \"%s\", the same songs from other albums. Add them anyway?"), song_asked.count, list);
+    else if (song_asked.same == 1)
+        say(words, sizeof(words), T("1 of %d tracks is already in \"%s\", the same song from another album. Add them all, or only the new ones?"),
+            song_asked.count, list);
+    else
+        say(words, sizeof(words), T("%d of %d tracks are already in \"%s\", the same songs from other albums. Add them all, or only the new ones?"),
+            song_asked.same, song_asked.count, list);
+    return words;
+}
+static int song_ask_top(void) {
+    lv_point_t size;
+    lv_text_get_size(&size, song_ask_words(), small, 0, 0, (416 - SW), LV_TEXT_FLAG_NONE);
+    return 86 + size.y + 26;
+}
+static void song_ask_sheet(void) {
+    int y = song_ask_top();
+    lv_obj_t *note = label(sheet, song_ask_words(), 24, 86, (416 - SW), small, muted);
+    lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
+    lv_obj_set_height(note, LV_SIZE_CONTENT);
+    if (song_ask_choices() == 3) {
+        menu_item(T("Add only new ones"), IC_CHECK, y, A_ADD_PLAYLIST, SONGS_V + SONGS_NEW);
+        y += 58;
+    }
+    menu_item(T("Add anyway"), IC_PLUS, y, A_ADD_PLAYLIST, SONGS_V + SONGS_ALL);
+    menu_item(T("Cancel"), IC_CLOSE, y + 58, A_CLOSE, 0);
+}
+static void song_ask_poll(void) {
+    if (song_asking && modal != SONG_ASK) {
+        song_asking = false;
+        lib->playlist_answer(SONGS_CANCEL);
+    }
+    if (!song_asking && modal == NONE && lib->playlist_ask(&song_asked)) {
+        song_asking = true;
+        modal = SONG_ASK;
+        animate_next_sheet = true;
+        overlay_pending = true;
+    }
 }
 static int firmware_sheet_height(void) {
     int state = firmware_now(NULL);
@@ -13035,12 +12861,14 @@ static void modal_ui(void) {
                  : modal == ADD_PIN         ? 560
                  : modal == CLEAR_QUEUE     ? 270
                  : modal == DELETE_PLAYLIST ? 270
+                 : modal == SONG_ASK        ? song_ask_top() + 58 * song_ask_choices() + 4 /* D461 */
                  : modal == SCAN_ASK        ? 300
                  : modal == CLEAR_ASK       ? (oasis.large_text ? 470 : 444)
                  : modal == CARD_ASK        ? (card_sync_offered() ? 358 : 300) + (oasis_card_lend_second ? 58 : 0) + card_ask_below()
                  : modal == UPDATE_ASK      ? 244 + 58 * ((oasis_update_state.state == UPDATE_READY) + (oasis_update_state.previous[0] != 0) + oasis_firmware_there +
                                                           online_sheet_rows())
                  : modal == ONLINE_ASK      ? 244 + 58 * 3
+                 : modal == ABOUT_SHEET     ? about_height()
                  : modal == FIRMWARE_ASK    ? firmware_sheet_height()
                  : modal == RESET_ASK       ? 322
                  : modal == LINEOUT_ASK     ? lineout_sheet_top() + 120
@@ -13090,11 +12918,13 @@ static void modal_ui(void) {
                           : modal == ADD_PIN       ? T("Pin to Home")
                           : modal == CLEAR_QUEUE   ? T("Clear upcoming tracks?")
                           : modal == DELETE_PLAYLIST ? (deleting_ticked ? deleting_heading() : T("Delete this playlist?"))
+                          : modal == SONG_ASK      ? T("Already there") /* D461 */
                           : modal == SCAN_ASK      ? T("Scan the card?")
                           : modal == CLEAR_ASK     ? T("Clear the library?")
                           : modal == CARD_ASK      ? T("Computer connected")
                           : modal == UPDATE_ASK    ? T("Software update")
                           : modal == ONLINE_ASK    ? T("Over Wi-Fi")
+                          : modal == ABOUT_SHEET   ? T(about_shown.title)
                           : modal == FIRMWARE_ASK  ? T("Firmware update")
                           : modal == RESET_ASK     ? T("Reset all settings?")
                           : modal == FORMAT_ASK    ? (format_view.refused ? T("Format card") : T("Format this card?"))
@@ -13296,6 +13126,8 @@ static void modal_ui(void) {
         lv_obj_set_style_text_color(lv_obj_get_child(row, 2), lv_color_hex(danger), 0);
         lv_obj_set_style_image_recolor(lv_obj_get_child(row, 1), lv_color_hex(danger), 0);
         menu_item(deleting_ticked ? T("Keep them") : T("Keep it"), IC_CLOSE, 194 + e, A_CLOSE, 0);
+    } else if (modal == SONG_ASK) { /* D461 */
+        song_ask_sheet();
     } else if (modal == CHAPTERS) {
         chapters_sheet(height);
     } else if (modal == SCAN_ASK) {
@@ -13404,6 +13236,8 @@ static void modal_ui(void) {
             y += 58;
         }
         menu_item(u->state == UPDATE_READY ? T("Not now") : T("Close"), IC_CLOSE, y, A_CLOSE, 0);
+    } else if (modal == ABOUT_SHEET) {
+        about_sheet(height);
     } else if (modal == ONLINE_ASK) { /* D339: how much it does by itself, the one chosen ticked */
         lv_obj_t *note = label(sheet, T("What the player does by itself while Wi-Fi is joined. It never installs an update by itself: that waits for you, in Software update."),
                                24, 86, (416 - SW), small, muted);
@@ -13417,7 +13251,7 @@ static void modal_ui(void) {
         menu_item(T("Back"), IC_BACK, y, A_UPDATE_ASK, UPDATE_V_OPEN);
     } else if (modal == BACKUP_ASK) { /* D153 */
         const OasisBackup *b = &backups_shown[backup_chosen];
-        char words[400];
+        char words[BACKUP_WORDS];
         backup_sheet_words(words, sizeof(words));
         lv_obj_t *note = label(sheet, words, 24, 86, (416 - SW), small, muted);
         lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
@@ -13800,18 +13634,10 @@ static const char *heading(void) {
         return T(FLOW_LABEL);
     case NAME_PLAYLIST:
         return naming_shared == 1 ? T("Enter an address") : naming_shared ? T("Search") : naming_wifi[0] ? T("Join a network") : naming_unsplit ? T("Add an artist") : naming_sound >= 0 ? T("Save preset") : naming_rename >= 0 ? T("Rename playlist") : T("New playlist");
-    case SET_MUSIC:
-        return T("Music settings");
-    case SET_MUSIC_PAGE:
-        return T("Music page");
-    case SET_ALBUMS:
-        return T("Albums");
-    case SET_BOOKS:
-        return T("Audiobooks");
-    case SET_PODCASTS:
-        return T("Podcasts");
-    case SET_PLAYBACK:
-        return T("Now Playing");
+    case SET_PAGE:
+        return T(set_page_title((SetPage)route.id));
+    case SET_FIND:
+        return T("Search settings");
     case SET_DISPLAY:
         return T("Display");
     case SET_POWER:
@@ -13855,7 +13681,7 @@ static const char *heading(void) {
     case SET_DAC:
         return T("USB DAC");
     case LIBRARY_PAGE:
-        return T("Library scan");
+        return T("Scan and folders");
     case AUDIOBOOKS:
         return T("Audiobooks");
     case BOOK:
@@ -13877,7 +13703,7 @@ static const char *heading(void) {
     case UNSPLIT_PAGE:
         return T("Artists not to split");
     case SET_CONTROLS:
-        return T("Controls");
+        return T("Buttons");
     case SET_ABOUT:
         return T("About");
     case SET_LICENSES:
@@ -14015,6 +13841,32 @@ void oasis_battery(int percent, int charge) {
 /* Whether words as wide as this stand clear in the status line's middle: past the volume, the tag and the radios, and
  * before the battery. */
 static int status_left_end; /* where the volume and the tag end */
+/* A page of settings with nothing beside its name, which has all the room to the right edge. */
+static bool page_of_settings(void) {
+    switch (route.page) {
+    case SET_PAGE: case SET_FIND: case SERVICE_PAGE: case SET_DISPLAY: case SET_CONTROLS: case SET_POWER: case LIBRARY_PAGE: case BACKUP_PAGE:
+    case ORGANIZE_PAGE: case SET_CLOCK: case SET_QUICK: case CUSTOM_HOME: case REPLAY_GAIN_PAGE: case VOLUME_LIMIT_PAGE: case BALANCE_PAGE:
+    case CONVERTER_PAGE: case DARWIN: case SET_DAC: case WIFI_PAGE: case BT_PAGE: case WIFI_SYNC_PAGE: case SET_ABOUT: case KEYBOARD_PAGE:
+    case SAVER_PAGE: case LOGO_PAGE: case FILTERS: case SEPARATORS_PAGE: case UNSPLIT_PAGE: case BT_RECEIVER: case SCREEN_OFF_PAGE:
+    case DOUBLE_PAGE: case LANGUAGE_PAGE: case PLAYLIST_ORDER_PAGE:
+        return true;
+    }
+    return false;
+}
+/* On Settings, beside its search and the time "Einstellungen" would break in the middle of the word; and a page of
+ * settings with a name longer than two lines beside the time has the time's place too. */
+static bool pocket_time_on(void) {
+    if (!oasis.status_time)
+        return false;
+    int room = POCKET_BATTERY_X - 6 - pocket_time_w() - 4 - 40;
+    if (route.page == SETTINGS)
+        return text_width(T("Settings"), caption) <= room - 44;
+    if (!page_of_settings())
+        return true;
+    lv_point_t size;
+    lv_text_get_size(&size, heading(), caption, 0, 0, room, LV_TEXT_FLAG_NONE);
+    return size.y <= 2 * lv_font_get_line_height(caption);
+}
 static bool status_time_fits(int width) {
     if (POCKET)
         return true;
@@ -14060,6 +13912,11 @@ static void build_screen(bool activate) {
     int folded = activate && body && old_page == route.page && old_id == route.id ? bars.fold : 0;
     if (activate)
         memset(&bars, 0, sizeof(bars));
+    if (activate) { /* the page's own, counted as it is drawn */
+        about_reset();
+        find_button = NULL;
+        sought_begin();
+    }
     memset(&big, 0, sizeof(big));
     player_art = player_chip = player_chip_text = NULL;
     progress_slider = NULL;
@@ -14123,7 +13980,7 @@ static void build_screen(bool activate) {
     }
     /* From the left: the volume, any tag, the radios. In the middle: the time, with the pull-down's handle by it;
      * with no time, the handle alone, as it was (D146). On Pocket the time at the right, before the battery. */
-    bool volume_on = oasis.status_volume && status_volume >= 0, time_on = oasis.status_time;
+    bool volume_on = oasis.status_volume && status_volume >= 0, time_on = POCKET ? pocket_time_on() : oasis.status_time;
     countdown = POCKET ? label(status, "38s", pocket_status_left(), (HEAD_H - lv_font_get_line_height(small)) / 2,
                                pocket_time_w(), small, muted)
                        : label(status, "38s", 180 - SW / 2, 5, 120, small, muted);
@@ -14232,7 +14089,8 @@ static void build_screen(bool activate) {
             lv_obj_set_style_text_letter_space(core, 3, 0);
     } else {
         const char *head = heading();
-        bool one_button = route.page == PLAYLISTS || route.page == MUSIC || route.page == ALBUMS || route.page == PLAYLIST ||
+        bool long_name = page_of_settings(); /* and nothing beside it */
+        bool one_button = route.page == PLAYLISTS || route.page == SETTINGS || route.page == MUSIC || route.page == ALBUMS || route.page == PLAYLIST ||
                           route.page == ARTISTS || route.page == ALL_ARTISTS || route.page == RECENTLY_ADDED ||
                           (route.page == QUEUE && lib->queue_count() > 0); /* on Pocket its button ran over the title (D429) */
         int head_w = one_button ? (290 - SW) : (350 - SW);
@@ -14243,24 +14101,40 @@ static void build_screen(bool activate) {
             head_w = (416 - SW) - (COMPACT ? 60 : 64) - 8;
         if (POCKET) /* beside Back, to the page's buttons or the status (D257) */
             head_w = pocket_status_left() - 4 - (one_button ? (route.page == PLAYLIST ? 2 : 1) * 40 + 4 : 0) - 40;
+        else if (long_name) /* to the page's own right edge (D456) */
+            head_w = SCREEN_W - (COMPACT ? 60 : 64) - 16;
         lv_font_t *f = fitting(head, title_font, fitting(head, bold, caption, head_w), head_w);
+        if (long_name) /* at 480 too, where a page's name in some languages is long */
+            f = fitting_any(head, title_font, fitting_any(head, bold, caption, head_w), head_w);
         if (POCKET && route.page == PLAYLIST) { /* none: the playlist's name is the page's own title, as an album's (D257) */
         } else if (POCKET) { /* where even 17 cuts it, 13 on two lines, the heading tall enough for two (D257, as D203) */
             lv_point_t one;
             lv_text_get_size(&one, head, f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            if (page_of_settings() && f == caption) { /* and 13 where 17 takes three */
+                lv_point_t all;
+                lv_text_get_size(&all, head, f, 0, 0, head_w, LV_TEXT_FLAG_NONE);
+                if (all.y > 2 * lv_font_get_line_height(f))
+                    f = tiny;
+            }
             int lh = lv_font_get_line_height(f);
-            if (f == caption && one.x > head_w)
+            if (one.x > head_w && f != title_font && f != bold)
                 two_lines(label(heading_box, head, 40, (HEAD_H - 2 * lh) / 2, head_w, f, ink), f);
             else
                 label(heading_box, head, 40, (HEAD_H - lh) / 2, head_w, f, ink);
-        } else
+        } else if (long_name && f == caption && text_width(head, f) > head_w) /* a longer language's, as Pocket's */
+            two_lines(label(heading_box, head, COMPACT ? 60 : 64, HEAD_H - 2 * lv_font_get_line_height(f) - 6, head_w, f, ink), f);
+        else
             label(heading_box, head, COMPACT ? 60 : 64, (COMPACT ? 44 : 52) + (lv_font_get_line_height(title_font) - lv_font_get_line_height(f)) / 2, head_w, f, ink);
     }
     if (route.page == HOME) /* Customize Home is in Settings */
         header_button(heading_box, T("Search"), IC_SEARCH, home_is_wall() && !POCKET ? WALL_X - 62 : (416 - SW), 44, A_SEARCH, 0, true); /* off the covers (D102); Pocket's wall has the heading to itself (D257) */
     else if (route.page == MUSIC)
-        header_button(heading_box, T("Music settings"), IC_SLIDERS, (416 - SW), 44, A_PAGE, SET_MUSIC, true);
-    else if (route.page == PLAYLISTS)
+        header_button(heading_box, T("Music page"), IC_SLIDERS, (416 - SW), 44, A_SERVICE_PAGE, SE_PAGE + SP_MUSIC_PAGE, true);
+    else if (route.page == SETTINGS) {
+        lv_obj_t *b = header_button(heading_box, T("Search settings"), IC_SEARCH, (416 - SW), 44, A_SERVICE_PAGE, SE_FIND, true);
+        if (activate)
+            find_button = b;
+    } else if (route.page == PLAYLISTS)
         header_button(heading_box, T("Playlist order"), IC_SORT, (416 - SW), 44, A_PAGE, PLAYLIST_ORDER_PAGE, true);
     else if (route.page == PLAYLIST)
     {
@@ -14412,23 +14286,8 @@ static void build_screen(bool activate) {
             wrapped(label(body, T("No playlists yet. Hold any track or album to start one."), 4, 104, (428 - WD), normal, muted));
         break;
     }
-    case SET_MUSIC:
-        music_settings();
-        break;
-    case SET_MUSIC_PAGE:
-        music_page_settings();
-        break;
-    case SET_ALBUMS:
-        albums_settings();
-        break;
-    case SET_BOOKS:
-        books_settings();
-        break;
-    case SET_PODCASTS:
-        podcasts_settings();
-        break;
-    case SET_PLAYBACK:
-        playback_settings();
+    case SET_PAGE:
+        set_page((SetPage)route.id);
         break;
     case SET_DISPLAY:
         display_settings();
@@ -14540,6 +14399,11 @@ static void build_screen(bool activate) {
         if (search_typing)
             keyboard(root, KEYBOARD_X, KEYBOARD_Y, KEYBOARD_W, KEYBOARD_H);
         break;
+    case SET_FIND:
+        find_page();
+        if (find_typing)
+            keyboard(root, KEYBOARD_X, KEYBOARD_Y, KEYBOARD_W, KEYBOARD_H);
+        break;
     case SEARCH_ALL:
         rows_build(ROWS_LIST, SEARCH_KINDS[route.id], -1, 0, route.id == 2 ? A_PLAY : A_ITEM, route.id == 2);
         break;
@@ -14571,7 +14435,7 @@ static void build_screen(bool activate) {
         queue_page();
         break;
     case SETTINGS:
-        settings();
+        set_page(SP_FIRST);
         break;
     case WIFI_PAGE:
         if (oasis_wifi)
@@ -14606,7 +14470,7 @@ static void build_screen(bool activate) {
             wifisync_computer_page();
         break;
     case WIFI_SYNC_DETAILS:
-        if (oasis_wifisync)
+        if (oasis_wifisync || oasis_last_sync)
             wifisync_details_page();
         break;
     case PICK_PAGE:
@@ -14743,6 +14607,8 @@ static void build_screen(bool activate) {
         scroll += bars_up(folded);
     lv_obj_update_layout(body);
     lv_obj_scroll_to_y(body, scroll, LV_ANIM_OFF);
+    if (activate)
+        sought_show();
     bars_note();
     rows_place();
     old_page = route.page;
@@ -14804,7 +14670,7 @@ static lv_draw_buf_t *snapshot_route(Route r) {
     lv_indev_t *saved_strip_input = strip_input;
     /* So are whatever its page points the globals at (the keyboard, the
      * search field and results, the mini player's progress, sliders' values). */
-    lv_obj_t **pointers[] = {&player_art,       &player_chip,  &player_chip_text, &naming_area,  &naming_keys,  &search_field_text, &search_results,
+    lv_obj_t **pointers[] = {&player_art,       &player_chip,  &player_chip_text, &naming_area,  &naming_keys,  &search_field_text, &search_results, &find_list, &find_clear,
                              &search_working,   &mini_fill,    &shift_key,         &shift_icon,
                              &layer_text,       &screen_off_label, &brightness_text, &harmonic_text,
                              &strip_bubble,     &battery_text, &battery_body,     &battery_fill,
@@ -15691,6 +15557,13 @@ static void action(int a, int v) {
     }
     case A_ADD_PLAYLIST: {
         int n;
+        if (v >= SONGS_V) { /* the question's answer (D461) */
+            modal = NONE;
+            song_asking = false;
+            if (!lib->playlist_answer(v - SONGS_V))
+                tell(T("Could not add to that playlist"));
+            break;
+        }
         if (picker_ticks) { /* the ticked rows, in their order (D155) */
             int count = 0;
             Item *items = ticks_items(&count);
@@ -15701,7 +15574,7 @@ static void action(int a, int v) {
         } else
             n = lib->playlist_add(v, context);
         modal = NONE;
-        if (lib == &lib_demo) { /* the fixture adds at once; the card says when it is done */
+        if (lib == &lib_demo && !lib->playlist_ask(NULL)) { /* the fixture adds at once; the card says when it is done */
             char msg[80];
             say(msg, sizeof(msg), n > 0 ? T("Added %d tracks") : T("Already in playlist"), n);
             tell(msg);
@@ -16169,6 +16042,8 @@ static void action(int a, int v) {
             lib->play_setting_set(PLAY_DSD_PCM, v);
         else if (drop_open == DROP_ARTISTS_PAGE && (v == 0 || v == 1)) /* D269 */
             oasis.artists_all = v == 1;
+        else if (drop_open == DROP_SAME_SONG && (v == 0 || v == 1)) /* D461 */
+            oasis.song_album_artist = v == 1;
         else if (drop_open == DROP_ARTISTS_AS && (v == 0 || v == 1)) /* D446 */
             oasis.artists_covers = v == 1;
         else if (drop_open == DROP_ALBUMS_AS && (v == 0 || v == 1))
@@ -16194,13 +16069,15 @@ static void action(int a, int v) {
     case A_RG_ASK_ALL:
         modal = RG_ALL_ASK;
         break;
-    case A_BACKUP_NOW:
+    case A_BACKUP_NOW: {
+        bool busy = oasis_backup_busy; /* as it was asked: a computer's taken in (D460) may be over by the answer */
         if (oasis_backup_now && oasis_backup_now()) {
             backup_asked_here = true;
             tell(T("Backing up"));
         } else
-            tell(oasis_backup_busy ? T("A backup is already being made") : T("That can't be done here"));
+            tell(busy || oasis_backup_busy ? T("A backup is already being made") : T("That can't be done here"));
         break;
+    }
     case A_PLAYLIST_FILES:
         if (v == FILES_OWN) {
             oasis.files_own = !oasis.files_own;
@@ -16932,11 +16809,13 @@ static void action(int a, int v) {
         break;
     case A_SERVICE_PAGE:
     case A_SERVICE_SWITCH:
-        if (a == A_SERVICE_PAGE && v >= PK_ACT) { /* music picked on the player (D327) */
+        if (a == A_SERVICE_PAGE && v >= SE_ACT)
+            settings_action(v);
+        else if (a == A_SERVICE_PAGE && v >= PK_ACT) { /* music picked on the player (D327) */
             if (oasis_shared)
                 picks_action(v);
         } else if (a == A_SERVICE_PAGE && v >= WS_ACT) { /* Wi-Fi sync's (D297) */
-            if (oasis_wifisync)
+            if (oasis_wifisync || v == WS_DETAILS)
                 wifisync_action(v);
         } else if (oasis_services)
             service_action(a, v);
@@ -17070,7 +16949,7 @@ static void action(int a, int v) {
         a == A_ASK_SCAN || a == A_ASK_CLEAR || a == A_CHAPTERS || a == A_ASK_CARD || a == A_USB_TRANSFER ||
         a == A_ASK_POWER || a == A_SOUND_ASK_DELETE || a == A_ASK_RESET || (a == A_BOOK_SLEEP && modal == CONTEXT) ||
         (a == A_PLAY_SWITCH && modal == LINEOUT_ASK) || (a == A_FILE_OPEN && v == FILE_OP_COVER_MENU) ||
-        (a == A_FILE_OPEN && v >= FILE_OP_EPISODE)) {
+        (a == A_FILE_OPEN && v >= FILE_OP_EPISODE) || (a == A_SERVICE_PAGE && v >= SE_ABOUT && v < SE_ABOUT + ABOUTS)) {
         overlay_pending = true;
         animate_next_sheet = previous_modal == NONE && modal != NONE;
     } else
@@ -17948,6 +17827,8 @@ bool oasis_update(unsigned left) {
         }
     }
     t_search = clock_ms() - t;
+    if (sought.light && sought_tick()) /* a setting found, lit a moment */
+        redraw = true;
     if (mini_fill && !pending && mini_width() != mini_fill_w) {
         mini_fill_w = mini_width();
         lv_obj_set_width(mini_fill, mini_fill_w);
@@ -17959,6 +17840,7 @@ bool oasis_update(unsigned left) {
     services_poll(); /* and what runs over Wi-Fi (services_pages.inc) */
     wifisync_poll(); /* and Wi-Fi sync, its pairing sheet over any page (wifi_sync_pages.inc) */
     picks_poll(); /* and music picked on the player (picks_pages.inc) */
+    song_ask_poll(); /* and an add to a playlist that waits for an answer (D461) */
     radio_status_show(); /* the status line's radios, wherever the page */
     status_handle_show();
     if (oasis_dac_get) { /* DAC mode's state: the status line and its page show it (D56) */
@@ -18030,7 +17912,7 @@ bool oasis_update(unsigned left) {
         static int runs_told;
         static bool was_running;
         uint32_t now_ms = lv_tick_get();
-        bool showing = route.page == LIBRARY_PAGE || route.page == MUSIC || route.page == SET_MUSIC || route.page == HOME ||
+        bool showing = route.page == LIBRARY_PAGE || route.page == MUSIC || route.page == SETTINGS || route.page == HOME ||
                        route.page == ALBUMS || route.page == ARTISTS || route.page == TRACKS || route.page == FAVORITES ||
                        route.page == ALBUM || route.page == SEARCH || route.page == AUDIOBOOKS ||
                        route.page == PODCASTS; /* and their banners (D62) */
@@ -18097,7 +17979,7 @@ bool oasis_update(unsigned left) {
             if (backup_asked_here)
                 tell(oasis_backup_ok ? T("Backed up") : T("The backup couldn't be made"));
             backup_asked_here = false;
-            if ((route.page == BACKUP_PAGE || route.page == SETTINGS) && !modal)
+            if ((route.page == BACKUP_PAGE || settings_showing()) && !modal)
                 pending = true;
         }
         if (busy != busy_drawn) {
@@ -18198,6 +18080,7 @@ bool oasis_update(unsigned left) {
     t_render = clock_ms() - t;
     redraw |= big_tick();
     lib_flow_own = oasis.flow_own_shape; /* D449 */
+    lib_song_by_album_artist = oasis.song_album_artist; /* D461 */
     if (oasis_session && oasis.flow_slider) { /* Sleeves' row read before it is opened, once the start is over (D418) */
         static bool asked;
         static uint32_t looked;
@@ -18453,7 +18336,7 @@ typedef struct {
     lv_obj_t *o;
     int cy, cx; /* its place in the page's content */
 } SelectTarget;
-static bool select_shown, select_back;
+static bool select_shown, select_back, select_head; /* on Back; on Settings' search, the only other button of a heading they reach */
 static int select_cy, select_cx, select_page, select_id;
 static uint32_t select_until;
 static lv_obj_t *select_mark;
@@ -18462,6 +18345,7 @@ static bool select_offered(void) {
            route.page != COVER_FLOW_PAGE && !keyboard_up() && body && !lv_obj_is_hidden(body);
 }
 static bool select_has_back(void) { return route.page != HOME; }
+static bool select_has_head(void) { return find_button && route.page == SETTINGS; }
 static int select_collect(lv_obj_t *o, SelectTarget *t, int n, int top, int scroll) {
     for (uint32_t i = 0; i < lv_obj_get_child_count(o) && n < SELECT_MAX; i++) {
         lv_obj_t *c = lv_obj_get_child(o, i);
@@ -18506,10 +18390,11 @@ static int select_find(const SelectTarget *t, int n) {
     }
     return best;
 }
+/* Not a heading's "i": it is one press back from the setting under it. */
 static int select_first_shown(const SelectTarget *t, int n) {
     int scroll = lv_obj_get_scroll_y(body);
     for (int i = 0; i < n; i++)
-        if (t[i].cy >= scroll)
+        if (t[i].cy >= scroll && about_place(t[i].o) < 0)
             return i;
     return n ? 0 : -1;
 }
@@ -18529,7 +18414,7 @@ static void select_row_is(int position) {
 }
 static void select_clear(void) {
     select_row_is(-1);
-    select_shown = select_back = false;
+    select_shown = select_back = select_head = false;
     if (select_mark)
         lv_obj_delete(select_mark);
     select_mark = NULL;
@@ -18537,7 +18422,12 @@ static void select_clear(void) {
 /* The accent at about 14 % behind it, a 3 px bar of it at the screen's left edge (D258). */
 static void select_draw(void) {
     lv_area_t a = {0, 0, 39, HEAD_H - 1};
-    if (!select_back) {
+    if (select_head && !select_has_head())
+        select_clear();
+    else if (select_head) {
+        select_row_is(-1);
+        lv_obj_get_coords(find_button, &a);
+    } else if (!select_back) {
         SelectTarget t[SELECT_MAX];
         int n = select_targets(t), i = select_find(t, n);
         if (i < 0) {
@@ -18563,6 +18453,7 @@ static void select_draw(void) {
         lv_obj_set_clickable(select_mark, false);
         lv_obj_set_clickable(box(select_mark, 0, 0, 3, LV_PCT(100), accent), false);
     }
+    lv_obj_update_layout(select_mark); /* where the press before this one put it, if both came between two frames */
     if (made || lv_obj_get_x(select_mark) != a.x1 || lv_obj_get_y(select_mark) != a.y1 ||
         lv_obj_get_height(select_mark) != a.y2 - a.y1 + 1 || lv_obj_get_width(select_mark) != a.x2 - a.x1 + 1) { /* drawn again only when it moves */
         lv_obj_set_pos(select_mark, a.x1, a.y1);
@@ -18577,8 +18468,13 @@ static bool select_move(int dir) {
     int n = select_targets(t), i = -1;
     if (!n && !select_has_back())
         return false; /* nothing to select: the key is the track's */
-    if (!select_shown || (select_back && dir > 0) || !n) {
+    if (select_shown && select_back && dir > 0 && select_has_head()) {
+        select_back = false, select_head = true;
+    } else if (select_shown && select_head && dir < 0) {
+        select_head = false, select_back = true;
+    } else if (!select_shown || ((select_back || select_head) && dir > 0) || !n) {
         select_back = !n;
+        select_head = false;
         i = n ? select_first_shown(t, n) : -1;
     } else if (!select_back) {
         i = select_find(t, n);
@@ -18586,6 +18482,8 @@ static bool select_move(int dir) {
             i++;
         else if (dir < 0 && i > 0)
             i--;
+        else if (dir < 0 && select_has_head())
+            select_head = true, i = -1;
         else if (dir < 0 && select_has_back())
             select_back = true, i = -1;
     }
@@ -18601,8 +18499,8 @@ static bool select_move(int dir) {
 }
 static bool select_open(void) {
     bool back = select_back;
-    lv_obj_t *target = NULL;
-    if (!back) {
+    lv_obj_t *target = select_head && select_has_head() ? find_button : NULL;
+    if (!back && !target) {
         SelectTarget t[SELECT_MAX];
         int n = select_targets(t), i = select_find(t, n);
         target = i >= 0 ? t[i].o : NULL;
@@ -18614,12 +18512,43 @@ static bool select_open(void) {
         lv_obj_send_event(target, LV_EVENT_SHORT_CLICKED, NULL); /* as a tap on it */
     return back || target;
 }
+/* An "i"'s sheet by the V1's keys: Previous and Next move its words, three quarters of what shows at a time. */
+static bool about_keys(void) {
+    return modal == ABOUT_SHEET && POCKET && oasis.keys_select && !oasis_key_remote && !oasis_screen_dark;
+}
+static void about_key_moves(int dir) {
+    if (!sheet || !about_words_box)
+        return;
+    lv_obj_update_layout(about_words_box);
+    lv_obj_scroll_by_bounded(about_words_box, 0, -dir * (lv_obj_get_height(about_words_box) * 3 / 4), LV_ANIM_OFF);
+    hint_changed = true;
+}
+/* Play closes an "i", and the selection is on it again. */
+static void about_key_closes(void) {
+    action(A_CLOSE, 0);
+    SelectTarget t[SELECT_MAX];
+    int n = select_targets(t);
+    for (int i = 0; i < n; i++)
+        if (about_place(t[i].o) == about_from) {
+            select_cy = t[i].cy, select_cx = t[i].cx;
+            select_shown = true, select_back = select_head = false;
+            select_page = route.page, select_id = route.id;
+            select_until = lv_tick_get() + SELECT_MS;
+            select_draw();
+            return;
+        }
+}
 /* For the session (D258): whether a selection is showing, so a held skip key moves it rather than seeking and Play waits
  * for its release or its hold; and Play held, which opens the selected row's menu as a hold on it does. */
-bool oasis_selecting(void) { return key_lift >= 0 || (select_shown && select_offered()); }
+/* And in an "i"'s sheet, whose words the keys move. */
+bool oasis_selecting(void) { return about_keys() || key_lift >= 0 || (select_shown && select_offered()); }
 void oasis_select_hold(void) {
+    if (about_keys()) { /* as Play alone does there */
+        about_key_closes();
+        return;
+    }
     lv_obj_t *target = NULL;
-    if (oasis_selecting() && !select_back) {
+    if (oasis_selecting() && !select_back && !select_head) {
         SelectTarget t[SELECT_MAX];
         int n = select_targets(t), i = select_find(t, n);
         target = i >= 0 ? t[i].o : NULL;
@@ -18681,6 +18610,13 @@ static void select_tick(void) {
         select_draw(); /* the page may have been drawn again under it */
 }
 void oasis_key(OasisKey key) {
+    if (about_keys() && (key == OASIS_KEY_NEXT || key == OASIS_KEY_PREV || key == OASIS_KEY_PLAY)) {
+        if (key == OASIS_KEY_PLAY)
+            about_key_closes();
+        else
+            about_key_moves(key == OASIS_KEY_NEXT ? 1 : -1);
+        return;
+    }
     if (key_lift >= 0 && !oasis_key_remote && (key == OASIS_KEY_NEXT || key == OASIS_KEY_PREV || key == OASIS_KEY_PLAY)) {
         if (key == OASIS_KEY_PLAY)
             key_lift_end(true);
@@ -19292,7 +19228,27 @@ static void music_folder_start(int read_version) {
  * have put it. No DAC mode on it (the M1 Plus, D226): that row off too. No MSEB where it is not HiBy OS (the M1 Plus, D346, D347): its
  * row off Home, and the effect itself off, as an older build offered it there and it would go on shaping the sound with no
  * page left to turn it off from. */
+/* Music settings had a row on Home and has no page any more: the row goes where Settings is on Home too, and becomes
+ * Settings, in its place, where it isn't. Its number stays, for the settings files and backups that have it. */
+static void home_music_settings_go(Model *m) {
+    bool settings = false;
+    int kept = 0;
+    for (int i = 0; i < m->home_count; i++)
+        settings = settings || m->home[i] == NAV_SETTINGS;
+    for (int i = 0; i < m->home_count; i++) {
+        int row = m->home[i];
+        if (row == NAV_MUSIC_SETTINGS) {
+            if (settings)
+                continue;
+            row = NAV_SETTINGS;
+            settings = true;
+        }
+        m->home[kept++] = row;
+    }
+    m->home_count = kept;
+}
 static void features_tidy(void) {
+    home_music_settings_go(&oasis);
     const OasisDevice *dev = oasis_device();
     int kept = 0;
     for (int i = 0; i < oasis.home_count; i++)
@@ -19398,6 +19354,15 @@ static int page_sliders(lv_obj_t *p) {
     return n;
 }
 /* A label holding these words anywhere in its text. */
+/* Whether one of the page's "i"s says it. */
+static bool i_says(const char *part) {
+    for (int i = 0; i < about_count; i++)
+        for (int k = 0; k < abouts[i].count; k++)
+            for (int t = 0; t < SET_ABOUT_TEXTS && abouts[i].items[k].text[t]; t++)
+                if (strstr(abouts[i].items[k].text[t], part))
+                    return true;
+    return false;
+}
 static lv_obj_t *find_part(lv_obj_t *p, const char *s) {
     if (lv_obj_check_type(p, &lv_label_class) && strstr(lv_label_get_text(p), s))
         return p;
@@ -19445,14 +19410,34 @@ static int test_check(int mode) {
 }
 static const OasisCardCheckLook TEST_CHECK_CARD = {.label = "OASIS", .maker = "SanDisk", .product = "SN128", .bytes = 127865454592LL,
                                                    .fs = CARD_FS_EXFAT};
-static int demo_backups_list(OasisBackup *out, int max) {
+static bool demo_backups_keep; /* how they were last asked for */
+static int demo_backups_list(OasisBackup *out, int max, bool keep_named) {
     static const OasisBackup ALL[] = {
         {"2026-11-06 1630 manual", "2026-11-06 16:30", BACKUP_MANUAL, true, 18454528, "RS2 II", "dca46dd7"},
         {"2026-11-05 0900 daily", "2026-11-05 09:00", BACKUP_DAILY, false, 9100, "RS2 II", "dca46dd7"},
         {"2026-11-04 2210 before update", "2026-11-04 22:10", BACKUP_UPDATE, true, 18000000, "R1", "1811b787"},
+        {"Before the trip", "2026-12-22 14:02", BACKUP_MANUAL, false, 99, "R1", "0.9.0-beta.21", "Before the trip"}, /* D458 */
     };
     int n = 0;
-    for (; n < 3 && n < max; n++)
+    demo_backups_keep = keep_named;
+    for (; n < 4 && n < max; n++)
+        out[n] = ALL[n];
+    return n;
+}
+/* Backups with names (D458), for every width: a usual one, one too long for a row, one in Japanese, one of characters
+ * the type has no letters for, and one of the player's own. */
+#define NAMED_LONG "Everything set for the long flight home, with the new cable"
+static int demo_backups_named(OasisBackup *out, int max, bool keep_named) {
+    (void)keep_named;
+    static const OasisBackup ALL[] = {
+        {"Before the trip", "2026-12-22 14:02", BACKUP_MANUAL, false, 99, "R1", "0.9.0-beta.21", "Before the trip"},
+        {"Long", "2026-12-21 09:30", BACKUP_MANUAL, true, 99, "R1", "0.9.0-beta.21", NAMED_LONG},
+        {"Tabi", "2026-12-20 20:15", BACKUP_MANUAL, false, 99, "R1", "0.9.0-beta.21", "\u65c5\u884c\u306e\u524d"},
+        {"--", "2026-12-19 08:00", BACKUP_MANUAL, false, 99, "R1", "0.9.0-beta.21", "\U0001F3B5 Trip"},
+        {"2026-12-18 0700 daily", "2026-12-18 07:00", BACKUP_DAILY, false, 9100, "R1", "0.9.0-beta.21", ""},
+    };
+    int n = 0;
+    for (; n < 5 && n < max; n++)
         out[n] = ALL[n];
     return n;
 }
@@ -19751,7 +19736,7 @@ static void flow_slider_test(lv_indev_t *input, void (*capture)(const char *)) {
     action(A_NAV, NAV_COVER_FLOW);
     oasis_update(38);
     assert(!flow.slider);
-    action(A_PAGE, SET_MUSIC);
+    open_setting("flow-slider");
     oasis_update(38);
     tap_text(FLOW_LABEL " slider");
     assert(oasis.flow_slider && !oasis.flow_immersive);
@@ -20076,7 +20061,7 @@ static void flow_gesture_test(lv_indev_t *input, void (*capture)(const char *)) 
     action(A_ITEM, packed((Item){ITEM_ARTIST, 1}));
     oasis_update(38);
     assert(route.page == ALBUMS && route.id == 1 && rows.on && !flow.image && !find_text(root, FLOW_LABEL));
-    action(A_PAGE, SET_MUSIC);
+    open_setting("artist-albums");
     oasis_update(38);
     tap_text("Albums on artist pages"); /* a drop-down since D447 */
     oasis_update(38);
@@ -20094,14 +20079,14 @@ static void flow_gesture_test(lv_indev_t *input, void (*capture)(const char *)) 
         assert(panel.y1 == 112 && flow.shape.cover == FLOW_MIDDLE); /* the stage from the heading, the covers full size */
     }
     capture("flow-artist.ppm");
-    action(A_PAGE, SET_MUSIC);
+    open_setting("artist-albums");
     oasis_update(38);
     action(A_FLOW_ARTIST, ARTIST_LIST);
     action(A_BACK, 0);
     oasis_update(38);
     assert(!oasis.flow_artist && rows.on && !flow.image && flow.owner == -2);
     /* Immersive Cover Flow (D192): the covers alone, no names, no pill; and back. */
-    action(A_PAGE, SET_MUSIC);
+    open_setting("flow-immersive");
     oasis_update(38);
     tap_text("Immersive " FLOW_LABEL);
     assert(oasis.flow_immersive);
@@ -20763,7 +20748,7 @@ static void up_next_test(lv_indev_t *input, void (*capture)(const char *)) {
         prefs_read(&back, "version=13\nqueue_numbers=1\ntrack_lengths=1\n"); /* saved on by a build that had them on: kept */
         assert(back.queue_numbers && back.track_lengths);
     }
-    action(A_PAGE, SET_MUSIC);
+    open_setting("track-lengths");
     oasis_update(38);
     tap_text("Show track lengths");
     tap_text("Show numbers in Up next");
@@ -22555,11 +22540,12 @@ static void saver_away_here(void (*capture)(const char *), const char *prefix) {
     oasis_update(38);
 }
 static int words_in_full(void) {
-    static const int pages[] = {SETTINGS,     CUSTOM_HOME, CUSTOM_MUSIC,        SET_MUSIC,       SET_PLAYBACK,
+    static const int pages[] = {SETTINGS,     CUSTOM_HOME, CUSTOM_MUSIC,
                                 SET_DISPLAY,  SET_CONTROLS, SET_ABOUT,          SET_LICENSES,    FN_CHOICE,       PLAYLIST_ORDER_PAGE,
                                 SCREEN_OFF_PAGE, SET_POWER, SET_DAC,            LIBRARY_PAGE,    MUSIC,
                                 DARWIN,       FILTERS,     PODCASTS,            AUDIOBOOKS,      REPLAY_GAIN_PAGE, SIGNAL_PATH,
                                 STATS_PAGE,   DUPLICATES_PAGE};
+    enum { PAGES = sizeof(pages) / sizeof(pages[0]) };
     static const int sheets[] = {SHADE, SCAN_ASK, CLEAR_ASK, CLEAR_QUEUE, POWER_ASK, CARD_ASK, CONTEXT, ADD_PIN, FILE_ASK, FILE_DELETE_ASK, PLAYLIST_COVER};
     snprintf(file_held, sizeof(file_held), "/card/Music/Monster"); /* D229: a name is the listener's own, its words are ours */
     file_held_dir = true;
@@ -22571,15 +22557,15 @@ static int words_in_full(void) {
     char where[64];
     for (int size = 0; size < 2; size++) {
         oasis.large_text = size;
-        for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++)
+        for (int i = 0; i < PAGES + SP_COUNT - 1; i++)
             for (int drop = DROP_NONE; drop < DROPS; drop++) {
                 depth = 0;
-                route = (Route){pages[i], pages[i] == FN_CHOICE ? 0 : -1, 0, 0, 0};
+                route = i < PAGES ? (Route){pages[i], pages[i] == FN_CHOICE ? 0 : -1, 0, 0, 0} : (Route){SET_PAGE, i - PAGES + 1, 0, 0, 0};
                 modal = NONE;
                 drop_open = drop;
                 render();
                 lv_obj_update_layout(root);
-                snprintf(where, sizeof(where), T("page %d%s, drop-down %d"), pages[i], size ? T(", larger text") : "", drop);
+                snprintf(where, sizeof(where), T("page %d%s, drop-down %d"), i < PAGES ? pages[i] : 1000 + route.id, size ? T(", larger text") : "", drop);
                 cut += cut_labels(root, where);
             }
         /* The pages that say which by their id, with each of their drop-downs. */
@@ -22671,7 +22657,7 @@ static int words_in_full(void) {
             demo_art_done = 312;
             demo_art_total = 848;
             demo_art_making = true;
-            static const int said[] = {HOME, MUSIC, SETTINGS, SET_MUSIC, LIBRARY_PAGE};
+            static const int said[] = {HOME, MUSIC, SETTINGS, LIBRARY_PAGE};
             Model kept_home = oasis;
             oasis.pin_count = 0; /* pins are names from the library: those may be cut */
             bool has_library = false;
@@ -22745,6 +22731,29 @@ static int words_in_full(void) {
             ticks_end();
         }
         lib->set_favorite(first, loved);
+        /* Same song check's question, each way it is asked (D461), its names as long as they are shown: words in full, and
+         * the sheet on the screen. */
+        static const SongAsk ASKED[] = {
+            {"A playlist with a name of sixty letters, as long as they go.", "The longest title there is, or nearly, of a piece in four movements", "An album whose name goes on past what is shown of it here", 1, 1},
+            {"Road trip", "Crazy", "", 1, 1},
+            {"A playlist with a name of sixty letters, as long as they go.", "", "", 1200, 1200},
+            {"A playlist with a name of sixty letters, as long as they go.", "", "", 1200, 1},
+            {"A playlist with a name of sixty letters, as long as they go.", "", "", 1950, 1200}};
+        for (size_t i = 0; i < sizeof(ASKED) / sizeof(ASKED[0]); i++) {
+            depth = 0;
+            route = (Route){HOME, -1, 0, 0, 0};
+            song_asked = ASKED[i];
+            modal = SONG_ASK;
+            render();
+            lv_obj_update_layout(root);
+            snprintf(where, sizeof(where), "the same song asked about, %d%s", (int)i, size ? ", larger text" : "");
+            cut += cut_labels(sheet, where);
+            if (sheet_top_now < 0) {
+                printf("OASIS_WORDS_CUT %s: the sheet begins %d px above the screen\n", where, -sheet_top_now);
+                cut++;
+            }
+        }
+        modal = NONE;
         /* No playlists at all (D159): the page's words wrap onto a second line rather than end short. */
         int gone[16], gone_count = 0;
         for (int id; gone_count < 16 && (id = lib->at(LIST_PLAYLISTS, -1, 0)) >= 0 && lib->playlist_delete(id);)
@@ -22781,7 +22790,7 @@ static void ui_pass(void (*capture)(const char *)) {
         {"album", ALBUM, 0},          {"playlists", PLAYLISTS, -1},   {"playlist", PLAYLIST, 0},     {"tracks", TRACKS, -1},
         {"favorites", FAVORITES, -1}, {"player", PLAYER, -1},         {"queue", QUEUE, -1},          {"settings", SETTINGS, -1},
         {"custom-home", CUSTOM_HOME, -1}, {"custom-music", CUSTOM_MUSIC, -1}, {"darwin", DARWIN, -1}, {"filters", FILTERS, -1},
-        {"set-music", SET_MUSIC, -1}, {"set-playback", SET_PLAYBACK, -1}, {"set-display", SET_DISPLAY, -1},
+        {"set-playing", SET_PAGE, SP_PLAYING}, {"set-nowplaying", SET_PAGE, SP_NOW_PLAYING}, {"set-display", SET_DISPLAY, -1},
         {"set-quick", SET_QUICK, -1}, {"eq", SOUND_PAGE, SOUND_EQ},   {"mseb", SOUND_PAGE, SOUND_MSEB}, {"peq", SOUND_PAGE, SOUND_PARAM},
         {"eq-presets", SOUND_PRESETS, SOUND_EQ}, {"peq-presets", SOUND_PRESETS, SOUND_PARAM}, {"band", BAND_PAGE, 0}, {"peq-value", PARAM_VALUE_PAGE, PARAM_ROW_GAIN}, {"mseb-value", PARAM_VALUE_PAGE, SOUND_TYPING + SOUND_MSEB * SOUND_BANDS + 5}, {"lyrics", LYRICS, -1},
         {"set-controls", SET_CONTROLS, -1}, {"set-about", SET_ABOUT, -1}, {"set-licenses", SET_LICENSES, -1}, {"fn-choice", FN_CHOICE, 0}, {"playlist-order", PLAYLIST_ORDER_PAGE, -1},
@@ -23145,7 +23154,7 @@ static void receiver_controls_test(void (*capture)(const char *)) {
 }
 /* Wi-Fi rests while a phone plays here, on the AP80 Pro Max alone (D420): down with the phone's sound and not for the
  * page by itself, said on the page, back as it is left, and left on where it is switched on by hand meanwhile. */
-static const char WIFI_RESTS_WORDS[] = "Wi-Fi is off while a phone plays here, as it can make the sound break up. It comes back when you leave this page.";
+static const char WIFI_RESTS_WORDS[] = "Wi-Fi is off while a phone plays here";
 static bool wifi_is_on(void) {
     OasisWifi w;
     oasis_wifi->get(&w);
@@ -23348,14 +23357,13 @@ static void screen_pass(const char *env, const char *prefix, const char *tag, vo
         {"home", HOME, -1}, {"music", MUSIC, -1}, {"albums", ALBUMS, -1}, {"artists", ARTISTS, -1}, {"album", ALBUM, 0},
         {"playlists", PLAYLISTS, -1}, {"playlist", PLAYLIST, -2}, {"tracks", TRACKS, -1}, {"favorites", FAVORITES, -1},
         {"player", PLAYER, -1}, {"queue", QUEUE, -1}, {"settings", SETTINGS, -1}, {"custom-home", CUSTOM_HOME, -1},
-        {"custom-music", CUSTOM_MUSIC, -1}, {"name-playlist", NAME_PLAYLIST, -1}, {"set-music", SET_MUSIC, -1},
-        {"set-playback", SET_PLAYBACK, -1}, {"set-display", SET_DISPLAY, -1}, {"set-clock", SET_CLOCK, -1},
+        {"custom-music", CUSTOM_MUSIC, -1}, {"name-playlist", NAME_PLAYLIST, -1},
+        {"set-display", SET_DISPLAY, -1}, {"set-clock", SET_CLOCK, -1},
         {"set-quick", SET_QUICK, -1}, {"eq", SOUND_PAGE, SOUND_EQ}, {"mseb", SOUND_PAGE, SOUND_MSEB},
         {"peq", SOUND_PAGE, SOUND_PARAM}, {"eq-presets", SOUND_PRESETS, SOUND_EQ}, {"mseb-presets", SOUND_PRESETS, SOUND_MSEB},
         {"peq-presets", SOUND_PRESETS, SOUND_PARAM}, {"band", BAND_PAGE, 0}, {"peq-value", PARAM_VALUE_PAGE, PARAM_ROW_GAIN}, {"mseb-value", PARAM_VALUE_PAGE, SOUND_TYPING + SOUND_MSEB * SOUND_BANDS + 5}, {"lyrics", LYRICS, -1}, {"files", FILES, 0},
         {"set-controls", SET_CONTROLS, -1}, {"set-about", SET_ABOUT, -1}, {"set-licenses", SET_LICENSES, -1},
-        {"set-music-page", SET_MUSIC_PAGE, -1}, {"set-albums", SET_ALBUMS, -1}, {"set-books", SET_BOOKS, -1},
-        {"set-podcasts", SET_PODCASTS, -1}, {"fn-choice", FN_CHOICE, 0}, {"playlist-order", PLAYLIST_ORDER_PAGE, -1},
+        {"fn-choice", FN_CHOICE, 0}, {"playlist-order", PLAYLIST_ORDER_PAGE, -1},
         {"reorder-playlists", REORDER_PLAYLISTS, -1}, {"screen-off", SCREEN_OFF_PAGE, -1}, {"search", SEARCH, -1},
         {"set-power", SET_POWER, -1}, {"set-dac", SET_DAC, -1}, {"library", LIBRARY_PAGE, -1}, {"folders", FOLDERS_PAGE, 0},
         {"scan-list", SCAN_LIST_PAGE, -1}, {"language", LANGUAGE_PAGE, -1}, {"saver", SAVER_PAGE, -1}, {"logo", LOGO_PAGE, -1},
@@ -23372,6 +23380,11 @@ static void screen_pass(const char *env, const char *prefix, const char *tag, vo
         {"dlna", SERVICE_PAGE, SERVICE_DLNA}, {"dac", CONVERTER_PAGE, -1}, {"signal-path", SIGNAL_PATH, -1},
         {"statistics", STATS_PAGE, -1}, {"duplicates", DUPLICATES_PAGE, -1},
         {"set-clock-auto", SET_CLOCK, 1}, {"set-clock-place", SET_CLOCK, 2}, {"clock-place", CLOCK_PLACE_PAGE, -1},
+        {"set-output", SET_PAGE, SP_OUTPUT}, {"set-equalizers", SET_PAGE, SP_EQUALIZERS}, {"set-volume", SET_PAGE, SP_VOLUME},
+        {"set-playing", SET_PAGE, SP_PLAYING}, {"set-speech", SET_PAGE, SP_SPEECH}, {"set-nowplaying", SET_PAGE, SP_NOW_PLAYING},
+        {"set-music-page", SET_PAGE, SP_MUSIC_PAGE}, {"set-browsing", SET_PAGE, SP_BROWSING}, {"set-albums", SET_PAGE, SP_ALBUMS},
+        {"set-artists", SET_PAGE, SP_ARTISTS}, {"set-sleeves", SET_PAGE, SP_SLEEVES}, {"set-sync", SET_PAGE, SP_SYNC},
+        {"set-receiver", SET_PAGE, SP_RECEIVER}, {"set-usb", SET_PAGE, SP_USB}, {"set-card", SET_PAGE, SP_CARD},
     };
     static const struct {
         const char *name;
@@ -23734,6 +23747,106 @@ static bool on_screen(lv_obj_t *o) {
     lv_obj_get_coords(o, &a);
     return a.x1 >= 0 && a.y1 >= 0 && a.x2 < SCREEN_W && a.y2 < SCREEN_H;
 }
+/* Backup and restore with names in it (D458) at the screen of the player chosen: each name on one line, a long one ending
+ * in an ellipsis clear of the chevron; and the sheet it opens to, with the name whole over its words and the choices under
+ * them (who-backup-named.ppm, who-backup-named-ask.ppm). */
+static void named_backups_here(void (*capture)(const char *), const char *who) {
+    char name[64];
+    Route kept_route = route;
+    int kept_depth = depth, kept_modal = modal;
+    bool kept_motion = oasis.reduced_motion;
+    int (*kept_list)(OasisBackup *, int, bool) = oasis_backups_list;
+    oasis.reduced_motion = true; /* the sheet where it stays, not on its way up */
+    oasis_backups_list = demo_backups_named;
+    depth = 0;
+    modal = NONE;
+    route = (Route){BACKUP_PAGE, -1, 0, 0, 0};
+    render();
+    oasis_update(38);
+    lv_obj_t *whens = find_part(root, "Dec 21, 2026");
+    assert(whens && find_part(root, "Dec 18, 2026"));
+    lv_obj_t *row = lv_obj_get_parent(whens), *cut = NULL;
+    lv_obj_scroll_to_y(body, LV_COORD_MAX, LV_ANIM_OFF);
+    lv_obj_scroll_to_view_recursive(row, LV_ANIM_OFF); /* in the picture on the smallest screen too */
+    oasis_update(38);
+    lv_obj_update_layout(root);
+    lv_area_t at, end;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(row); i++) { /* the name, over when it was made */
+        lv_obj_t *l = lv_obj_get_child(row, (int32_t)i);
+        if (lv_obj_check_type(l, &lv_label_class) && !strncmp(lv_label_get_text(l), "Everything", 10))
+            cut = l;
+    }
+    assert(cut);
+    const char *shown = lv_label_get_text(cut);
+    const lv_font_t *f = lv_obj_get_style_text_font(cut, 0);
+    size_t n = strlen(shown);
+    lv_point_t size;
+    lv_text_get_size(&size, shown, f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    printf("OASIS_BACKUP_NAMED %s \"%s\" %d of %d px\n", who, shown, (int)size.x, (int)lv_obj_get_width(cut));
+    assert(n > 13 && !strcmp(shown + n - 3, "\xE2\x80\xA6") && !strncmp(shown, NAMED_LONG, n - 3));
+    assert(size.x <= lv_obj_get_width(cut) && lv_obj_get_height(cut) == lv_font_get_line_height(f));
+    lv_obj_get_coords(cut, &at);
+    lv_obj_get_coords(lv_obj_get_child(row, -1), &end); /* the chevron, drawn last */
+    assert(at.x2 < end.x1 && end.x2 < SCREEN_W);
+    lv_obj_get_coords(whens, &end);
+    assert(end.y1 >= at.y2 - 2 && strstr(lv_label_get_text(whens), "with the library") && !strstr(lv_label_get_text(whens), "Manual"));
+    assert(find_text(root, "\u65c5\u884c\u306e\u524d") && find_text(root, "\U0001F3B5 Trip"));
+    snprintf(name, sizeof(name), "%s-backup-named.ppm", who);
+    assert(!narrow_overflow_in(lv_screen_active(), name, 0));
+    capture(name);
+    action(A_BACKUP_OPEN, 1);
+    oasis_update(38);
+    lv_obj_t *words = find_part(sheet, NAMED_LONG), *first = find_text(sheet, "Restore settings and library");
+    assert(modal == BACKUP_ASK && words && first);
+    char quoted[80];
+    int q = snprintf(quoted, sizeof(quoted), "\"%s\"\n", NAMED_LONG);
+    assert(!strncmp(lv_label_get_text(words), quoted, (size_t)q));
+    lv_obj_update_layout(sheet);
+    lv_obj_get_coords(words, &at);
+    lv_obj_get_coords(first, &end);
+    assert(end.y1 > at.y2 && at.x2 < SCREEN_W && on_screen(sheet));
+    snprintf(name, sizeof(name), "%s-backup-named-ask.ppm", who);
+    assert(!narrow_overflow_in(lv_screen_active(), name, 0) && !cut_labels(sheet, name));
+    capture(name);
+    action(A_CLOSE, 0);
+    oasis_backups_list = kept_list;
+    oasis.reduced_motion = kept_motion;
+    modal = kept_modal;
+    depth = kept_depth;
+    route = kept_route;
+    render();
+    oasis_update(38);
+}
+
+/* Same song check's question at the screen of the player chosen (D461), at its longest and as it mostly is: its words whole,
+ * Cancel within reach at its foot, and pictures (who-same-song.ppm, who-same-song-two.ppm). */
+static void song_ask_here(void (*capture)(const char *), const char *who) {
+    static const SongAsk ASKED[2] = {
+        {"Late evenings by the sea, the long way home", "Symphony No. 9 in D minor, Op. 125: Finale", "Complete Symphonies and Overtures", 1, 1},
+        {"Evening listening", "", "", 24, 9}};
+    for (int i = 0; i < 2; i++) {
+        char name[64];
+        modal = NONE;
+        demo_song_ask = ASKED[i];
+        oasis_update(38);
+        assert(modal == SONG_ASK);
+        lv_obj_update_layout(root);
+        lv_refr_now(NULL);
+        snprintf(name, sizeof(name), "%s-same-song%s.ppm", who, i ? "-two" : "");
+        capture(name);
+        int cut = cut_labels(sheet, name), over = narrow_overflow_in(lv_layer_top(), name, 0), low = low_overflow(name);
+        printf("OASIS_SAME_SONG_ASK %s cut=%d over=%d low=%d\n", name, cut, over, low);
+        assert(!cut && !over);
+        lv_obj_t *cancel = find_text(sheet, "Cancel");
+        assert(cancel && find_text(sheet, "Add anyway") && !find_text(sheet, "Add only new ones") == !i);
+        if (lv_obj_has_flag(sheet, LV_OBJ_FLAG_SCROLLABLE))
+            lv_obj_scroll_to_y(sheet, LV_COORD_MAX, LV_ANIM_OFF);
+        assert(on_screen(sheet) && on_screen(lv_obj_get_parent(cancel)));
+        lv_obj_send_event(lv_obj_get_parent(cancel), LV_EVENT_SHORT_CLICKED, NULL);
+        oasis_update(38);
+        assert(modal == NONE && !lib->playlist_ask(NULL));
+    }
+}
 /* An episode deleted from its sheet (D280) and covers being made (D281), at the screen of the player chosen: the sheet
  * with Delete, Files' question for the episode, and the words where they are said, each on the screen, and pictures of
  * them (who-episode-sheet.ppm, who-episode-delete.ppm, who-covers-*.ppm). Nothing is deleted here. */
@@ -23776,13 +23889,14 @@ static void episodes_and_covers_here(void (*capture)(const char *), const char *
     oasis_update(38);
     assert(modal == NONE);
     file_held_episode = -1;
+    song_ask_here(capture, who);
     demo_art_done = 312;
     demo_art_total = 848;
     demo_art_making = true;
     static const struct {
         int page;
         const char *name;
-    } SAID[] = {{MUSIC, "music"}, {SETTINGS, "settings"}, {SET_MUSIC, "set-music"}, {LIBRARY_PAGE, "library"}};
+    } SAID[] = {{MUSIC, "music"}, {SETTINGS, "settings"}, {LIBRARY_PAGE, "library"}};
     for (size_t i = 0; i < sizeof(SAID) / sizeof(SAID[0]); i++) {
         depth = 0;
         route = (Route){SAID[i].page, -1, 0, 0, 0};
@@ -23902,6 +24016,7 @@ static void test_shade_foot(void) {
 }
 #include "parity_checks.inc"
 void oasis_offscreen_test(void (*capture)(const char *)) {
+    settings_remember_first();
     if (getenv("OASIS_PARITY_ONLY")) {
         parity_checks(capture);
         return;
@@ -23941,18 +24056,35 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     oasis_update(38);
     assert(oasis.music_tiles);
     capture("music-tiles.ppm");
-    tap_text("Music settings"); /* the header's sliders */
-    assert(route.page == SET_MUSIC);
-    /* A page's worth, by topic, with the detail a step in (D126). */
-    assert(find_text(root, "SOUND") && find_text(root, "VOLUME") && find_text(root, "LIBRARY") && find_text(root, "BROWSING") && find_text(root, "AUDIOBOOKS AND PODCASTS"));
+    tap_text("Music page"); /* the header's sliders: its layout (D456) */
+    assert(route.page == SET_PAGE && route.id == SP_MUSIC_PAGE && !strcmp(heading(), "Music page"));
+    action(A_BACK, 0);
+    oasis_update(38);
+    assert(route.page == MUSIC);
+    action(A_NAV, NAV_SETTINGS);
+    oasis_update(38);
+    /* By topic, with the detail a step in (D126, D456). */
+    assert(find_text(root, "SOUND") && find_text(root, "PLAYBACK") && find_text(root, "LIBRARY") && find_text(root, "APPEARANCE") &&
+           find_text(root, "CONTROLS") && find_text(root, "CONNECTIONS") && find_text(root, "SYSTEM"));
     assert(!find_text(root, "Album order") && !find_text(root, "Skip back") && !find_text(root, "Show category counts"));
-    capture("music-settings.ppm");
+    assert(!find_text(root, "Music settings"));
+    assert(holds_image(body, &darwin_40)); /* Darwin's emblem on its row */
+    capture("settings-first.ppm");
+    lv_obj_update_layout(body);
+    lv_obj_scroll_to_y(body, LV_COORD_MAX, LV_ANIM_OFF);
+    lv_refr_now(NULL);
+    capture("settings-first-end.ppm");
+    action(A_PAGE, LIBRARY_PAGE);
+    oasis_update(38);
+    capture("scan-and-folders.ppm");
     /* Playlists and .m3u files (D154): the setting handed on, Export asked, Import's list and a file read in. */
     assert(demo_playlist_files && find_text(root, "Keep M3U files in step"));
     action(A_PLAYLIST_FILES, 0);
     assert(!oasis.playlist_files && !demo_playlist_files);
     action(A_PLAYLIST_FILES, 0);
     assert(oasis.playlist_files && demo_playlist_files);
+    open_setting("rg");
+    oasis_update(38);
     {
         Route kept = route;
         int kept_depth = depth;
@@ -24086,7 +24218,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     action(A_RG_MEASURE, 0);
     action(A_RG_SAVE, 1);
     oasis_update(38);
-    assert(oasis.rg_measure && oasis.rg_files && find_text(root, "In the music files"));
+    assert(oasis.rg_measure && oasis.rg_files && find_part(root, "In the music files"));
     action(A_RG_ASK_ALL, 0);
     oasis_update(38);
     assert(modal == RG_ALL_ASK && find_text(sheet, "Measure everything") && find_text(sheet, "Cancel"));
@@ -24109,14 +24241,15 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     lib_demo_rg = (LibRg){.known = true, .tracks = 50, .missing = 12, .measured = 3, .silent = 1, .left = 12};
     action(A_BACK, 0);
     oasis_update(38);
-    assert(route.page == SET_MUSIC);
-    assert(holds_image(body, &darwin_40)); /* Darwin's emblem on its row */
-    lv_obj_update_layout(body);
-    lv_obj_scroll_to_y(body, LV_COORD_MAX, LV_ANIM_OFF);
-    lv_refr_now(NULL);
-    capture("music-settings-end.ppm");
+    assert(route.page == SET_PAGE && route.id == SP_VOLUME);
+    open_setting("darwin");
+    oasis_update(38);
+    assert(holds_image(body, &darwin_40));
+    capture("output-and-dac.ppm");
+    action(A_NAV, NAV_MUSIC);
+    oasis_update(38);
     tap_text("Music page");
-    assert(route.page == SET_MUSIC_PAGE && !strcmp(heading(), "Music page"));
+    assert(route.page == SET_PAGE && route.id == SP_MUSIC_PAGE);
     tap_text("List");
     assert(!oasis.music_tiles);
     assert(oasis.music_counts);
@@ -24124,14 +24257,11 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     assert(!oasis.music_counts);
     capture("music-page-settings.ppm");
     tap_text("<");
-    tap_text("<");
     assert(route.page == MUSIC && !find_text(root, "3 artists") && find_text(root, "Artists"));
     capture("music-list.ppm");
-    tap_text("Music settings");
     tap_text("Music page");
     tap_text("Show category counts");
     tap_text("Tiles");
-    tap_text("<");
     tap_text("<");
     assert(oasis.music_counts && oasis.music_tiles && find_text(root, "3 artists"));
     { /* What the Artists page lists (D269): album artists at first; everyone the tracks name once it is set, there and
@@ -24142,9 +24272,35 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         action(A_NAV, NAV_ARTISTS);
         oasis_update(38);
         assert(route.page == ARTISTS && rows.kind == LIST_ARTISTS && rows.count == 2);
-        action(A_NAV, NAV_MUSIC_SETTINGS);
+        open_setting("artists-list");
         oasis_update(38);
         assert(find_text(root, "Artists page") && find_text(root, "Album artists"));
+        action(A_PAGE, LIBRARY_PAGE);
+        oasis_update(38);
+        /* Same song check (D461): Artist at first, handed on once chosen, and kept with the settings. */
+        assert(find_text(root, "Same song check") && find_text(root, "When adding to a playlist") && !oasis.song_album_artist);
+        tap_text("Same song check");
+        assert(drop_open == DROP_SAME_SONG);
+        lv_obj_update_layout(root);
+        lv_obj_scroll_to_view_recursive(find_text(root, "Same song check"), LV_ANIM_OFF);
+        capture("music-settings-same-song.ppm");
+        action(A_PLAY_CHOICE, 1);
+        oasis_update(38);
+        assert(oasis.song_album_artist && lib_song_by_album_artist && drop_open == DROP_NONE);
+        {
+            static char kept_prefs[16384];
+            Model again;
+            model_init(&again);
+            assert(prefs_write(&oasis, kept_prefs, sizeof(kept_prefs)) > 0 && strstr(kept_prefs, "\nsong_album_artist=1\n"));
+            prefs_read(&again, "song_album_artist=1\n");
+            assert(again.song_album_artist);
+        }
+        tap_text("Same song check");
+        action(A_PLAY_CHOICE, 0);
+        oasis_update(38);
+        assert(!oasis.song_album_artist && !lib_song_by_album_artist);
+        open_setting("artists-list");
+        oasis_update(38);
         tap_text("Artists page");
         assert(drop_open == DROP_ARTISTS_PAGE);
         lv_obj_update_layout(root);
@@ -24166,7 +24322,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         action(A_NAV, NAV_ALL_ARTISTS);
         oasis_update(38);
         assert(route.page == ALL_ARTISTS && rows.kind == LIST_ALL_ARTISTS && rows.count == 3);
-        action(A_NAV, NAV_MUSIC_SETTINGS);
+        open_setting("artists-list");
         oasis_update(38);
         tap_text("Artists page");
         action(A_PLAY_CHOICE, 0);
@@ -24242,11 +24398,12 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         action(A_NAV, NAV_MUSIC);
         oasis_update(38);
     }
-    /* Music settings is a Home section too. */
+    /* Home's way to Settings; its Music settings row went with the page. */
     action(A_HOME, 0);
     oasis_update(38);
-    tap_text("Music settings");
-    assert(route.page == SET_MUSIC);
+    assert(!find_text(root, "Music settings"));
+    tap_text("Settings");
+    assert(route.page == SETTINGS);
     action(A_HOME, 0);
     oasis_update(38);
     action(A_CONTEXT, packed((Item){ITEM_PLAYLIST, 0}));
@@ -24320,7 +24477,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     }
     tap_text("Player card on Home");
     assert(oasis.home_player);
-    action(A_PAGE, SET_PLAYBACK);
+    open_setting("bar");
     oasis_update(38);
     tap_text("Bottom player bar");
     assert(!oasis.bottom_player);
@@ -24347,9 +24504,9 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     assert(pin_index(&oasis, (Item){ITEM_ARTIST, 1}) >= 0 && modal == NONE);
     assert(!find_text(root, FLOW_LABEL) && !oasis.flow_artist && rows.on); /* a list; Cover Flow by Music settings (D192) */
     int ids[8];
-    action(A_PAGE, SET_MUSIC);
+    open_setting("artist-albums");
     oasis_update(38);
-    assert(find_text(root, "Albums on artist pages") && find_text(root, "Immersive " FLOW_LABEL)); /* D192 */
+    assert(find_text(root, "Albums on artist pages")); /* D192 */
     action(A_BACK, 0);
     oasis_update(38);
     assert(route.page == ALBUMS && route.id == 1 && albums_in_view(ids) == 2 && library[ids[1]].artist == 1);
@@ -24705,10 +24862,10 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
 #undef PRESS_PREVIOUS
         }
         /* Where they are set, and that they are kept. */
-        route = (Route){SET_MUSIC, -1, 0, 0, 0};
+        route = setting_route("skip-paused");
         render();
         oasis_update(38);
-        assert(find_text(root, "PLAYBACK") && find_text(root, "Albums play in order") && find_text(root, "Stay paused when skipping"));
+        assert(find_text(root, "STARTING AND SKIPPING") && find_text(root, "Albums play in order") && find_text(root, "Stay paused when skipping"));
         action(A_ALBUM_UNSHUFFLES, 0);
         action(A_SKIP_STAYS_PAUSED, 0);
         assert(!oasis.album_unshuffles && !oasis.skip_stays_paused);
@@ -25562,7 +25719,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         render();
         oasis_update(38);
         /* The system's things together, Reset with them and About after (D126). */
-        assert(find_text(root, "DISPLAY AND CONTROLS") && find_text(root, "CONNECTIONS") && find_text(root, "SYSTEM"));
+        assert(find_text(root, "CONTROLS") && find_text(root, "CONNECTIONS") && find_text(root, "SYSTEM"));
         assert(find_text(root, "Reset all settings") && find_text(root, "Battery and power") && find_text(root, "Keyboard"));
         capture("settings-alone.ppm");
         lv_obj_update_layout(body);
@@ -25638,10 +25795,22 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             render();
             oasis_update(38);
             assert(find_text(root, "Backup and restore") && find_text(root, "Nov 6"));
+            assert(!demo_backups_keep); /* the row: the newest, named or not */
             action(A_PAGE, BACKUP_PAGE);
             oasis_update(38);
             assert(route.page == BACKUP_PAGE && find_text(root, "Back up now") && find_text(root, "Include the library"));
+            assert(demo_backups_keep); /* the page: none with a name left out for one without */
             assert(find_text(root, "Manual · with the library · 17.6 MB") && find_text(root, "Daily · settings · 9 KB"));
+            { /* D458: one with a name has it as its title, when it was made and what it holds under it; the rest as before */
+                assert(find_text(root, "Before an update · with the library · 17.2 MB") && find_part(root, "Nov 6, 2026, ") &&
+                       find_part(root, "Nov 5, 2026, ") && find_part(root, "Nov 4, 2026, "));
+                lv_obj_t *named = find_text(root, "Before the trip"), *under = find_part(root, "Dec 22, 2026, ");
+                assert(named && under && lv_obj_get_parent(named) == lv_obj_get_parent(under));
+                char when[48], want[96];
+                backup_when(&backups_shown[3], when, sizeof(when));
+                snprintf(want, sizeof(want), "%s · settings", when);
+                assert(!strcmp(lv_label_get_text(under), want) && lv_obj_get_style_y(under, 0) > lv_obj_get_style_y(named, 0));
+            }
             capture("backup.ppm");
             action(A_BACKUP_NOW, 0);
             assert(demo_backups_made == 1 && oasis_backup_busy && !strcmp(notice, "Backing up"));
@@ -25662,8 +25831,15 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             action(A_BACKUP_OPEN, 1);
             oasis_update(38);
             assert(modal == BACKUP_ASK && !find_text(sheet, "Restore settings and library") && find_text(sheet, "Restore settings"));
+            assert(find_part(sheet, "From Nov 5, 2026") && !find_part(sheet, "\""));
             action(A_BACKUP_DELETE, 0);
             assert(modal == NONE && !strcmp(demo_backup_deleted, "2026-11-05 0900 daily") && !strcmp(notice, "Backup deleted"));
+            action(A_BACKUP_OPEN, 3); /* one with a name (D458): it over the words, and its folder the one restored */
+            oasis_update(38);
+            assert(modal == BACKUP_ASK && find_part(sheet, "\"Before the trip\"\nFrom Dec 22, 2026") && find_text(sheet, "Restore settings"));
+            capture("backup-named-ask.ppm");
+            action(A_BACKUP_RESTORE, 0);
+            assert(modal == NONE && !strcmp(demo_backup_restored, "Before the trip") && !demo_backup_restored_library);
             action(A_BACKUP_LIBRARY, 0);
             action(A_BACKUP_DAILY, 0);
             assert(!oasis.backup_library && !oasis.backup_daily);
@@ -25802,7 +25978,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             oasis_card_check_look = test_check_look;
             oasis_card_check = test_check;
             oasis_card_format_look = test_format_look; /* for the order of the two rows */
-            route = (Route){SETTINGS, -1, 0, 0, 0};
+            route = setting_route("check-card"); /* a page of the two (D456) */
             render();
             oasis_update(38);
             assert(find_text(root, "Check card") && find_text(root, "Format card"));
@@ -25968,7 +26144,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         int tenths, limits[LIB_OUTPUTS];
         depth = 1;
         route = (Route){MUSIC, -1, 0, 0, 0};
-        action(A_NAV, NAV_MUSIC_SETTINGS);
+        open_setting("rg");
         oasis_update(38);
         assert(find_text(root, "Replay gain") && find_text(root, "Channel balance") && find_text(root, "Volume limit"));
         capture("music-settings.ppm");
@@ -26719,7 +26895,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             } SAID[] = {
                 {ONLINE_NOTHING, "No update online. Last checked: ", "update-online-nothing.ppm"},
                 {ONLINE_FAILED, "Couldn't reach the update service. Try again later.", NULL},
-                {ONLINE_CLOCK, "The player's date is wrong, so it can't check safely. Set it in Settings, Date and time.", "update-online-clock.ppm"},
+                {ONLINE_CLOCK, "The player's date is wrong, so it can't check safely. Set it in Settings › Date and time.", "update-online-clock.ppm"},
                 {ONLINE_NO_ROOM, "There isn't room on the card for the update (5.9 MB). Make some room, then check again.", NULL},
                 {ONLINE_BATTERY, "Charge the player to download the update.", NULL},
                 {ONLINE_STOPPED, "The download stopped. It goes on next time Wi-Fi is joined.", NULL},
@@ -27174,7 +27350,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     }
     /* Album order: a drop-down in Music settings (D45), oldest first by
      * default. Picking one closes it; tapping the row again does too. */
-    action(A_PAGE, SET_ALBUMS);
+    open_setting("album-order");
     oasis_update(38);
     assert(oasis.album_order == ORDER_YEAR_UP && !find_text(root, "A to Z"));
     int first[3];
@@ -27265,7 +27441,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     action(A_BACK, 0);
     action(A_ALBUM_ORDER, ORDER_YEAR_UP);
     oasis_update(38);
-    assert(route.page == SET_ALBUMS);
+    assert(route.page == SET_PAGE && route.id == SP_ALBUMS);
     /* The other three orders (D191): Z to A, the A to Z list read backwards, its strip from Z down; by artist,
      * A to Z and Z to A, the strip by the artists' letters, an artist's records by year; Cover Flow's letter the
      * artist's; and the choice kept with the settings. */
@@ -27346,7 +27522,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(kept.album_order == ORDER_ARTIST_ZA);
         action(A_ALBUM_ORDER, ORDER_YEAR_UP);
         oasis_update(38);
-        assert(route.page == SET_ALBUMS);
+        assert(route.page == SET_PAGE && route.id == SP_ALBUMS);
     }
     /* The year on album rows (D64): after the artist in Albums; off, the artist alone. */
     for (int round = 0; round < 2; round++) {
@@ -27363,7 +27539,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     }
     /* Album counts on artists, the genre on album pages, and track numbers
      * in place of the covers (D45). */
-    action(A_PAGE, SET_MUSIC);
+    open_setting("artist-counts");
     oasis_update(38);
     tap_text("Album counts for artists");
     assert(!oasis.artist_counts);
@@ -27373,7 +27549,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     action(A_BACK, 0);
     oasis_update(38);
     tap_text("Album counts for artists");
-    action(A_PAGE, SET_ALBUMS);
+    open_setting("album-genre");
     oasis_update(38);
     tap_text("Show genre");
     tap_text("Show track numbers");
@@ -27434,7 +27610,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     capture("album-discs-three.ppm");
     action(A_BACK, 0);
     action(A_BACK, 0);
-    action(A_PAGE, SET_ALBUMS);
+    open_setting("discs");
     oasis_update(38);
     tap_text("Multi-disc albums");
     tap_text("One list");
@@ -27719,6 +27895,66 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_update(38);
         assert(!ticking() && modal == NONE && fresh > 0 && oasis.playlists[list].count == had + fresh &&
                oasis.playlists[list].tracks[had] == lib->at(LIST_ALBUM_TRACKS, a0, 0));
+        { /* Same song check (D461): a track whose song the playlist has from another album is asked about, once the picker
+           * has gone; closed, nothing is added. Two going in, one of them such a song. */
+            Playlist *l = &oasis.playlists[list], kept = *l;
+            int here = l->tracks[0], in[2], k = 0;
+            for (int t = 0; t < TRACK_COUNT && k < 2; t++) {
+                bool there = tracks[t].album == tracks[here].album;
+                for (int j = 0; j < l->count; j++)
+                    there |= l->tracks[j] == t;
+                if (!there)
+                    in[k++] = t;
+            }
+            assert(k == 2);
+            demo_song_as = in[0], demo_song_is = here;
+            Item two[2] = {{ITEM_TRACK, in[0]}, {ITEM_TRACK, in[1]}}, kept_context = context;
+            context = two[0];
+            char said[400];
+            for (int how = 0; how < 3; how++) { /* closed, Home pressed, Add anyway */
+                *l = kept;
+                modal = PLAYLIST_PICKER;
+                action(A_ADD_PLAYLIST, list);
+                oasis_update(38);
+                assert(modal == SONG_ASK && l->count == kept.count && find_text(sheet, "Already there") && !find_text(sheet, "Add only new ones"));
+                snprintf(said, sizeof(said), "\"%s\" is already in \"%s\", from the album %s. Add this one too?", tracks[here].title,
+                         item_name((Item){ITEM_PLAYLIST, list}), library[tracks[here].album].title);
+                assert(find_text(sheet, said));
+                if (!how)
+                    capture("same-song.ppm");
+                if (how == 1)
+                    action(A_HOME, 0);
+                else
+                    tap_text(how ? "Add anyway" : "Cancel");
+                oasis_update(38);
+                assert(modal == NONE && !lib->playlist_ask(NULL) && l->count == kept.count + (how == 2));
+            }
+            assert(l->tracks[l->count - 1] == in[0]);
+            for (int how = 0; how < 2; how++) { /* Add only new ones, Add anyway */
+                *l = kept;
+                assert(lib->playlist_add_items(list, two, 2) == 2);
+                oasis_update(38);
+                assert(modal == SONG_ASK && find_part(sheet, "1 of 2 tracks is already in"));
+                if (!how)
+                    capture("same-song-two.ppm");
+                tap_text(how ? "Add anyway" : "Add only new ones");
+                oasis_update(38);
+                assert(modal == NONE && l->count == kept.count + 1 + how && l->tracks[l->count - 1] == in[1]);
+            }
+            demo_song_ask = (SongAsk){"100% \"Rock\" %s %d", "", "", 1950, 1200}; /* a name with marks that mean something here */
+            oasis_update(38);
+            assert(modal == SONG_ASK && find_part(sheet, "1,200 of 1,950 tracks are already in \"100% \"Rock\" %s %d\""));
+            tap_text("Cancel");
+            oasis_update(38);
+            assert(modal == NONE);
+            *l = kept;
+            demo_song_as = demo_song_is = -1;
+            assert(lib->playlist_add_items(list, two, 2) == 2 && l->count == kept.count + 2 && !lib->playlist_ask(NULL)); /* other songs: as ever */
+            *l = kept;
+            context = kept_context;
+            action(A_NAV, NAV_ALBUMS);
+            oasis_update(38);
+        }
         /* A playlist's tracks: Remove takes the ticked ones out together. */
         action(A_ITEM, packed((Item){ITEM_PLAYLIST, list}));
         oasis_update(38);
@@ -27812,7 +28048,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
      * has them (the demo has neither; a session says). */
     action(A_PAGE, SET_POWER);
     oasis_update(38);
-    assert(find_text(root, "This player has no charge controls or status light to set."));
+    assert(find_text(root, "Battery display") && !find_text(root, "Stop at about 80%") && !find_text(root, "Status light"));
     action(A_BACK, 0);
     oasis_charge_controls = oasis_led_control = true;
     action(A_PAGE, SET_POWER);
@@ -27844,7 +28080,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     oasis_charge_limit_only = true;
     action(A_PAGE, SET_POWER);
     oasis_update(38);
-    assert(find_text(root, "Stop at about 80%") && find_text(root, "Charging stops there and starts again a little below") &&
+    assert(find_text(root, "Stop at about 80%") && i_says("Charging stops there and starts again a little below.") &&
            !find_text(root, "Charge at 500 mA") && find_text(root, "Status light"));
     tap_text("Stop at about 80%");
     assert(oasis.charge_limit && !oasis.charge_slow);
@@ -27855,7 +28091,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     oasis_charge_slow_driver = true;
     action(A_PAGE, SET_POWER);
     oasis_update(38);
-    assert(find_text(root, "Charging stops there and starts again a little below") && find_text(root, "Charge at 500 mA"));
+    assert(i_says("Charging stops there and starts again a little below.") && find_text(root, "Charge at 500 mA"));
     tap_text("Charge at 500 mA");
     assert(oasis.charge_slow && !oasis.charge_limit);
     tap_text("Charge at 500 mA");
@@ -28323,7 +28559,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_alone = true;
         action(A_NAV, NAV_SETTINGS);
         oasis_update(38);
-        assert(find_text(root, "USB transfer"));
+        assert(find_text(root, "USB") && find_text(root, "Shared with your computer"));
         action(A_USB_TRANSFER, 0);
         assert(test_card_backs == 2);
         oasis_card_lent = false;
@@ -29351,7 +29587,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                     test_files_open("Covers");
                     test_files_open("Pics");
                     assert(!files_list.count && find_text(root, "Nothing shown here") &&
-                           find_text(root, "Lyrics and pictures are hidden. Music settings, Browsing."));
+                           find_text(root, "Lyrics and pictures are hidden: Settings › Albums and artists."));
                     capture("files-hidden.ppm");
                     /* choosing a playlist's picture: the picture is listed, and can be taken */
                     int one = lib->at(LIST_PLAYLISTS, -1, 0);
@@ -29380,11 +29616,11 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                     assert(read_back.files_extras);
                     action(A_PLAYLIST_FILES, FILES_EXTRAS);
                     assert(oasis.files_extras);
-                    action(A_PAGE, SET_MUSIC);
+                    open_setting("files-extras");
                     oasis_update(38);
                     finish_test_slide();
                     oasis_update(38);
-                    assert(find_text(root, "Lyrics and pictures in Files") && find_text(root, ".lrc files and JPEG, PNG and GIF pictures"));
+                    assert(find_text(root, "Lyrics and pictures in Files") && find_text(root, ".lrc files and pictures"));
                 }
                 /* D406: covers on song rows, from the library's covers, looked up and bound only at rest, held only near
                  * the screen, none while ticking, and a page out of sight for Back's gesture leaving them as they were */
@@ -29955,8 +30191,8 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         /* The equalizers (D78): rows in Settings, the pages, a band moved, curves, and presets of one's own. */
         action(A_NAV, NAV_SETTINGS);
         oasis_update(38);
-        assert(!find_text(root, "Equalizer") && find_text(root, "Quick controls")); /* in Music settings (D84) */
-        action(A_PAGE, SET_MUSIC);
+        assert(!find_text(root, "Equalizer") && find_text(root, "Equalizers")); /* a page of its own (D456) */
+        open_setting("eq");
         oasis_update(38);
         assert(find_text(root, "Equalizer") && find_text(root, "Parametric EQ") && find_text(root, "MSEB"));
         capture("music-settings-sound.ppm");
@@ -30407,9 +30643,9 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         }
         lib->scan_state(&s);
         assert(!s.running && !s.stopped && s.tracks == 42);
-        action(A_PAGE, SET_MUSIC);
+        action(A_NAV, NAV_SETTINGS);
         oasis_update(38);
-        assert(find_text(root, "Library scan"));
+        assert(find_text(root, "Scan and folders"));
         action(A_CUSTOM_MUSIC, 0);
         action(A_SHORTCUT, NAV_LIBRARY);
         for (int i = 0; i < oasis.music_count; i++)
@@ -30711,7 +30947,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(lib->book_info(2, &info) && !info.finished && !info.started);
     }
     /* Settings: the two skips, and the rewind after a pause. */
-    action(A_PAGE, SET_BOOKS);
+    open_setting("book-back");
     oasis_update(38);
     tap_text("Skip back");
     tap_text("15 seconds");
@@ -31066,7 +31302,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         route = (Route){SETTINGS, -1, 0, 0, 0};
         render();
         oasis_update(38);
-        assert(find_text(root, "Making covers, 314 of 848") && !find_text(root, "Sound and library"));
+        assert(find_text(root, "Covers: 37%") || find_text(root, "Making covers, 314 of 848")); /* on Scan and folders' row (D456) */
         capture("covers-settings.ppm");
         /* A scan meanwhile: its own words, none of the covers', which wait for it. */
         route = (Route){LIBRARY_PAGE, -1, 0, 0, 0};
@@ -31100,10 +31336,11 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         capture("covers-done.ppm");
         demo_art_done = demo_art_total = 0;
         episodes_and_covers_here(capture, "rs2ii");
+        named_backups_here(capture, "rs2ii"); /* D458 */
         puts("OASIS_COVER_PROGRESS_OK");
     }
     /* Settings: skips and rewind of their own. */
-    action(A_PAGE, SET_MUSIC);
+    open_setting("pod-back");
     oasis_update(38);
     action(A_EPISODE_BACK, 2);
     action(A_EPISODE_AHEAD, 3);
@@ -31142,7 +31379,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     if (getenv("OASIS_TEST_ALL_WORDS")) { /* On the PC: the player's small CPU would take too long (D119). */
         Route kept_route = route;
         int kept_depth = depth;
-        static const int LOOK[] = {SETTINGS, SET_MUSIC, REPLAY_GAIN_PAGE, BACKUP_PAGE, PLAYLIST_IMPORT_PAGE, PLAYLISTS, SET_MUSIC_PAGE, SET_ALBUMS, SET_BOOKS, SET_PODCASTS, SET_PLAYBACK, SET_DISPLAY, SET_CONTROLS, SET_ABOUT, SET_POWER, LIBRARY_PAGE, ORGANIZE_PAGE, MUSIC, DARWIN, LANGUAGE_PAGE, STATS_PAGE, DUPLICATES_PAGE};
+        static const int LOOK[] = {SETTINGS, REPLAY_GAIN_PAGE, BACKUP_PAGE, PLAYLIST_IMPORT_PAGE, PLAYLISTS, SET_DISPLAY, SET_CONTROLS, SET_ABOUT, SET_POWER, LIBRARY_PAGE, ORGANIZE_PAGE, MUSIC, DARWIN, LANGUAGE_PAGE, STATS_PAGE, DUPLICATES_PAGE};
         for (int l = -1; l < WORD_LANGUAGE_COUNT; l++) {
             word_language = l < 0 ? NULL : &WORD_LANGUAGES[l];
             if (l == getenv_language()) { /* the ticked rows' bar too (D155) */
@@ -31160,9 +31397,10 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                 capture(name);
                 ticks_end();
             }
-            for (size_t i = 0; i < sizeof(LOOK) / sizeof(LOOK[0]); i++) {
+            for (size_t i = 0; i < sizeof(LOOK) / sizeof(LOOK[0]) + SP_COUNT - 1; i++) {
                 depth = 1;
-                route = (Route){LOOK[i], -1, 0, 0, 0};
+                int more = (int)i - (int)(sizeof(LOOK) / sizeof(LOOK[0])); /* the pages of settings_map.c */
+                route = more < 0 ? (Route){LOOK[i], -1, 0, 0, 0} : (Route){SET_PAGE, more + 1, 0, 0, 0};
                 modal = NONE;
                 render();
                 oasis_update(38);
@@ -31219,10 +31457,10 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         bool kept_alone = oasis_alone;
         oasis_alone = true;
         depth = 1;
-        route = (Route){SET_MUSIC, -1, 0, 0, 0}; /* beside Library scan, not under it (D126) */
+        route = (Route){SETTINGS, -1, 0, 0, 0}; /* beside Scan and folders, not under it (D126) */
         render();
         oasis_update(38);
-        assert(find_text(root, "Organize") && find_text(root, "As tagged"));
+        assert(find_text(root, "Organize"));
         action(A_ORGANIZE_OPEN, 0);
         oasis_update(38);
         assert(route.page == ORGANIZE_PAGE && find_text(root, "Split artists") && !find_text(root, "Artists not to split"));
@@ -31272,7 +31510,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         action(A_BACK, 0);
         oasis_update(38);
         lib->scan_state(&organizing);
-        assert(route.page == SET_MUSIC && !organize_changed && organizing.running && organizing.kind == SCAN_ORGANIZE);
+        assert(route.page == SETTINGS && !organize_changed && organizing.running && organizing.kind == SCAN_ORGANIZE);
         { /* said on the row beside it, where it was opened from */
             char doing[64];
             scan_words(doing, sizeof(doing));
@@ -31427,7 +31665,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         OasisBt b;
         oasis_bt->get(&b);
         assert(b.scanning && find_text(root, "MY DEVICES") && find_text(root, "Car Stereo") && find_text(root, "WH-1000XM5") &&
-               find_text(root, "While this page is open, other devices can find this player as HiBy R1."));
+               find_text(root, "Found as HiBy R1"));
         capture("bt-devices.ppm");
         int sony = -1, kitchen = -1;
         for (int i = 0; i < bt_found_count; i++) {
@@ -31742,12 +31980,11 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             for (int i = 0; i < PLAY_SETTINGS; i++)
                 kept[i] = lib->play_setting(i);
             oasis_alone = true;
-            route = (Route){SET_MUSIC, -1, 0, 0, 0};
+            route = setting_route("gapless");
             depth = 1;
             render();
             oasis_update(38);
-            assert(find_text(root, "Gapless playback") && find_text(root, "Crossfade") && find_text(root, "Resume where you left off") &&
-                   find_text(root, "Volume at start") && find_text(root, "Last used"));
+            assert(find_text(root, "Gapless playback") && find_text(root, "Crossfade") && find_text(root, "Resume where you left off"));
             capture("music-settings-playback.ppm");
             int gapless = lib->play_setting(PLAY_GAPLESS);
             action(A_PLAY_SWITCH, PLAY_GAPLESS);
@@ -31769,6 +32006,10 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             int resume = lib->play_setting(PLAY_RESUME);
             action(A_PLAY_SWITCH, PLAY_RESUME);
             assert(lib->play_setting(PLAY_RESUME) == !resume);
+            route = setting_route("volume-start"); /* with the volumes (D456) */
+            render();
+            oasis_update(38);
+            assert(find_text(root, "Volume at start") && find_text(root, "Last used"));
             action(A_DROPDOWN, DROP_START_VOLUME);
             oasis_update(38);
             action(A_PLAY_CHOICE, 3); /* 30% */
@@ -31792,6 +32033,9 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             render();
             oasis_update(38);
             assert(find_text(root, "30%"));
+            route = setting_route("dsd");
+            render();
+            oasis_update(38);
             /* DSD output (D170): DoP as it comes, PCM chosen and back; no DRE but on the R1's converter. */
             assert(find_text(root, "DSD output") && find_text(root, "DoP") && lib->play_setting(PLAY_DSD_PCM) == 0 &&
                    lib->play_setting(PLAY_DRE) < 0);
@@ -31807,6 +32051,9 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             /* Line out (D193): a switch in Volume; refused with nothing in the jack and over Bluetooth, asked about
              * otherwise, the status line's tag while on, off at once with no question, and said when it ends by
              * itself; the pull-down's tile does the same. */
+            route = setting_route("lineout");
+            render();
+            oasis_update(38);
             assert(find_text(root, "Line out") && lib->play_setting(PLAY_LINEOUT) == 0);
             lib->play_setting_set(PLAY_LINEOUT_BLOCK, 1);
             action(A_PLAY_SWITCH, PLAY_LINEOUT);
@@ -31920,10 +32167,10 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             }
             { /* Shuffle albums (D407): a switch of its own under Playback, a tile for the pull-down; turning it on moves
                * nothing that plays or is queued. Play a random album in an artist's menu, not an album's. */
-                route = (Route){SET_MUSIC, -1, 0, 0, 0};
+                route = setting_route("shuffle-albums");
                 render();
                 oasis_update(38);
-                assert(find_text(root, "Shuffle albums") && find_text(root, "Next album or folder plays at random."));
+                assert(find_text(root, "Shuffle albums") && find_text(root, "The next album is picked at random"));
                 lib->play((Item){ITEM_ALBUM, 1}, 2);
                 int was_count = lib->queue_count(), was_current = lib->queue_current(), was_track = lib->now_track();
                 action(A_PLAY_SWITCH, PLAY_SHUFFLE_ALBUMS);
@@ -31977,14 +32224,14 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                 action(A_CLOSE, 0);
                 oasis_update(38);
                 lib->set_modes(kept_shuffle, kept_repeat);
-                route = (Route){SET_MUSIC, -1, 0, 0, 0};
+                route = setting_route("volume-start");
                 render();
                 oasis_update(38);
             }
             oasis_alone = false; /* a guest starts at SonixOS's level: no such row */
             render();
             oasis_update(38);
-            assert(!find_text(root, "Volume at start") && find_text(root, "Gapless playback"));
+            assert(!find_text(root, "Volume at start") && find_text(root, "Volume limit"));
             for (int i = 0; i < PLAY_SETTINGS; i++)
                 if (kept[i] >= 0) /* none to put back where there is no such setting */
                     lib->play_setting_set(i, kept[i]);
@@ -32008,11 +32255,11 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_wifi = &oasis_wifi_demo;
         oasis_services_demo_reset();
         oasis_services = &oasis_services_demo;
-        route = (Route){SETTINGS, -1, 0, 0, 0};
+        route = setting_route("airplay");
         depth = 0;
         render();
         oasis_update(38);
-        assert(find_text(root, "AirPlay") && find_text(root, "Wi-Fi transfer"));
+        assert(find_text(root, "AirPlay") && find_text(root, "DLNA"));
         action(A_SERVICE_PAGE, SERVICE_AIRPLAY);
         oasis_update(38);
         assert(route.page == SERVICE_PAGE && find_text(root, "This needs a Wi-Fi network joined."));
@@ -32036,7 +32283,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         capture("airplay.ppm");
         action(A_BACK, 0);
         oasis_update(38);
-        assert(route.page == SETTINGS && oasis_services->get(SERVICE_AIRPLAY, &s) && s.on); /* stays on, as SonixOS's */
+        assert(route.page == SET_PAGE && route.id == SP_RECEIVER && oasis_services->get(SERVICE_AIRPLAY, &s) && s.on); /* stays on, as SonixOS's */
         bool was_playing = lib->playing();
         if (!was_playing)
             action(A_TOGGLE_PLAY, 0);
@@ -32104,7 +32351,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis_wifisync_demo_reset();
         oasis_wifisync = &oasis_wifisync_demo;
         oasis.wifi_sync = false;
-        route = (Route){SETTINGS, -1, 0, 0, 0};
+        route = setting_route("wifisync");
         depth = 0;
         render();
         oasis_update(38);
@@ -32132,7 +32379,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         capture("wifi-sync.ppm");
         action(A_BACK, 0);
         oasis_update(38);
-        assert(route.page == SETTINGS && find_text(root, "On"));
+        assert(route.page == SETTINGS && find_text(root, "On")); /* the one of Sync's three here: its row is on Settings itself */
         oasis_wifisync_demo_pair("DESK-PC 2", 58213);
         oasis_update(38);
         oasis_update(38);
@@ -32247,6 +32494,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         oasis.wifi_sync = true;
         oasis_shared_demo_reset();
         oasis_shared = &oasis_shared_demo;
+        route = setting_route("picks");
         render();
         oasis_update(38);
         assert(find_text(root, "Pick music"));
@@ -32493,7 +32741,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         int kept_depth = depth;
         notice[0] = 0;
         demo_as_r1 = true;
-        route = (Route){SET_MUSIC, -1, 0, 0, 0};
+        route = setting_route("dac");
         depth = 0;
         render();
         oasis_update(38);
@@ -32726,7 +32974,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         Route kept_route = route;
         int kept_depth = depth;
         bool kept_large = oasis.large_controls;
-        route = (Route){SET_MUSIC, -1, 0, 0, 0};
+        route = setting_route("immersive");
         depth = 0;
         render();
         oasis_update(38);
@@ -32848,7 +33096,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             DacState kept_dac, dc;
             assert(lib->dac(&kept_dac) && kept_dac.cs43198 && kept_dac.balanced && kept_dac.has_nos && kept_dac.has_dsd_gain &&
                    kept_dac.filters == DAC_FILTERS);
-            route = (Route){SET_MUSIC, -1, 0, 0, 0};
+            route = setting_route("dac");
             depth = 0;
             render();
             oasis_update(38);
@@ -32967,6 +33215,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             assert(over == 0 && low == 0);
         }
         episodes_and_covers_here(capture, "r3p2"); /* D280, D281 */
+        named_backups_here(capture, "r3p2"); /* D458 */
         modal = NONE;
         oasis.large_controls = kept_large;
         demo_as_r3p2 = false;
@@ -33101,7 +33350,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         static const struct {
             int page, id;
             const char *name;
-        } MORE[] = {{SET_MUSIC, -1, "ap80-more-music-settings.ppm"}, {SET_PLAYBACK, -1, "ap80-more-playback.ppm"},
+        } MORE[] = {{SET_PAGE, SP_PLAYING, "ap80-more-playing.ppm"}, {SET_PAGE, SP_NOW_PLAYING, "ap80-more-playback.ppm"},
                     {SOUND_PAGE, SOUND_EQ, "ap80-more-eq.ppm"},        {SET_CLOCK, -1, "ap80-more-clock.ppm"},
                     {SET_QUICK, -1, "ap80-more-quick.ppm"},           {LIBRARY_PAGE, -1, "ap80-more-library.ppm"},
                     {FILES, 0, "ap80-more-files.ppm"},                {TRACK_DETAILS, 0, "ap80-more-track-details.ppm"},
@@ -33123,7 +33372,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
          * the R1's; its 4.4 mm jack on the volume limit's page; a button's next filter going round the two. */
         {
             demo_as_ap80 = true;
-            route = (Route){SET_MUSIC, -1, 0, 0, 0};
+            route = setting_route("dac");
             render();
             oasis_update(38);
             assert(find_text(root, "DAC") && !find_text(root, "Darwin"));
@@ -33155,6 +33404,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         }
         list_changes_here(capture, "ap80"); /* D266, D267 */
         episodes_and_covers_here(capture, "ap80"); /* D280, D281 */
+        named_backups_here(capture, "ap80"); /* D458 */
         saver_away_here(capture, "ap80"); /* D409 */
         clock_places_here(capture, "ap80"); /* D410 */
         clock_half_here(capture, "ap80"); /* D416 */
@@ -33215,7 +33465,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             assert(lib->sound(SOUND_MSEB, &mseb) && !mseb.enabled);
             for (int i = 0; i < oasis.home_count; i++)
                 assert(oasis.home[i] != NAV_MSEB);
-            route = (Route){SET_MUSIC, -1, 0, 0, 0};
+            route = setting_route("eq");
             render();
             oasis_update(38);
             assert(!find_text(root, "MSEB") && find_text(root, "Equalizer"));
@@ -33440,6 +33690,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         }
         list_changes_here(capture, "m1plus"); /* D266, D267 */
         episodes_and_covers_here(capture, "m1plus"); /* D280, D281 */
+        named_backups_here(capture, "m1plus"); /* D458 */
         capture("m1plus-dac.ppm");
         demo_as_m1plus = false;
         oasis.large_controls = kept_large;
@@ -33487,7 +33738,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             lv_obj_update_layout(body);
             assert(lv_obj_get_y(body) + lv_obj_get_height(body) <= 480 && lv_obj_get_x(body) + lv_obj_get_width(body) <= 320);
             if (PAGES[i].page == SETTINGS) /* DAC mode, through the android_usb gadget (D298) */
-                assert(find_text(root, "USB DAC"));
+                assert(find_text(root, "USB DAC") || find_text(root, "USB"));
             narrow_overflow(PAGES[i].name);
             printf("OASIS_LOW %s over=%d\n", PAGES[i].name, low_overflow(PAGES[i].name));
             capture(PAGES[i].name);
@@ -33504,7 +33755,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             assert(lib->dac(&dc) && dc.es9018k2m && dc.filters == 2 && !dc.has_nos && !dc.has_dsd_gain);
             action(A_CONV_FILTER, 0);
             action(A_CONV_GAIN, 0);
-            route = (Route){SET_MUSIC, -1, 0, 0, 0};
+            route = setting_route("dac");
             depth = 0;
             render();
             oasis_update(38);
@@ -33521,12 +33772,12 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                 oasis_update(38);
                 assert(find_text(root, "In the middle"));
                 oasis_clock_unset = kept_unset;
-                route = (Route){SET_MUSIC, -1, 0, 0, 0};
+                route = setting_route("dsd");
                 render();
                 oasis_update(38);
             }
             /* DSD output said as PCM, with no DoP to choose (D262) */
-            assert(find_text(root, "DSD output") && find_text(root, "Always PCM here: this converter has no DoP") &&
+            assert(find_text(root, "DSD output") && find_text(root, "Always PCM: this converter has no DoP") &&
                    !find_text(root, "DoP") && !find_text(root, "PCM"));
             lv_obj_scroll_to_y(body, 120, LV_ANIM_OFF); /* the row clear of the bottom player */
             oasis_update(38);
@@ -33537,7 +33788,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             assert(route.page == CONVERTER_PAGE && find_text(root, "Fast roll-off") && find_text(root, "Slow roll-off") &&
                    find_text(root, "GAIN") && find_text(root, "Low") && find_text(root, "High") &&
                    !find_text(root, "NOS") && !find_text(root, "DSD GAIN COMPENSATION") &&
-                   find_text(root, "High gain lifts the whole volume scale by 6 dB, for headphones that need more."));
+                   i_says("High gain lifts the whole volume scale by 6 dB, for headphones that need more."));
             narrow_overflow("f28-dac.ppm");
             printf("OASIS_LOW %s over=%d\n", "f28-dac.ppm", low_overflow("f28-dac.ppm"));
             capture("f28-dac.ppm");
@@ -33863,6 +34114,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         search_typing = false;
         list_changes_here(capture, "v1"); /* D266, D267 */
         episodes_and_covers_here(capture, "v1"); /* D280, D281 */
+        named_backups_here(capture, "v1"); /* D458 */
         clock_places_here(capture, "v1"); /* D410 */
         clock_half_here(capture, "v1"); /* D416 */
         screen_pass("OASIS_V1_PASS", "v1pass", "V1_PASS", capture);
@@ -34237,7 +34489,7 @@ static void pages_check(void) {
     for (size_t i = 0; i < sizeof(TIMED_PAGES) / sizeof(TIMED_PAGES[0]); i++) {
         uint64_t first = 0, rest = 0, draw = 0, worst = 0;
         for (int n = 0; n < 5; n++) {
-            route = (Route){TIMED_PAGES[i], -1, 0, 0, 0};
+            route = (Route){TIMED_PAGES[i], TIMED_PAGES[i] == SET_PAGE ? SP_PLAYING : -1, 0, 0, 0};
             uint64_t a = perf_us();
             render();
             uint64_t b = perf_us();

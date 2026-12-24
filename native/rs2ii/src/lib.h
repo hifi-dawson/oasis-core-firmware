@@ -288,6 +288,13 @@ typedef struct {
     bool exists;    /* a playlist has that name: reading it in replaces it */
 } LibImportable;
 
+/* An add waiting to be asked about (D461): how many tracks are not in the playlist themselves, and how many of those are
+ * songs it has from other albums. The title is the first track's, the album that of the one there; either may be empty. */
+typedef struct {
+    char playlist[64], title[200], album[200];
+    int count, same;
+} SongAsk;
+enum { SONGS_CANCEL, SONGS_NEW, SONGS_ALL }; /* add nothing; only those whose song isn't there; every one */
 typedef struct {
     const char *name;
     /* Library */
@@ -411,6 +418,11 @@ typedef struct {
      * track list shows them) taken out together. Counts as playlist_add does; how many went. */
     int (*playlist_add_items)(int playlist, const Item *items, int count);
     int (*playlist_remove_places)(int playlist, const int *places, int count);
+    /* Same song check (D461): an add whose playlist has some of its songs from other albums waits to be asked about,
+     * nothing added yet. _ask gives the one waiting, false for none (out may be NULL); _answer takes SONGS_*, false
+     * when the tracks could not be added. */
+    bool (*playlist_ask)(SongAsk *out);
+    bool (*playlist_answer)(int how);
     /* What it shows beside its name (D267), which album_of follows: PLAYLIST_COVER_*. _set is for none or the first
      * track's. _pick starts making a picture from a JPEG or PNG on the card, false if one is being made already;
      * _state says how that is going, and takes the finished picture in, on the interface's thread. */
@@ -730,4 +742,8 @@ extern volatile uint32_t lib_flow_moved_ms;
 /* Sleeves' covers in their own shape (D449): asked for at a size below 0, -164 say, they come whole, their longest side at
  * least that and the other shorter; one within 1.5 % of square comes as the square. This says which the packed ones are. */
 extern volatile bool lib_flow_own;
+/* Same song check by album artist, not artist (D461). */
+extern volatile bool lib_song_by_album_artist;
+extern int demo_song_as, demo_song_is; /* for the test: this track of the demo's has the other's title and artist; -1 none */
+extern SongAsk demo_song_ask;          /* and a question of any numbers, count 0 for none */
 #endif

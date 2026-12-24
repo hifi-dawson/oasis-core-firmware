@@ -1,0 +1,8 @@
+# Oasis Core backup (D153). Keep this folder anywhere; in "Oasis Backups" on a card, Oasis can restore it.
+made=2026-12-22 14:02
+kind=manual
+library=0
+device=R1
+build=0.9.0-beta.21
+bytes=99
+name=Before the trip

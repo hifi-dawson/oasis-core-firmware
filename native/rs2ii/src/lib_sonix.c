@@ -19,6 +19,7 @@
 #include "oasis_sync.h"
 #include "ratings.h"
 #include "lib_tools.h"
+#include "same_song.h"
 #include "files.h"
 #include "podcast_index.h"
 #include "sync_books.h"
@@ -2290,11 +2291,23 @@ static int add_tracks(const char *name, char *const *paths, int count, bool log)
     pthread_mutex_unlock(&playlist_lock);
     return added;
 }
-typedef struct {
+typedef struct AddJob {
     char name[64];
     char **paths;
     int count, added;
+    uint8_t *what; /* once asked about (D461): which are songs it has */
+    SongAsk ask;
+    struct AddJob *next;
 } AddJob;
+static char library_file[600]; /* the library, for connections of Oasis's own to it */
+static AddJob *asks; /* those waiting for an answer, the first asked first; the interface's thread alone */
+static void add_job_free(AddJob *job) {
+    for (int i = 0; i < job->count; i++)
+        free(job->paths[i]);
+    free(job->paths);
+    free(job->what);
+    free(job);
+}
 /* The lists of a playlist that changed are read again next time they are shown. */
 static void forget_playlist_lists(int playlist);
 static void playlist_done(void *user) {
@@ -2302,13 +2315,39 @@ static void playlist_done(void *user) {
     forget_playlist_lists(playlist_id(job->name));
     if (job->added > 0)
         playlist_touched(job->name, false);
-    for (int i = 0; i < job->count; i++)
-        free(job->paths[i]);
-    free(job->paths);
-    free(job);
+    add_job_free(job);
+}
+static void add_waits(void *user) {
+    AddJob **last = &asks;
+    while (*last)
+        last = &(*last)->next;
+    *last = user;
+}
+/* Whether the playlist has some of these songs from other albums (D461), which is asked about before anything is added. */
+static bool add_asks(AddJob *job) {
+    if (job->what) /* answered */
+        return false;
+    uint64_t t0 = perf_now();
+    SongsFound f = {0};
+    job->what = calloc((size_t)job->count, 1);
+    bool ok = job->what && same_songs_in(library_file, job->name, job->paths, job->count, lib_song_by_album_artist, job->what, &f);
+    printf("OASIS_SAME_SONG ok=%d going=%d fresh=%d same=%d ms=%u\n", ok, job->count, f.fresh, f.same, (unsigned)((perf_now() - t0) / 1000));
+    if (!ok || !f.same)
+        return false;
+    job->ask.count = f.fresh;
+    job->ask.same = f.same;
+    snprintf(job->ask.playlist, sizeof(job->ask.playlist), "%s", job->name);
+    snprintf(job->ask.title, sizeof(job->ask.title), "%s", f.title);
+    snprintf(job->ask.album, sizeof(job->ask.album), "%s", f.album);
+    return true;
 }
 static void *add_worker(void *arg) {
     AddJob *job = arg;
+    if (add_asks(job)) {
+        if (!gui_post(add_waits, job)) /* nobody to ask */
+            add_job_free(job);
+        return NULL;
+    }
     int added = add_tracks(job->name, job->paths, job->count, true);
     job->added = added;
     char text[120];
@@ -2357,6 +2396,37 @@ static int add_items_to_playlist(int playlist, const Item *items, int count) {
     return n;
 }
 static int add_to_playlist(int playlist, Item item) { return add_items_to_playlist(playlist, &item, 1); }
+static bool playlist_ask(SongAsk *out) {
+    if (asks && out)
+        *out = asks->ask;
+    return asks != NULL;
+}
+static bool playlist_answer(int how) {
+    AddJob *job = asks;
+    if (!job)
+        return true;
+    asks = job->next;
+    job->next = NULL;
+    /* Gone while it was asking, as a sync may take it: there is nothing to add to. */
+    if (how == SONGS_CANCEL || !playlists_exists(job->name)) {
+        add_job_free(job);
+        return true;
+    }
+    int kept = 0;
+    for (int i = 0; i < job->count; i++)
+        if (job->what[i] == SONG_NEW || (how == SONGS_ALL && job->what[i] == SONG_SAME))
+            job->paths[kept++] = job->paths[i];
+        else
+            free(job->paths[i]);
+    job->count = kept;
+    pthread_t t;
+    if (!kept || pthread_create(&t, NULL, add_worker, job)) {
+        add_job_free(job);
+        return !kept;
+    }
+    pthread_detach(t);
+    return true;
+}
 static void refresh_playlists(void);
 static int create_playlist(const char *name) {
     if (!usable_name(name) || playlists_exists(name))
@@ -3318,7 +3388,6 @@ static void scan_retagged(bool on) { library_set_detect_retagged(on); }
 /* For the device check: one track the index says it read at another time than
  * its file's, in Oasis's copy of the library, as a retagged file would be. A
  * look for changes then reads it again; nothing on the card is touched. */
-static char library_file[600];
 bool lib_sonix_age_one(void) {
     sqlite3 *db = NULL;
     if (!library_file[0] || sqlite3_open(library_file, &db) != SQLITE_OK) {
@@ -9127,6 +9196,8 @@ const LibBackend lib_sonix = {
     .now_artist = now_artist,
     .clear = clear_library,
     .playlist_files_set = playlist_files_set,
+    .playlist_ask = playlist_ask,
+    .playlist_answer = playlist_answer,
     .playlist_importable = playlist_importable,
     .playlist_import = playlist_import,
     .playlist_import_many = playlist_import_many,

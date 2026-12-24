@@ -149,6 +149,7 @@ typedef struct {
     bool artist_covers;  /* an artist's albums as covers too (D447); flow_artist, before it, as Sleeves */
     bool artist_head;    /* their page begins with a cover, the name, the counts, Play and Shuffle; off, as it was */
     bool artist_choice;  /* and has List, Covers and Sleeves above the albums */
+    bool song_album_artist; /* Same song check: by album artist, not artist (D461) */
     bool artists_all;    /* the Artists page lists everyone named on the tracks, as All artists does, not album artists (D269) */
     bool album_genre;    /* a detailed album page names the genre */
     bool album_year;     /* album rows say the year (D64) */

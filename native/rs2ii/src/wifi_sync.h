@@ -10,7 +10,9 @@
  *   each      a hello with ephemeral keys; then sealed requests, one at a time, in order
  *
  * Reading may be anywhere on the card; changing only under .oasis-sync/, the music folder and the playlist folder
- * (card.json's, else the firmware profile's Music and Playlist). Never .oasis/, which is Oasis's own.
+ * (card.json's, else the firmware profile's Music and Playlist). Never .oasis/, which is Oasis's own, nor Oasis Backups,
+ * whatever card.json names: a settings backup the computer leaves in .oasis-sync/backups/ is moved there by the player
+ * itself (take_backup, D460).
  *
  * The player keeps its key and the computers paired with it in its own storage (home), never on the card. Threads:
  * one listening, one for each connection (at most four at once); requests from every connection are answered one at
@@ -52,6 +54,15 @@ typedef struct {
      *   - a computer dropped to make room for a new pairing, which the player then knows nothing of at all.
      * NULL where the player has no listener: nothing was offered, so nothing rested on it. */
     void (*computer_unpaired)(const char *computer);
+    /* A computer asks for the backup it left in .oasis-sync/backups/<name> to be taken in (WIFI.md, "Taking a backup in"):
+     * true once it is in Oasis Backups, else false with why, one of backup.h's words, and nothing moved. Called on the
+     * connection's thread. NULL where the player can't: info says nothing of it, and the request is one it doesn't know. */
+    bool (*take_backup)(const char *name, char *why, size_t why_size);
+    /* For the last sync, however it was done (last_sync.h, D462): a sync shown begun, and over; and a computer done with
+     * a storage whose sync.json it wrote, or gone after writing it. NULL in the tests and a stand-in. */
+    void (*sync_began)(const char *computer);
+    void (*sync_over)(void);
+    void (*record_left)(const char *computer);
 } WifiSyncSetup;
 
 /* A sync as it goes, for the screen and the notice at its end. Where it is, as its requests show it (the computer
@@ -76,7 +87,9 @@ typedef struct {
     int plays, favorites, places;
 } WifiSyncTook;
 /* The last sync, kept in home/sync-last.json so a restart leaves it (D445). */
-enum { WIFI_SYNC_DONE, WIFI_SYNC_STOPPED, WIFI_SYNC_BYE, WIFI_SYNC_PAUSED }; /* its done; the connection gone first; Disconnect there; and here */
+/* Its done; the connection gone first; Disconnect there; and here; the player off before its end, of which nothing but
+ * whose it was and when it began (ended) is known (D462). */
+enum { WIFI_SYNC_DONE, WIFI_SYNC_STOPPED, WIFI_SYNC_BYE, WIFI_SYNC_PAUSED, WIFI_SYNC_CUT };
 typedef struct {
     char computer[WIFI_SYNC_NAME];
     int outcome;
@@ -129,8 +142,12 @@ void wifi_sync_stop(void);
 /* Each pass of the interface thread: what a connection waits for is done through m. */
 void wifi_sync_main(const WifiSyncMain *m);
 void wifi_sync_state(WifiSyncState *out);
+/* What is kept, read at a start with Wi-Fi sync off as well: the last sync (D462) and the computers paired. */
+void wifi_sync_open(const char *home);
 /* The last sync; false when there has been none. */
 bool wifi_sync_last(WifiSyncLast *out);
+/* The one the player went off in (WIFI_SYNC_CUT), kept as the last. */
+void wifi_sync_last_cut(const char *computer, long long began);
 /* Why the card may not be changed now ("Music is playing from the card"); NULL or "" when it may. */
 void wifi_sync_set_busy(const char *why);
 /* A sync under way, or a request in the last 30 seconds: standby waits. */

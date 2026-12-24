@@ -32,17 +32,13 @@ static void wifi_page(void) {
     OasisWifi w;
     oasis_wifi->get(&w);
     wifi_shown = w;
-    Group g = group(body, 0);
+    Group g = group(body, own_section("wifi/Wi-Fi", "WI-FI", "Wi-Fi", 0));
     grow(&g, IC_WIFI, T("Wi-Fi"), w.busy ? (w.on ? T("Turning on") : T("Turning off")) : NULL, END_SWITCH, w.on, NULL,
          A_WIFI_SWITCH, 0);
     int y = group_end(&g);
     wifi_net_count = 0;
-    if (!w.on || w.busy) {
-        note(T("Wi-Fi joins a network for AirPlay, Wi-Fi transfer and the clock. It goes off by itself while the "
-               "screen is dark and nothing is using it, to save the battery."),
-             y);
+    if (!w.on || w.busy)
         return;
-    }
     wifi_net_count = oasis_wifi->networks(wifi_nets, OASIS_WIFI_NETS);
     int current = -1;
     for (int i = 0; i < wifi_net_count; i++)
@@ -105,7 +101,7 @@ static void wifi_network_page(void) {
     }
     lv_obj_t *forget = button(body, T("Forget this network"), 0, y, (432 - WD), 56, A_WIFI_FORGET, 0);
     lv_obj_set_style_text_color(lv_obj_get_child(forget, 0), lv_color_hex(danger), 0); /* cannot be undone */
-    note(T("Forgotten, it asks for its password again next time."), y + 72);
+    note(T("Joining again takes its password"), y + 72);
 }
 /* Typing a network's password: the playlist naming page, its keyboard and all (D40). */
 static void wifi_ask_password(const char *ssid) {

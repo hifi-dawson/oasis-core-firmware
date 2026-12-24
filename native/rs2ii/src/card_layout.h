@@ -15,8 +15,12 @@
 /* The folder at the card's top named name in any case (the card is blind to case): true, with its name as the card
  * has it in out. False, with name in out, when there is none. */
 bool card_layout_find(const char *card, const char *name, char *out, size_t size);
+/* Whether path, from the card's root, is one of the player's own folders at its top, Oasis Backups or .oasis, or in one
+ * (D460). A computer writes card.json, which names folders to read and change: one of these is as none. */
+bool card_layout_kept(const char *card, const char *path);
 /* The music folder's name: the top folder of card.json's musicFolder (`.oasis-sync/card.json`, where Oasis on a
- * computer set the card up), else Music; as the card has it when it is there. True when it is there. */
+ * computer set the card up), else Music, also where that is one of the player's own; as the card has it when it is
+ * there. True when it is there. */
 bool card_layout_music(const char *card, char *out, size_t size);
 /* The podcasts' folder: Podcasts, else an existing Podcast, else Podcasts. True when it is there. */
 bool card_layout_podcasts(const char *card, char *out, size_t size);

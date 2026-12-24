@@ -10,6 +10,13 @@
 #include <unistd.h>
 
 static char card[512];
+static void json(const char *text);
+/* card.json naming this for its music folder. */
+static void named(const char *folder) {
+    char text[300];
+    snprintf(text, sizeof(text), "{\"musicFolder\": \"%s\"}", folder);
+    json(text);
+}
 static void make(const char *rel) {
     char p[1024];
     snprintf(p, sizeof(p), "%s/%s", card, rel);
@@ -94,6 +101,33 @@ int main(int argc, char **argv) {
         json(nothing[i]);
         assert(!strcmp(music(&there), "Music") && there);
     }
+    /* Never the player's backups (D460), as Wi-Fi sync has it: by name, there or not, as a card may take it; and by being
+     * the same folder, as a FAT card's short name ("OASISB~1") is: links stand in for one. */
+    static const char *const NEVER[] = {"Oasis Backups", "/Oasis Backups", "OASIS BACKUPS/x", "oasis backups/Before the trip/",
+                                        "Oasis Backups.", "Oasis Backups. ./x", "Oas\xC4\xB1s Backups", "Oa\xC5\xBFis Backups",
+                                        "Link", "Link/x", "Own"};
+    enum { BY_NAME = 8, NEVERS = sizeof(NEVER) / sizeof(NEVER[0]) };
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < (pass ? NEVERS : BY_NAME); i++) {
+            named(NEVER[i]);
+            if (strcmp(music(&there), "Music") || !there) {
+                fprintf(stderr, "card.json naming %s, %s: taken\n", NEVER[i], pass ? "a backup there" : "no backup there");
+                abort();
+            }
+        }
+        if (!pass) {
+            char p[1024];
+            make("Oasis Backups");
+            make(".oasis");
+            snprintf(p, sizeof(p), "%s/Link", card);
+            assert(!symlink("Oasis Backups", p));
+            snprintf(p, sizeof(p), "%s/Own", card);
+            assert(!symlink(".oasis", p));
+        }
+    }
+    make("Oasis Backups of mine"); /* one whose name only begins so is as any other */
+    named("Oasis Backups of mine/FLAC");
+    assert(!strcmp(music(&there), "Oasis Backups of mine") && there);
     json(NULL);
 
     /* Podcasts, else Podcast. */

@@ -1452,7 +1452,7 @@ static void sprof_stop(const char *what) {
 }
 /* The pages a hand opens most, in the order the timed run "pages N" builds them (D246), as the check does too (D308). */
 static const int TIMED_PAGES[] = {HOME, MUSIC, ALBUMS, ARTISTS, TRACKS, PLAYLISTS, PLAYER, QUEUE, SETTINGS,
-                                  SET_MUSIC, SET_PLAYBACK, SET_DISPLAY, SET_POWER, SET_ABOUT, LIBRARY_PAGE};
+                                  SET_PAGE, SET_DISPLAY, SET_POWER, SET_ABOUT, LIBRARY_PAGE};
 enum { BENCH_NONE, BENCH_FLOW, BENCH_LIST, BENCH_STILL };
 static struct {
     int kind, way;
@@ -1506,7 +1506,7 @@ static bool bench_tick(void) {
             for (size_t i = 0; i < sizeof(TIMED_PAGES) / sizeof(TIMED_PAGES[0]); i++) {
                 unsigned build = 0, draw = 0, worst = 0;
                 for (int n = 0; n < seconds && n < 20; n++) {
-                    route = (Route){TIMED_PAGES[i], -1, 0, 0, 0};
+                    route = (Route){TIMED_PAGES[i], TIMED_PAGES[i] == SET_PAGE ? SP_PLAYING : -1, 0, 0, 0};
                     uint32_t a = clock_ms();
                     render();
                     uint32_t b = clock_ms();
