@@ -15,14 +15,16 @@ typedef struct {
 } Player;
 #define EVERY .home_player = true, .mseb = true, .shuffle_albums = true, .next_in_order = true, .clock = true, .detailed = true, .bottom_player = true, .next_bar = true
 #define ALONE .alone = true, .backups = true, .card_check = true, .card_format = true
-#define RADIOS .wifi = true, .bluetooth = true, .bt_receive = true, .airplay = true, .dlna = true, .transfer = true, .wifi_sync = true, .picks = true
+#define RADIOS_NO_CAST .wifi = true, .bluetooth = true, .bt_receive = true, .transfer = true, .wifi_sync = true, .picks = true
+#define RADIOS RADIOS_NO_CAST, .airplay = true, .dlna = true
 static const Player PLAYERS[] = {
     {"RS2 II", {EVERY, ALONE, .darwin = true, .dac_mode = true}},
     {"R1", {EVERY, ALONE, RADIOS, .dac = true, .dac_mode = true}},
     {"R3 Pro II", {EVERY, ALONE, RADIOS, .dac = true, .dac_mode = true}},
-    {"AP80 Pro Max", {EVERY, ALONE, RADIOS, .dac = true, .dac_mode = true}},
+    {"AP80 Pro Max", {EVERY, ALONE, RADIOS, .wifi_rests = true, .dac = true, .dac_mode = true}},
     {"V1", {EVERY, ALONE, RADIOS, .dac = true, .dac_mode = true, .pocket = true}},
-    {"M1 Plus", {ALONE, RADIOS, .home_player = true, .shuffle_albums = true, .next_in_order = true, .clock = true, .detailed = true, .bottom_player = true, .next_bar = true, .dac = true}},
+    /* its image has neither AirPlay nor DLNA (D306) */
+    {"M1 Plus", {ALONE, RADIOS_NO_CAST, .home_player = true, .shuffle_albums = true, .next_in_order = true, .clock = true, .detailed = true, .bottom_player = true, .next_bar = true, .dac = true}},
     {"F28", {EVERY, ALONE, .bluetooth = true, .dac = true, .dsd_fixed = true, .no_lineout = true, .dac_mode = true}},
 };
 #define PLAYER_COUNT ((int)(sizeof(PLAYERS) / sizeof(PLAYERS[0])))
@@ -72,7 +74,7 @@ static void pages_are_as_planned(void) {
     for (int i = 0; i < 4; i++)
         expect(SP_FIRST, player(RADIO[i]), FIRST_TOP "wifi bluetooth p-sync p-receiver p-usb" FIRST_END);
     expect(SP_FIRST, player("RS2 II"), FIRST_TOP "p-usb" FIRST_END);
-    expect(SP_FIRST, player("M1 Plus"), FIRST_TOP "wifi bluetooth p-sync p-receiver usb-transfer" FIRST_END);
+    expect(SP_FIRST, player("M1 Plus"), FIRST_TOP "wifi bluetooth p-sync usb-transfer" FIRST_END); /* no Play from other apps */
     expect(SP_FIRST, player("F28"), FIRST_TOP "bluetooth p-usb" FIRST_END);
     expect(SP_OUTPUT, player("RS2 II"), "OUTPUT: darwin dsd");
     expect(SP_OUTPUT, r1, "OUTPUT: dac dsd");
@@ -391,7 +393,8 @@ static void pocket_has_its_line_in_the_i(const SetFacts *given) {
     }
 }
 /* Android's lines (hifi-dawson/oasis-launcher at 284c459, SettingsWords.kt), in American spelling. Show year's isn't
- * among them: the year is on Now Playing whatever that switch says here, so its line is "In album lists". */
+ * among them: the year is on Now Playing whatever that switch says here, so its line is "In album lists"; nor is the
+ * bottom player's, which Up next has none of either (below). */
 static void same_as_android(void) {
     static const struct {
         const char *key, *line;
@@ -400,7 +403,7 @@ static void same_as_android(void) {
                 {"next-album-in-order", "Goes on to the next album or folder"}, {"skip-paused", "Skipping doesn't start the music"},
                 {"m3u", "Each playlist as a file, both ways"}, {"album-colour", "Behind Now Playing"},
                 {"album-colour-pages", "Music, albums, artists and playlists"}, {"bars-hide", "In lists of music"},
-                {"bar", "On every page but Now Playing"}, {"track-opens-np", "When you tap a track in a list"},
+                {"track-opens-np", "When you tap a track in a list"},
                 {"immersive", "Only the art, the track and controls"}, {"track-lengths", "In lists, albums and Up next"},
                 {"queue-numbers", "Each track's place in the queue"}, {"album-year", "In album lists"},
                 {"album-detailed", "Year, genre, tracks and format"}, {"artist-head", "Cover, name, Play and Shuffle on top"},
@@ -473,8 +476,14 @@ static const char *german(const char *english) {
     return !strcmp(english, "Gapless playback") ? "Rückgabe ohne Lücke" : !strcmp(english, "Volume limit") ? "Größte Lautstärke" : english;
 }
 static const char *russian(const char *english) { return !strcmp(english, "Brightness") ? "Яркость и ёлка" : english; }
+/* The other words for a setting on a player that has everything they are of: the first of them, or NULL. */
+static const char *also_of(const char *key) {
+    const char *words[SET_ALSO];
+    const SetFacts all = {.fn_slider = true, .headphone_remote = true, .dre = true, .nos = true};
+    return set_also(key, &all, words, SET_ALSO) ? words[0] : NULL;
+}
 static const char *chinese(const char *english) {
-    const char *also = set_also("brightness");
+    const char *also = also_of("brightness");
     return !strcmp(english, "Brightness") ? "屏幕亮度" : also && !strcmp(english, also) ? "背光 liangdu" : english;
 }
 /* A player with everything its own pages may have besides. */
@@ -694,11 +703,34 @@ static void every_setting_is_found_by_its_sound(void) {
     if (set_sounds("Brightness", none, 2))
         fail("every_setting_is_found_by_its_sound", "Brightness", none[0]);
 }
+/* The other words for a page are of what this player has, by the list just made: "fn" found Buttons where there is no Fn slider, and "dre"
+ * the DAC page where there is no DRE. */
+static bool also_has(const Findable *it, const char *word) {
+    size_t n = strlen(word);
+    for (int a = 0; a < SET_ALSO && it->also[a]; a++)
+        for (const char *at = it->also[a]; (at = strstr(at, word)); at += n)
+            if ((at == it->also[a] || at[-1] == ' ') && (!at[n] || at[n] == ' '))
+                return true;
+    return false;
+}
+static void other_words_are_of_this_player(const SetFacts *f) {
+    const struct {
+        const char *key, *word;
+        bool there;
+    } OF[] = {{"p-controls", "keys", true},  {"p-controls", "lock", true},  {"p-controls", "fn", f->fn_slider}, {"p-controls", "slider", f->fn_slider},
+              {"p-controls", "wheel", !f->volume_buttons}, {"p-controls", "remote", f->headphone_remote}, {"dac", "converter", true},
+              {"dac", "dre", f->dre},        {"dac", "nos", f->nos}};
+    for (int i = 0; i < every_count; i++)
+        for (size_t k = 0; k < sizeof(OF) / sizeof(OF[0]); k++)
+            if (!strcmp(every[i].key, OF[k].key) && also_has(&every[i], OF[k].word) != OF[k].there)
+                fail("other_words_are_of_this_player", OF[k].key, OF[k].word);
+}
 /* Every row of the map is there with a name, each once; what one needs is on its page; other words and an "i"'s are of settings there are. */
 static void the_list_is_whole(const SetFacts *f) {
     SetPage pages[32];
     int page_count = reached(f, pages), rows = 0;
     every_count = find_all(f, every, FIND_MAX + 1);
+    other_words_are_of_this_player(f);
     for (int p = 0; p < page_count; p++) {
         SetSection s[12];
         int n = set_sections(pages[p], f, s, 12);
@@ -746,10 +778,108 @@ static void other_words_are_of_settings(void) {
     static const char *const KEYS[] = {"eq", "theme", "brightness", "volume-limit", "darwin", "dac", "mseb", "lineout", "volume-start", "wifisync",
                                        "transfer", "picks", "usb-transfer", "usb-dac", "power", "check-card", "format-card", "p-controls"};
     for (size_t i = 0; i < sizeof(KEYS) / sizeof(KEYS[0]); i++)
-        if (!set_also(KEYS[i]))
+        if (!also_of(KEYS[i]))
             fail("other_words_are_of_settings", KEYS[i], "none");
-    if (set_also("no such setting"))
+    if (also_of("no such setting"))
         fail("other_words_are_of_settings", "no such setting", NULL);
+}
+/* Nothing said names what this player hasn't got. Screen off after said "slide Fn" where there is no Fn slider, and
+ * Wi-Fi "for AirPlay" where there is none. */
+static void nothing_said_is_another_players(const SetFacts *f) {
+    SetWord w[WORDS_MAX];
+    int n = set_words(f, w, WORDS_MAX);
+    for (int i = 0; i < n; i++) {
+        const char *said[] = {w[i].line, w[i].text[0], w[i].text[1], w[i].text[2], set_line(w[i].key, f), set_why(w[i].key, f)};
+        for (int k = 0; k < 6; k++)
+            if (said[k] && ((!f->fn_slider && strstr(said[k], "Fn")) || (!f->airplay && strstr(said[k], "AirPlay"))))
+                fail("nothing_said_is_another_players", w[i].section, said[k]);
+    }
+}
+/* What a section or a row says holds this. */
+static bool explains(const SetFacts *f, const char *section, const char *key, const char *part) {
+    SetWord w[WORDS_MAX];
+    for (int i = 0, n = set_words(f, w, WORDS_MAX); i < n; i++)
+        if (!strcmp(w[i].section, section) && !strcmp(w[i].key, key))
+            for (int k = 0; k < SET_ABOUT_TEXTS - 1 && w[i].text[k]; k++)
+                if (strstr(w[i].text[k], part))
+                    return true;
+    return false;
+}
+/* Four that said more than is so (D476): Wi-Fi rests for a phone on the AP80 Pro Max alone (D420), the bottom player is on
+ * neither Now Playing nor Up next, and a computer paired for Wi-Fi sync shares its library without a code. The fourth,
+ * Check card's, is ui.c's and in the offscreen test. */
+static void what_is_said_is_so(void) {
+    for (int i = 0; i < PLAYER_COUNT; i++) {
+        const SetFacts *f = &PLAYERS[i].f;
+        if (explains(f, "btrx/Receive from a phone", "", "Wi-Fi is off while a phone plays here") != !strcmp(PLAYERS[i].name, "AP80 Pro Max"))
+            fail("what_is_said_is_so", "Wi-Fi while a phone plays", PLAYERS[i].name);
+        const char *line = set_line("bar", f);
+        if ((!f->pocket && (!line || strcmp(line, "Not on Now Playing or Up next"))) ||
+            !explains(f, "nowplaying/Now Playing", "bar", "every page but Now Playing and Up next"))
+            fail("what_is_said_is_so", "the bottom player", PLAYERS[i].name);
+        if (f->picks && (!explains(f, "picks/Libraries", "", "paired for Wi-Fi sync needs no code") || explains(f, "picks/Libraries", "", "It pairs once with a code")))
+            fail("what_is_said_is_so", "a library's code", PLAYERS[i].name);
+    }
+}
+/* Sliding Fn darkens the screen only while it is set to: it comes as Key lock, which leaves the screen alone. */
+static void fn_is_said_where_it_darkens(void) {
+    for (int set = 0; set < 2; set++) {
+        SetFacts f = *player("RS2 II");
+        SetWord w[WORDS_MAX];
+        f.fn_slider = true;
+        f.fn_screen = set;
+        f.screen_off = false;
+        bool said = false;
+        for (int i = 0, n = set_words(&f, w, WORDS_MAX); i < n; i++)
+            said = said || (w[i].text[0] && strstr(w[i].text[0], "slide Fn"));
+        if (said != f.fn_screen)
+            fail("fn_is_said_where_it_darkens", set ? "set to Screen on/off" : "as it comes", NULL);
+    }
+}
+/* What a section says is said of a row of its name only where that row is its own: Albums and artists › Albums had the
+ * words of Organize's ALBUMS, and Genres' Split at those of Artists'. */
+static void a_section_speaks_for_its_own(void) {
+    static const char *const OWN[][2] = {{"p-albums", "(nothing)"}, {"artist-marks", "artistmarks/Split at"}, {"genre-marks", "genremarks/Split at"},
+                                         {"saver", "saver/Screensaver"}, {"limit-on", "limit/Volume limit"}, {"wifi", "wifi/Wi-Fi"}};
+    chosen = NULL;
+    every_count = find_all(whole_player("R1"), every, FIND_MAX);
+    for (size_t k = 0; k < sizeof(OWN) / sizeof(OWN[0]); k++) {
+        const char *at = "(no such row)";
+        for (int i = 0; i < every_count; i++)
+            if (!strcmp(every[i].key, OWN[k][0]))
+                at = every[i].word ? every[i].word->section : "(nothing)";
+        if (strcmp(at, OWN[k][1]))
+            fail("a_section_speaks_for_its_own", OWN[k][0], at);
+    }
+    find("files changed", in_language); /* Organize's: "Your files aren't changed by anything on this page" */
+    if (found_has("p-albums"))
+        fail("a_section_speaks_for_its_own", "files changed", "p-albums");
+    /* Darwin's Filter row has no page of its own name, and keeps the words of the sheet it opens */
+    every_count = find_all(whole_player("RS2 II"), every, FIND_MAX);
+    for (int i = 0; i < every_count; i++)
+        if (!strcmp(every[i].key, "filter") && (!every[i].word || strcmp(every[i].word->section, "filters/Filter")))
+            fail("a_section_speaks_for_its_own", "filter", every[i].word ? every[i].word->section : "(nothing)");
+}
+/* And so what is typed finds a page by them only there. */
+static void other_words_find_what_is_there(void) {
+    static const struct {
+        const char *who, *typed, *key;
+        bool found;
+    } FOUND[] = {{"RS2 II", "fn", "p-controls", true},        {"RS2 II", "wheel", "p-controls", true}, {"RS2 II", "remote", "p-controls", true},
+                 {"R1", "fn", "p-controls", false},           {"R1", "slider", "p-controls", false},   {"R1", "lock", "p-controls", true},
+                 {"R1", "dre", "dac", true},                  {"AP80 Pro Max", "dre", "dac", false},   {"AP80 Pro Max", "converter", "dac", true},
+                 {"M1 Plus", "remote", "p-controls", false},  {"M1 Plus", "fn", "p-controls", false}};
+    chosen = NULL;
+    for (size_t i = 0; i < sizeof(FOUND) / sizeof(FOUND[0]); i++) {
+        SetFacts f = *player(FOUND[i].who); /* as the players are: PLAYERS.md */
+        f.headphone_remote = strcmp(FOUND[i].who, "M1 Plus") != 0;
+        f.dre = !strcmp(FOUND[i].who, "R1") || !strcmp(FOUND[i].who, "R3 Pro II");
+        f.fn_slider = !strcmp(FOUND[i].who, "RS2 II");
+        every_count = find_all(&f, every, FIND_MAX);
+        find(FOUND[i].typed, in_language);
+        if (found_has(FOUND[i].key) != FOUND[i].found)
+            fail("other_words_find_what_is_there", FOUND[i].who, FOUND[i].typed);
+    }
 }
 int main(void) {
     pages_are_as_planned();
@@ -762,6 +892,9 @@ int main(void) {
     each_one(a_paragraph_is_short);
     each_one(the_words_have_a_heading);
     each_one(pocket_has_its_line_in_the_i);
+    each_one(nothing_said_is_another_players);
+    fn_is_said_where_it_darkens();
+    what_is_said_is_so();
     the_i_explains_only_what_is_there();
     a_page_of_one_heading_has_it_when_it_needs_an_i();
     no_words_are_lost();
@@ -769,6 +902,8 @@ int main(void) {
     each_one(the_list_is_whole);
     other_words_are_of_settings();
     what_is_typed_finds();
+    a_section_speaks_for_its_own();
+    other_words_find_what_is_there();
     a_page_and_its_switch_once();
     each_says_where_it_is();
     every_setting_is_found_by_its_name();

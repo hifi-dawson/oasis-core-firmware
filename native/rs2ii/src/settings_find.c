@@ -100,7 +100,7 @@ static void on(List *l, int page) { l->page = page, l->caps = l->section = ""; }
 static void under(List *l, const char *caps, const char *section) { l->caps = caps, l->section = section; }
 static void item(List *l, bool there, const char *key, const char *title, const char *needs, int opens) {
     if (there && l->n < l->max)
-        l->out[l->n++] = (Findable){l->page, opens, l->caps, l->section, key, title, needs, NULL};
+        l->out[l->n++] = (Findable){l->page, opens, l->caps, l->section, key, title, needs, NULL, {NULL}};
 }
 static void own(List *l, bool there, const char *key, const char *title, const char *needs) { item(l, there, key, title, needs, -1); }
 /* The map's pages that can be reached, from the first on. */
@@ -359,16 +359,30 @@ static void system_rows(List *l, const SetFacts *f) {
     under(l, W("TROUBLESHOOTING"), W("Troubleshooting"));
     own(l, f->alone, "about-log", W("Log to the card"), NULL);
 }
-/* What is said of it: the words with its key, on its own page where two pages have one, or the section's of its name. */
+/* What is said of it: the words with its key, on its own page where two pages have one, or the section's of its name.
+ * Several sections may have that name (ALBUMS is on three pages, SPLIT AT on two). Where one of them is on a page
+ * named as its key, "albums/" for "p-albums" and "genremarks/" for "genre-marks", only that one's words are its own,
+ * and it has none where that one says nothing. */
 static const SetWord *said_of(const Findable *it, const SetWord *said, int n) {
     const char *page = it->page == FIND_DARWIN ? "darwin/" : it->page == FIND_DAC ? "dac/" : it->page == FIND_BACKUP ? "backup/" : NULL;
-    const SetWord *found = NULL, *whole = NULL;
-    for (int i = 0; i < n; i++)
-        if (!said[i].key[0])
-            whole = !whole && !strcmp(said[i].title, it->title) ? &said[i] : whole;
-        else if (!strcmp(said[i].key, it->key) && (!found || (page && !strncmp(said[i].section, page, strlen(page)))))
+    const SetWord *found = NULL, *whole = NULL, *own = NULL;
+    char named[40];
+    size_t len = 0;
+    for (const char *k = it->key + (strncmp(it->key, "p-", 2) ? 0 : 2); *k && len < sizeof(named) - 2; k++)
+        if (*k != '-')
+            named[len++] = *k;
+    named[len++] = '/';
+    bool has_own = false;
+    for (int i = 0; i < n; i++) {
+        bool same = !strcmp(said[i].title, it->title), its = same && !strncmp(said[i].section, named, len);
+        has_own = has_own || its;
+        if (!said[i].key[0]) {
+            whole = !whole && same ? &said[i] : whole;
+            own = !own && its ? &said[i] : own;
+        } else if (!strcmp(said[i].key, it->key) && (!found || (page && !strncmp(said[i].section, page, strlen(page)))))
             found = &said[i];
-    return found ? found : whole;
+    }
+    return found ? found : has_own ? own : whole;
 }
 int find_all(const SetFacts *f, Findable *out, int max) {
     static SetWord said[SET_WORDS];
@@ -386,11 +400,13 @@ int find_all(const SetFacts *f, Findable *out, int max) {
             continue;
         out[n] = out[i];
         out[n].word = said_of(&out[n], said, words);
+        for (int a = set_also(out[n].key, f, out[n].also, SET_ALSO); a < SET_ALSO; a++)
+            out[n].also[a] = NULL;
         n++;
     }
     return n;
 }
-const char *set_also(const char *key) {
+int set_also(const char *key, const SetFacts *f, const char **out, int max) {
     static const struct {
         const char *key, *words;
     } ALSO[] = {
@@ -402,12 +418,12 @@ const char *set_also(const char *key) {
         {"p-card", W("microsd sd erase")},
         {"p-update", W("new version upgrade install")},
         {"p-library", W("refresh update rescan")},
-        {"p-controls", W("keys fn slider wheel lock remote")},
+        {"p-controls", W("keys lock")},
         {"eq", W("graphic bass treble")},
         {"peq", W("parametric equalizer autoeq apo")},
         {"mseb", W("sound tuning warm")},
         {"darwin", W("fpga filter gain nos harmonic")},
-        {"dac", W("converter filter gain dre nos")},
+        {"dac", W("converter filter gain")},
         {"volume-limit", W("maximum loudest hearing")},
         {"volume-start", W("power on boot")},
         {"balance", W("left right")},
@@ -436,10 +452,25 @@ const char *set_also(const char *key) {
         {"reset", W("defaults factory")},
         {"about-log", W("bug report")},
     };
-    for (size_t i = 0; i < sizeof(ALSO) / sizeof(ALSO[0]); i++)
+    /* Those of what only some players have. DRE and NOS are names, the same in every language. */
+    const struct {
+        const char *key, *words;
+        bool there;
+    } SOME[] = {
+        {"p-controls", W("fn slider"), f->fn_slider},
+        {"p-controls", W("wheel"), !f->volume_buttons},
+        {"p-controls", W("remote"), f->headphone_remote},
+        {"dac", "dre", f->dre},
+        {"dac", "nos", f->nos},
+    };
+    int n = 0;
+    for (size_t i = 0; i < sizeof(ALSO) / sizeof(ALSO[0]) && n < max; i++)
         if (!strcmp(ALSO[i].key, key))
-            return ALSO[i].words;
-    return NULL;
+            out[n++] = ALSO[i].words;
+    for (size_t i = 0; i < sizeof(SOME) / sizeof(SOME[0]) && n < max; i++)
+        if (SOME[i].there && !strcmp(SOME[i].key, key))
+            out[n++] = SOME[i].words;
+    return n;
 }
 
 int set_sounds(const char *name, const char **out, int max) {
@@ -628,13 +659,15 @@ static int rank(const Search *s, const Findable *f) {
         if (starts_at(&t, 0, s->typed->c, s->typed->n))
             return 0;
     }
-    const char *also = set_also(f->key);
     for (int i = 0; i < s->count; i++) {
         const uint16_t *w = s->typed->c + s->from[i];
         int n = s->length[i];
         bool title = name_has(f->title, s->words, w, n);
         /* the first page's headings are what people call the pages under them; elsewhere a heading only says where */
-        bool named = title || said_has(also, s->words, w, n) || (f->word && said_has(f->word->line, s->words, w, n)) ||
+        bool also = false;
+        for (int a = 0; a < SET_ALSO && f->also[a] && !also; a++)
+            also = said_has(f->also[a], s->words, w, n);
+        bool named = title || also || (f->word && said_has(f->word->line, s->words, w, n)) ||
                      (f->page == SP_FIRST && name_has(f->section, s->words, w, n));
         bool section = named || said_has(f->section, s->words, w, n), path = section;
         const Findable *way = opener(s->all, s->n, f->page);

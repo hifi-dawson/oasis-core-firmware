@@ -17,6 +17,7 @@
 extern Model oasis;
 const LibBackend *lib = &lib_demo;
 volatile bool lib_covers_changed;
+volatile bool lib_covers_replaced;
 bool lib_subtitles_changed;
 bool lib_library_changed;
 LibImported lib_imported;
@@ -439,7 +440,7 @@ static int playlist_cover_state(void) {
     return s;
 }
 static int album_of(Item i) {
-    if (i.type == ITEM_GENRE)
+    if (i.type == ITEM_GENRE || (i.type == ITEM_TRACK && i.id >= 0 && i.id == lib_demo_single))
         return -1;
     if (i.type == ITEM_PLAYLIST && item_valid(i) && cover_kind[i.id] != PLAYLIST_COVER_FIRST)
         return cover_kind[i.id] == PLAYLIST_COVER_IMAGE ? LIB_ART_PLAYLIST + (int)cover_picture[i.id] : -1;
@@ -762,10 +763,17 @@ static const lv_image_dsc_t *cover_own(int album, int size) {
                               .data_size = (size_t)w * h * 2, .data = (const uint8_t *)to};
     return image;
 }
+/* The checks' song of no album (D469), which has the next album's cover for its own picture. */
+int lib_demo_single = -1;
+static int song_art(int track) { return track >= 0 && track == lib_demo_single ? LIB_ART_SONG + track : -1; }
+static int demo_art(int album) {
+    return LIB_ART_IS_SONG(album) ? (tracks[album - LIB_ART_SONG].album + 1) % ALBUM_COUNT : album;
+}
 bool lib_demo_covers_busy;
 int lib_demo_large_refs[ALBUM_COUNT];
 static bool covers_quiet(void) { return !lib_demo_covers_busy; }
 static const lv_image_dsc_t *cover(int album, int size) {
+    album = demo_art(album);
     if (size > 480 && size < LIB_COVER_SOON && album >= 0 && album < ALBUM_COUNT)
         lib_demo_large_refs[album]++;
     if (size < 0)
@@ -809,6 +817,7 @@ static const lv_image_dsc_t *cover(int album, int size) {
     return image;
 }
 static void cover_release(int album, int size) {
+    album = demo_art(album);
     /* The fixture's art stays loaded; the large ones' holds are counted for the checks. */
     if (size > 480 && size < LIB_COVER_SOON && album >= 0 && album < ALBUM_COUNT) {
         lib_demo_large_refs[album]--;
@@ -872,6 +881,7 @@ static void packed_coming(const int *albums, int n) {
 /* From the card's cache alone (D406): the fixture is all cached but the album the checks say is not. */
 int lib_demo_uncached_album = -1;
 static const lv_image_dsc_t *cover_cached(int album, int size) {
+    album = demo_art(album);
     if (album == lib_demo_uncached_album)
         return NULL;
     if (size < LIB_COVER_SOON)
@@ -1987,6 +1997,7 @@ const LibBackend lib_demo = {
     .item_from_key = item_from_key,
     .subtitle = subtitle,
     .album_of = album_of,
+    .song_art = song_art,
     .artist_of = artist_of,
     .album_details = album_details,
     .album_year = album_year,

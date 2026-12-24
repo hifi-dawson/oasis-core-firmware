@@ -5,6 +5,7 @@
 #include "lib.h"
 #include "wireless.h"
 #include "last_sync.h"
+#include "button_press.h"
 #include "device.h"
 #include "prefs.h"
 #include "settings_find.h"
@@ -1542,6 +1543,7 @@ typedef struct {
 } Shown;
 static Shown shown[SHOWN_MAX], retired[SHOWN_MAX];
 static int shown_count, retired_count;
+static bool covers_let_go; /* the next drawing lets go of every cover in use before it asks for its own (D468) */
 static void release_covers(Shown *list, int from, int *count) {
     for (int i = from; i < *count; i++)
         if (list[i].album >= 0)
@@ -1788,6 +1790,13 @@ static const char *past_marks(const char *s) {
             return s;
     }
 }
+/* The cover an item shows: its album's, and for a song of no album its own picture (D469). */
+static int art_of(Item item) {
+    int album = lib->album_of(item);
+    return album < 0 && item.type == ITEM_TRACK && lib->song_art ? lib->song_art(item.id) : album;
+}
+/* The album one of those is, to name it and to open it; -1 for a song's own. */
+static int art_album(int art) { return LIB_ART_IS_SONG(art) ? -1 : art; }
 /* Points a cover tile at another album, as a recycled list row does. */
 static void cover_rebind(Shown *s, int album) {
     if (s->album == album)
@@ -1801,7 +1810,8 @@ static void cover_rebind(Shown *s, int album) {
      * the color found from the cover read outside it (D257). */
     const lv_image_dsc_t *image = album >= 0 && s->size >= 8 ? lib->cover(album, s->size) : NULL;
     if (s->letter) { /* a playlist's own picture has no album to take a letter from (D267) */
-        const char *name = past_marks(album >= 0 && !LIB_ART_IS_PLAYLIST(album) ? item_name((Item){ITEM_ALBUM, album}) : "");
+        const char *name = past_marks(LIB_ART_IS_SONG(album) ? item_name((Item){ITEM_TRACK, album - LIB_ART_SONG})
+                                      : album >= 0 && !LIB_ART_IS_PLAYLIST(album) ? item_name((Item){ITEM_ALBUM, album}) : "");
         char first[5] = {0};
         int n = name[0] ? 1 : 0;
         while (n && (name[n] & 0xc0) == 0x80 && n < 4) /* a whole UTF-8 letter */
@@ -2238,7 +2248,7 @@ static void row_hold(lv_event_t *e) {
         return;
     }
     Item item = row_item(position);
-    if (item.id < 0)
+    if (item.id < 0 || item.type == ITEM_GENRE) /* a genre's opens it and has no menu, as in A_CONTEXT (D475) */
         return;
     context = item;
     context_row = position;
@@ -2618,7 +2628,7 @@ static void row_fill(int slot, int position) {
         lv_obj_set_hidden(rows.mark[slot], !now);
     } else if (!rows.bare) { /* a bare row asks for no cover at all */
         Shown *art = &rows.art[slot];
-        cover_rebind(art, item.id >= 0 ? lib->album_of(item) : -1);
+        cover_rebind(art, item.id >= 0 ? art_of(item) : -1);
         bool plain = playlist_plain(item); /* D267 */
         if (plain && !art->plain)
             art->plain = plain_mark(art->image, art->size);
@@ -3570,7 +3580,7 @@ static void nav(int n) {
         navigate(SETTINGS, -1);
     }
 }
-/* What is playing: its album for the cover and the two lines under it. */
+/* What is playing: its album for the cover (art_of), and the two lines under it. */
 static int now_playing(const char **title, char *artist, size_t size) {
     BookNow book;
     lib->book_now(&book);
@@ -3595,7 +3605,7 @@ static int now_playing(const char **title, char *artist, size_t size) {
         if (!artist[0])
             lib->subtitle(item, artist, size);
     }
-    return t >= 0 ? lib->album_of(item) : -1;
+    return t >= 0 ? art_of(item) : -1;
 }
 static bool dac_on(void);
 static void dac_state_words(char *out, size_t size);
@@ -4402,6 +4412,13 @@ static void menu_pictures_trim(void) {
             menu_art_free(&p->image);
     }
 }
+static void menu_pictures_forget(void) {
+    for (int i = 0; i < 2; i++) {
+        if (menu_pictures[i].image.data)
+            menu_art_free(&menu_pictures[i].image);
+        menu_pictures[i].album = -1;
+    }
+}
 static int menu_pictures_held(void) {
     return (menu_pictures[0].image.data != NULL) + (menu_pictures[1].image.data != NULL);
 }
@@ -4516,14 +4533,14 @@ static void next_cover_keep(bool drop) {
         return;
     }
     seen_track = track, seen_place = place, seen_count = n, seen_size = size, seen_wall = wall;
-    int next = -1, album = -1, now = track >= 0 ? lib->album_of((Item){ITEM_TRACK, track}) : -1;
+    int next = -1, album = -1, now = track >= 0 ? art_of((Item){ITEM_TRACK, track}) : -1;
     if (track >= 0 && place >= 0 && n > 1) {
         bool shuffle = false;
         int repeat = REPEAT_OFF;
         lib->modes(&shuffle, &repeat);
         next = repeat == REPEAT_ONE ? -1 : place + 1 < n ? lib->queue_track(place + 1) : repeat == REPEAT_ALL ? lib->queue_track(0) : -1;
     }
-    if (next >= 0 && (album = lib->album_of((Item){ITEM_TRACK, next})) == now)
+    if (next >= 0 && (album = art_of((Item){ITEM_TRACK, next})) == now)
         album = -1; /* the same record: its cover is the one on show */
     want[WALL_NOW].album = wall ? now : -1, want[WALL_NOW].size = wall;
     want[NOW_NEXT].album = album, want[NOW_NEXT].size = size;
@@ -4671,7 +4688,7 @@ static void cover_wall(void) {
         BookNow book;
         lib->book_now(&book);
         lv_obj_t *b = wall_cover(wall, &y, playing, A_NAV, 100);
-        if (book.book < 0 && book.episode < 0)
+        if (book.book < 0 && book.episode < 0 && art_album(playing) >= 0)
             item_bind(b, (Item){ITEM_ALBUM, playing});
         used[n++] = playing;
         first = b;
@@ -4790,7 +4807,7 @@ static void pocket_wall(void) {
         big.pocket_album = playing;
         if (!large)
             pocket_hairline(b);
-        if (book.book < 0 && book.episode < 0)
+        if (book.book < 0 && book.episode < 0 && art_album(playing) >= 0)
             item_bind(b, (Item){ITEM_ALBUM, playing});
         used[n++] = playing;
         if (large)
@@ -6190,6 +6207,7 @@ static void pocket_player(void) {
     lv_obj_set_style_radius(words, 6, 0);
     label(words, t >= 0 ? title : T("Nothing queued"), 12, 0, SCREEN_W - heart - 4 - 16, bold, ink);
     char byline[200];
+    a = art_album(a);
     if (a >= 0 && artist[0])
         snprintf(byline, sizeof(byline), "%s \xC2\xB7 %s", artist, item_name((Item){ITEM_ALBUM, a}));
     else
@@ -6267,6 +6285,7 @@ static void player(void) {
     }
     /* Artist, and the record it is from: the way back to the album. */
     char byline[200];
+    a = art_album(a);
     if (a >= 0 && artist[0])
         snprintf(byline, sizeof(byline), "%s  /  %s", artist, item_name((Item){ITEM_ALBUM, a}));
     else
@@ -6343,7 +6362,7 @@ static void player(void) {
     int mid = detail ? 20 : 12;
     if (detail && next_track >= 0) {
         Item item = {ITEM_TRACK, next_track};
-        cover(card, lib->album_of(item), 4, 4, 64);
+        cover(card, art_of(item), 4, 4, 64);
         char sub[100];
         lib->subtitle(item, sub, sizeof(sub));
         label(card, repeat == REPEAT_ONE ? T("REPEATING") : T("NEXT"), 80, 10, 200, small, muted);
@@ -7152,8 +7171,9 @@ static int backup_sheet_items(void) {
 }
 /* What the sheet says of the backup chosen. One made on another player puts back Oasis's settings, and the library if
  * asked, but leaves this player's SonixOS settings as they are, and says so (D172) where SonixOS is still on it: on a
- * player with Oasis alone there are none to speak of (D343). One with a name has it over the rest, whole (D458). */
-#define BACKUP_WORDS 600
+ * player with Oasis alone there are none to speak of (D343). Its volume, gain and filter stay too (D477), which is said on
+ * every player. One with a name has it over the rest, whole (D458). */
+#define BACKUP_WORDS 900
 static void backup_sheet_words(char *words, size_t size) {
     const OasisBackup *b = &backups_shown[backup_chosen];
     char when[48];
@@ -7189,13 +7209,17 @@ static void backup_sheet_words(char *words, size_t size) {
         snprintf(words, size, T("From %s, made on the %s. Settings go back to how they were then, and the player starts "
                                 "again."),
                  when, device);
+    if (other) { /* Japanese and Chinese have no space between sentences */
+        size_t n = strlen(words);
+        snprintf(words + n, size - n, "%s%s", half_first() ? "" : " ", T("This player keeps its own volume, gain and filter."));
+    }
 }
 /* Where the sheet's choices begin: under its words, however many lines they take in the language and size chosen. */
 static int backup_sheet_top(void) {
     char words[BACKUP_WORDS];
     backup_sheet_words(words, sizeof(words));
     lv_point_t size;
-    lv_text_get_size(&size, words, small, 0, 0, (416 - WD), LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&size, words, small, 0, 0, (416 - SW), LV_TEXT_FLAG_NONE);
     int top = 86 + size.y + 14;
     return top < 196 ? 196 : top;
 }
@@ -11462,7 +11486,7 @@ static void result_row(Group *g, Item item) {
     else if (item.type == ITEM_ARTIST || item.type == ITEM_PLAYLIST)
         icon_tile(row, item.type == ITEM_ARTIST ? IC_ARTIST : IC_PLAYLIST, 8 + (cs - 40) / 2, (rh - 40) / 2);
     else
-        result_cover(row, lib->album_of(item), 8, (rh - cs) / 2, cs);
+        result_cover(row, art_of(item), 8, (rh - cs) / 2, cs);
     char sub[160], detail[120] = "";
     if (item.type != ITEM_PLAYLIST) /* a playlist's count is asked of the library, which a search may be holding */
         subtitle_of(item, detail, sizeof(detail));
@@ -12121,7 +12145,7 @@ static int context_height(void) {
 /* The item at the head of its sheet: art, name, and what it is. */
 static void sheet_head(int x, const char *title, const char *sub, bool art) {
     if (art)
-        mark_if_plain(sheet_cover(sheet, lib->album_of(context), 20, 28, 64), 64, context);
+        mark_if_plain(sheet_cover(sheet, art_of(context), 20, 28, 64), 64, context);
     /* As far as the close button on a narrower screen, 296 at most as on the 480 (D175). */
     int w = 404 - SW - x - 8 < 296 ? 404 - SW - x - 8 : 296;
     lv_font_t *f = fitting_any(title, bold, caption, w);
@@ -12672,8 +12696,8 @@ static void check_words(char *out, size_t size) {
                                    check_view.product);
         if (at < size)
             snprintf(out + at, size - at, "\n\n%s",
-                     T("Oasis restarts and reads the whole card, without changing anything. The music stops while it does. A large "
-                       "card can take a few minutes."));
+                     T("Oasis restarts and checks the card's folders and file records, not the songs themselves, without changing "
+                       "anything. The music stops while it does. A large card can take a few minutes."));
         return;
     }
     switch (check_told) {
@@ -13953,6 +13977,15 @@ static void build_screen(bool activate) {
         files_art_free(&files_art_retired); /* Files' too (D406) */
         files_art_retired = files_art;
         memset(&files_art, 0, sizeof(files_art));
+        if (covers_let_go) { /* now, not once the old screen is gone: only one nobody holds is taken anew (D468) */
+            covers_let_go = false;
+            now_holds_drop();
+            next_cover_keep(true);
+            big_keep(-1, 0);
+            menu_pictures_forget();
+            release_covers(retired, 0, &retired_count);
+            files_art_free(&files_art_retired);
+        }
     }
     backdrop = sheet = toast = shade_clip = NULL;
     root = lv_obj_create(NULL);
@@ -17904,6 +17937,10 @@ bool oasis_update(unsigned left) {
         if (!modal)
             pending = true;
     }
+    if (lib_covers_replaced && !modal) { /* a cover in use has another picture now: the page takes its covers anew (D468) */
+        lib_covers_replaced = false;
+        covers_let_go = pending = true;
+    }
     next_cover_keep(false); /* the next track's cover, ahead (D313) */
     {   /* A scan under way keeps its lines up to date where they are -- drawing a
          * page again while the scan has the library would wait for it -- and
@@ -18772,8 +18809,32 @@ void oasis_sync_done(const char *computer, int copied, int replaced, int removed
     notice_long = true;
     notice_until = lv_tick_get() + notice_time();
 }
+/* What unlocks them on this player as it is set (D474): the Fn slider, a button that has Key lock, or the pull-down, the
+ * one way left they can have been locked by. A choice for a slider or a button it hasn't got counts for nothing. */
+static void lock_way(char *out, size_t size) {
+    bool fn = oasis_device()->fn_slider;
+    int mine[BTN_COUNT], n = player_buttons(mine);
+    if (fn && (oasis.fn_action == FN_LOCK_KEYS || oasis.fn_held == FN_LOCK_KEYS)) {
+        snprintf(out, size, "%s", oasis.fn_action == FN_LOCK_KEYS ? T("Slide Fn to unlock them") : T("Hold Fn to unlock them"));
+        return;
+    }
+    for (int k = 0; k < n; k++)
+        if (oasis.button_action[mine[k]] == FN_LOCK_KEYS) {
+            snprintf(out, size, T("Press %s to unlock them"), T(BUTTON_NAMES[mine[k]]));
+            return;
+        }
+    for (int k = 0; k < n; k++)
+        if (button_doubles(&oasis, mine[k]) && oasis.double_action == FN_LOCK_KEYS) {
+            snprintf(out, size, T("Press %s twice to unlock them"), T(BUTTON_NAMES[mine[k]]));
+            return;
+        }
+    snprintf(out, size, "%s", T("Key lock in the pull-down unlocks them"));
+}
 void oasis_lock_notice(bool locked) {
-    tell_with(locked ? T("Buttons locked") : T("Buttons unlocked"), locked ? (oasis.fn_action == FN_LOCK_KEYS ? T("Slide Fn to unlock them") : T("Key lock in the pull-down unlocks them")) : NULL, IC_LOCK);
+    char way[160] = "";
+    if (locked)
+        lock_way(way, sizeof(way));
+    tell_with(locked ? T("Buttons locked") : T("Buttons unlocked"), way, IC_LOCK);
 }
 void oasis_prefs_path(const char *path) {
     snprintf(prefs_file, sizeof(prefs_file), "%s", path ? path : "");
@@ -20145,6 +20206,26 @@ static void now_year_test(void) {
     render();
     oasis_update(38);
     assert(find_text(body, said));
+}
+/* A song of no album on Now Playing (D469): its own picture, its artist with nothing after it, and no way to an album. */
+static void now_single_test(void) {
+    int t = lib->now_track(), art = LIB_ART_SONG + t;
+    lib_demo_single = t;
+    render();
+    oasis_update(38);
+    const char *title;
+    char artist[100];
+    assert(route.page == PLAYER && now_playing(&title, artist, sizeof(artist)) == art && album_color_of == art && artist[0]);
+    bool seen = false;
+    for (int i = 0; i < shown_count; i++)
+        seen |= shown[i].album == art && shown[i].ready;
+    lv_obj_t *words = find_text(body, artist);
+    assert(seen && words && !lv_obj_has_flag(lv_obj_get_parent(words), LV_OBJ_FLAG_CLICKABLE));
+    lib_demo_single = -1;
+    render();
+    oasis_update(38);
+    assert(now_playing(&title, artist, sizeof(artist)) == lib->album_of((Item){ITEM_TRACK, t}));
+    puts("OASIS_SINGLE_OK 1");
 }
 /* ---- Up next and the track lists (D429) ---- */
 static void test_device(const char *name);
@@ -23184,6 +23265,10 @@ static void wifi_rests_test(void (*capture)(const char *)) {
         for (int i = 0; i < 4; i++)
             oasis_update(38);
         assert(find_text(root, "Teardrop") && wifi_is_on() == !rests && !find_text(root, WIFI_RESTS_WORDS) == !rests);
+        SetAbout about[ABOUT_ITEMS]; /* and its "i" says so where it is so (D476) */
+        SetFacts facts;
+        set_facts(&facts);
+        assert(set_about("btrx/Receive from a phone", &facts, about, ABOUT_ITEMS) == 1 && !about[0].text[1] == !rests);
         if (rests) {
             capture("ap80-bt-receiver-wifi-rests.ppm");
             for (int l = 0; getenv("OASIS_TEST_ALL_WORDS") && l < WORD_LANGUAGE_COUNT; l++) {
@@ -26009,6 +26094,8 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             /* The session's last look refused it: said, nothing more. */
             test_check_answer = CARD_FORMAT_CHANGED;
             action(A_ASK_RESET, CHECK_OPEN);
+            oasis_update(38); /* what it looks at, and that it is not the songs (D476) */
+            assert(find_part(sheet, "file records") && !find_part(sheet, "the whole card"));
             action(A_RESET, CHECK_GO);
             oasis_update(38);
             assert(!strcmp(notice, "This isn't the card you checked, so nothing was changed."));
@@ -33004,6 +33091,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                    progress_slider && find_text(body, place) && !find_text(root, heading) && !find_text(root, "Up next") &&
                    !find_text(root, "End of the queue") && !find_text(root, "NEXT") && !find_text(root, "Lyrics"));
             now_year_test();
+            now_single_test();
             capture(large ? "now-playing-immersive.ppm" : "now-playing-immersive-regular.ppm");
         }
         oasis.large_controls = kept_large;
@@ -35045,3 +35133,89 @@ void oasis_backend_test(void (*capture)(const char *), void (*service)(void)) {
     printf("OASIS_BACKEND_OK albums=%d tracks=%d covers_waiting=0 ms=%llu\n", albums, tracks_all,
            (unsigned long long)((perf_us() - begin) / 1000));
 }
+/* Files' rows for OASIS_CHECK_COVERS (lib_sonix.c): each folder of the made-up card's Music, and the folders in one, the
+ * folder's own row first and then its songs', by the page's rule and from the card's cache alone, as the page asks. */
+#if defined(OASIS_SONIX) && !defined(__mips__)
+const char *lib_sonix_covers_check_colour(const lv_image_dsc_t *image);
+int oasis_covers_check_row(void) { return FILES_ART; }
+static const char *covers_check_cached(int album, void (*service)(void)) {
+    if (album < 0)
+        return "no-album";
+    const lv_image_dsc_t *image = lib->cover_cached(album, FILES_ART);
+    for (int i = 0; i < 40 && !image; i++) {
+        usleep(5000);
+        service();
+        image = lib->cover_cached(album, FILES_ART);
+        lib->cover_release(album, FILES_ART);
+    }
+    const char *said = image ? lib_sonix_covers_check_colour(image) : "icon";
+    lib->cover_release(album, FILES_ART);
+    return said;
+}
+static void covers_check_folder(const char *folder, const char *name, int depth, void (*service)(void)) {
+    FileList list;
+    if (files_read(folder, &list)) {
+        if (depth) {
+            char said[600]; /* in one piece: the pass says its own on another thread */
+            int n = snprintf(said, sizeof(said), "%s|%s|", name, covers_check_cached(files_folder_album(folder), service));
+            for (int i = 0; i < list.count && n < 500; i++)
+                if (!list.entries[i].dir && files_kind(list.entries[i].name) == FILE_AUDIO) {
+                    char path[1600];
+                    snprintf(path, sizeof(path), "%s/%s", folder, list.entries[i].name);
+                    n += snprintf(said + n, sizeof(said) - (size_t)n, "%s ", covers_check_cached(lib->file_album(path), service));
+                }
+            printf("OASIS_COVERS files|%s\n", said);
+        }
+        for (int i = 0; i < list.count && depth < 2; i++)
+            if (list.entries[i].dir && strncmp(list.entries[i].name, "Z filler", 8)) {
+                char path[1600];
+                snprintf(path, sizeof(path), "%s/%s", folder, list.entries[i].name);
+                covers_check_folder(path, list.entries[i].name, depth + 1, service);
+            }
+    }
+    files_free(&list);
+}
+/* A page drawn: Now Playing ('n'), Songs ('s') or Albums ('a'), the last with Delta as what is playing, its cover held as
+ * the bottom bar's is; then what is on the screen (0: on the page as it is) once nothing more is on its way. */
+void oasis_covers_check_page(char which, void (*service)(void)) {
+    if (which) {
+        route = (Route){which == 'n' ? PLAYER : which == 's' ? TRACKS : ALBUMS, -1, 0, 0, 0};
+        render();
+    }
+    if (which == 'n') { /* words that lead to an album only where there is one */
+        const char *title;
+        char artist[100];
+        now_playing(&title, artist, sizeof(artist));
+        printf("OASIS_COVERS now|%s|%s\n", title, lib->album_of((Item){ITEM_TRACK, lib->now_track()}) >= 0 ? "album" : "no-album");
+    }
+    if (which == 'a') {
+        for (int i = 0, n = lib->count(LIST_ALBUMS, -1); i < n; i++) {
+            int album = lib->at(LIST_ALBUMS, -1, i);
+            for (int k = 0; k < 200 && !strcmp(lib->title((Item){ITEM_ALBUM, album}), "Delta") && !now_held[1].image; k++) {
+                now_hold(1, album, 64);
+                service();
+                usleep(2000);
+            }
+        }
+    }
+    for (int i = 0, quiet = 0; i < 1000 && quiet < 60; i++) {
+        service();
+        oasis_update(38);
+        quiet = lib->covers_quiet() && !pending ? quiet + 1 : 0;
+        usleep(2000);
+    }
+    for (int i = 0; i < rows.pool + shown_count; i++) {
+        const Shown *s = i < rows.pool ? &rows.art[i] : &shown[i - rows.pool];
+        if (s->album < 0 || !s->image)
+            continue;
+        const lv_image_dsc_t *image = s->ready ? lv_image_get_src(s->image) : NULL;
+        Item of = LIB_ART_IS_SONG(s->album) ? (Item){ITEM_TRACK, s->album - LIB_ART_SONG} : (Item){ITEM_ALBUM, s->album};
+        printf("OASIS_COVERS page|%s|%s\n", lib->title(of), image ? lib_sonix_covers_check_colour(image) : "letter");
+    }
+}
+void oasis_covers_check_files(const char *root, void (*service)(void)) {
+    char music[600];
+    snprintf(music, sizeof(music), "%s/Music", root);
+    covers_check_folder(music, "Music", 0, service);
+}
+#endif

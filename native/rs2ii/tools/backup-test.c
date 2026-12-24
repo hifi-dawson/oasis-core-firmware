@@ -258,6 +258,104 @@ static void worked_example(const char *fixture) {
     }
     assert(!system("rm -rf " NAMED));
 }
+/* What Sonix's config reads for a key in a config.ini: the last value under a section of that name, "" for none. */
+static const char *said(const char *path, const char *section, const char *key) {
+    static char got[4][64];
+    static int turn;
+    char line[256], in[64] = "", *out = got[turn++ % 4];
+    out[0] = 0;
+    FILE *f = fopen(path, "r");
+    assert(f);
+    while (fgets(line, sizeof(line), f)) {
+        char k[64], v[64];
+        if (sscanf(line, " [%63[^]]]", in) == 1 || strcmp(in, section))
+            continue;
+        if (sscanf(line, " %63[^ =] = %63[^\r\n]", k, v) == 2 && !strcmp(k, key))
+            snprintf(out, sizeof(got[0]), "%s", v);
+    }
+    fclose(f);
+    return out;
+}
+/* Another model's config.ini (D477): how loud this player is and how its converter is set stay its own, and all else
+ * comes. What it has no choice of its own for is not taken from the other: it is as it comes. */
+static void another_models(void) {
+#define OTHERS BASE "/other/oasis/config.ini"
+    static const char *const OWN[][2] = {
+        {"player", "volume"}, {"player", "volume_balanced"}, {"player", "volume_usb"}, {"player", "start_volume"},
+        {"wireless", "bt_volume"}, {"audio", "volume_scale"}, {"audio", "volume_limit"}, {"audio", "volume_limit_phones"},
+        {"audio", "volume_limit_balanced"}, {"audio", "volume_limit_usb"}, {"audio", "high_gain"}, {"audio", "dsd_gain"},
+        {"audio", "dac_filter"}, {"audio", "dac_nos"}, {"audio", "dac_dre"}, {"audio", "dre"}, {"darwin", "gain"},
+        {"darwin", "filter"}, {"darwin", "nos"}, {"darwin", "dsd_gain"}, {"darwin", "harmonic"}, {"darwin", "harmonic_level"}};
+    enum { OWNS = sizeof(OWN) / sizeof(OWN[0]) };
+    /* The rest, some of it named much alike */
+    static const char *const COME[][3] = {
+        {"player", "playback_mode", "2"}, {"audio", "gapless", "0"}, {"audio", "replaygain", "3"}, {"audio", "dsd_to_pcm", "1"},
+        {"audio", "replaygain_preamp", "-4"}, {"wireless", "bt_name", "Mine"}, {"eq", "gain", "5"}, {"clock", "zone", "UTC+9"},
+        {"player", "skip_articles", "1"}};
+    enum { COMES = sizeof(COME) / sizeof(COME[0]) };
+    char theirs[2000] = "# sonix_player settings\n", ours[2000] = "", name[100], made[32];
+    const char *in = "";
+    for (int i = 0; i < OWNS; i++) { /* theirs: 90 for all */
+        size_t n = strlen(theirs);
+        snprintf(theirs + n, sizeof(theirs) - n, "%s%s%s%s = 90\n", strcmp(in, OWN[i][0]) ? "\n[" : "", strcmp(in, OWN[i][0]) ? OWN[i][0] : "",
+                 strcmp(in, OWN[i][0]) ? "]\n" : "", OWN[i][1]);
+        in = OWN[i][0];
+    }
+    for (int i = 0; i < COMES; i++) { /* sections again, and the last line without its end */
+        size_t n = strlen(theirs);
+        snprintf(theirs + n, sizeof(theirs) - n, "%s[%s]\n%s=%s", i ? "\n" : "", COME[i][0], COME[i][1], COME[i][2]);
+    }
+    for (int have = 0; have < 3; have++) { /* this player with every one of its own, with one, and with no config.ini */
+        BackupPlaces r1 = {BASE "/other/oasis", BASE "/other/device_config.ini", NAMED, "R1", "x"}, m1 = r1;
+        m1.device = "M1 Plus";
+        assert(!system("rm -rf " NAMED " " BASE "/other"));
+        put(NAMED "/.keep", "");
+        put(BASE "/other/oasis/prefs.txt", "day=1\n");
+        put(OTHERS, theirs);
+        assert(backup_make(&r1, BACKUP_MANUAL, false, 1794000000, name, sizeof(name)));
+        ours[0] = 0;
+        in = "";
+        for (int i = OWNS - 1; i >= 0 && have < 2; i--) /* in another order than theirs */
+            if (!have || !strcmp(OWN[i][1], "volume")) {
+                size_t n = strlen(ours);
+                snprintf(ours + n, sizeof(ours) - n, "[%s]\n%s = %d\n", OWN[i][0], OWN[i][1], 10 + i);
+            }
+        if (have < 2) {
+            strcat(ours, "[audio]\ngapless = 1\n");
+            put(OTHERS, ours);
+        } else
+            assert(!unlink(OTHERS));
+        assert(backup_stage(&m1, name, false) && backup_apply_staged(&m1, made, sizeof(made)));
+        assert(holds(BASE "/other/oasis/prefs.txt", "day=1\n") && !there(OTHERS ".part"));
+        for (int i = 0; i < OWNS; i++) {
+            char mine[16] = "";
+            if (!have || (have == 1 && !strcmp(OWN[i][1], "volume")))
+                snprintf(mine, sizeof(mine), "%d", 10 + i);
+            if (strcmp(said(OTHERS, OWN[i][0], OWN[i][1]), mine))
+                fprintf(stderr, "another model's [%s] %s: \"%s\", not \"%s\"\n", OWN[i][0], OWN[i][1], said(OTHERS, OWN[i][0], OWN[i][1]), mine);
+            assert(!strcmp(said(OTHERS, OWN[i][0], OWN[i][1]), mine));
+        }
+        for (int i = 0; i < COMES; i++)
+            assert(!strcmp(said(OTHERS, COME[i][0], COME[i][1]), COME[i][2]));
+        /* On the model it was made on, all of it, to the byte */
+        put(OTHERS, ours);
+        assert(backup_stage(&r1, name, false) && backup_apply_staged(&r1, made, sizeof(made)));
+        char all[2100] = "";
+        FILE *f = fopen(OTHERS, "r");
+        assert(f && fread(all, 1, sizeof(all) - 1, f) == strlen(theirs) && !fclose(f) && !strcmp(all, theirs));
+    }
+    /* One spoiled by a power cut, with a line that begins with a zero byte: read as Sonix's config reads it, to the end */
+    BackupPlaces m1 = {BASE "/other/oasis", BASE "/other/device_config.ini", NAMED, "M1 Plus", "x"};
+    char spoiled[300];
+    snprintf(spoiled, sizeof(spoiled), NAMED "/" BACKUP_FOLDER "/%s/player/config.ini", name);
+    FILE *f = fopen(spoiled, "w");
+    static const char BYTES[] = "\0\0\n[player]\nvolume = 90\nskip_articles = 1\n";
+    assert(f && fwrite(BYTES, 1, sizeof(BYTES) - 1, f) == sizeof(BYTES) - 1 && !fclose(f));
+    put(OTHERS, "[player]\nvolume = 12\n");
+    assert(backup_stage(&m1, name, false) && backup_apply_staged(&m1, made, sizeof(made)));
+    assert(!strcmp(said(OTHERS, "player", "volume"), "12") && !strcmp(said(OTHERS, "player", "skip_articles"), "1"));
+    assert(!system("rm -rf " NAMED " " BASE "/other"));
+}
 /* Taking one in (D460), on a card of its own: what a computer left in .oasis-sync/backups, moved into Oasis Backups. */
 #define TAKE BASE "/take-card"
 #define STAGED TAKE "/.oasis-sync/backups"
@@ -654,6 +752,7 @@ int main(int argc, char **argv) {
     BackupPlaces none = {PLAYER, BASE "/usr/data/device_config.ini", BASE "/no-card", "RS2 II", "x"};
     assert(backup_list(&none, list, 8) == 0 && !backup_made_today(&none, when));
     worked_example(argv[1]);
+    another_models();
     name_line();
     read_as_before();
     long_note_line();

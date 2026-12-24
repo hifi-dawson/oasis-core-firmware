@@ -408,6 +408,10 @@ int main(int argc, char **argv) {
         snprintf(data, sizeof(data), "%s/.oasis", oasis_card_root());
         if (getenv("OASIS_CHECK_SECOND"))
             lib_sonix_second(getenv("OASIS_CHECK_SECOND"), false);
+#ifndef __mips__
+        if (getenv("OASIS_CHECK_COVERS")) /* D468: covers against what the card has now, on tools/pc-timing/covers-test.py's cards */
+            lib_sonix_covers_check_begin(data);
+#endif
         if (!lib_sonix_probe(oasis_card_root(), data)) {
             puts("OASIS_BACKEND_FAILED library");
             return 78;
@@ -417,6 +421,12 @@ int main(int argc, char **argv) {
             fputs("Cannot load packaged fonts\n", stderr);
             return 78;
         }
+#ifndef __mips__
+        if (getenv("OASIS_CHECK_COVERS")) {
+            lib_sonix_covers_check(getenv("OASIS_CHECK_COVERS"), gui_post_service);
+            return 0;
+        }
+#endif
         printf("OASIS_CARD slot=%d readable=%d\n", card_in_slot(), card_readable(oasis_card_root()));
         printf("OASIS_QUEUE_FILE_OK %d\n", lib_sonix_queue_selftest("/tmp/oasis-queue-selftest.txt"));
         printf("OASIS_PLAYLIST_OK %d\n", lib_sonix_playlist_selftest());

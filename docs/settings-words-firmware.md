@@ -141,7 +141,7 @@ The other eleven languages' words are Claude's translations, not read by a nativ
 | Section | Setting | The line before | The line now | Behind the "i" |
 | --- | --- | --- | --- | --- |
 | Screen off after | Turn the screen off | After a while left alone | After a while left alone |  |
-| Screen off after | *the section* |  |  | The screen stays on until you press power or slide Fn. |
+| Screen off after | *the section* |  |  | The screen stays on until you press power or slide Fn. *(RS2 II, with Fn set to Screen on/off)*<br>The screen stays on until you press power. *(every player else, and the RS2 II as it comes; D471)* |
 
 ## Screensaver
 
@@ -159,7 +159,7 @@ The other eleven languages' words are Claude's translations, not read by a nativ
 
 | Section | Setting | The line before | The line now | Behind the "i" |
 | --- | --- | --- | --- | --- |
-| Now Playing | Bottom player bar |  | On every page but Now Playing | The track playing along the foot of every page but Now Playing. A tap or a swipe up opens Now Playing. |
+| Now Playing | Bottom player bar |  | Not on Now Playing or Up next | The track playing along the foot of every page but Now Playing and Up next. A tap or a swipe up opens Now Playing. |
 | Now Playing | Next track on Now Playing |  |  | Names the next track on the Up next row at its foot; off, the row just says Up next. |
 | Now Playing | Track opens Now Playing | Off: the page stays when you tap a track to play it | When you tap a track in a list | Goes to Now Playing when you tap a track to play it; off, the page stays. |
 | Now Playing | Immersive Now Playing | The art, the track and the controls. Tap the art for lyrics | Only the art, the track and controls | Shows only the art, the track and the controls; tap the art for the lyrics. |
@@ -231,7 +231,7 @@ The other eleven languages' words are Claude's translations, not read by a nativ
 
 | Section | Setting | The line before | The line now | Behind the "i" |
 | --- | --- | --- | --- | --- |
-| Wi-Fi | *the section* |  |  | Wi-Fi joins a network for AirPlay, Wi-Fi transfer and the clock. It goes off by itself while the screen is dark and nothing is using it, to save the battery. |
+| Wi-Fi | *the section* |  |  | Wi-Fi joins a network for AirPlay, Wi-Fi transfer and the clock. It goes off by itself while the screen is dark and nothing is using it, to save the battery. *(R1, R3 Pro II, AP80 Pro Max, V1)*<br>Wi-Fi joins a network for Wi-Fi transfer and the clock. It goes off by itself while the screen is dark and nothing is using it, to save the battery. *(M1 Plus, which has no AirPlay; D471)* |
 
 ## Bluetooth
 
@@ -253,7 +253,7 @@ The other eleven languages' words are Claude's translations, not read by a nativ
 
 | Section | Setting | The line before | The line now | Behind the "i" |
 | --- | --- | --- | --- | --- |
-| Receive from a phone | *the section* |  |  | The music plays out of this player's own DAC, and its buttons control the phone. Leaving this page ends it. Wi-Fi is off while a phone plays here, as it can make the sound break up. It comes back when you leave this page. |
+| Receive from a phone | *the section* |  |  | The music plays out of this player's own DAC, and its buttons control the phone. Leaving this page ends it. Wi-Fi is off while a phone plays here, as it can make the sound break up. It comes back when you leave this page. *(the Wi-Fi words on the AP80 Pro Max alone)* |
 
 ## Wi-Fi sync
 
@@ -277,7 +277,7 @@ The other eleven languages' words are Claude's translations, not read by a nativ
 
 | Section | Setting | The line before | The line now | Behind the "i" |
 | --- | --- | --- | --- | --- |
-| Libraries | *the section* |  |  | Browse a computer's library here, tick the music this card should have, and send it: Oasis Core there then syncs the card. On the computer, turn on Share my library, and Let this player choose its music in the player's Sync page. It pairs once with a code of its own, apart from Wi-Fi sync's. |
+| Libraries | *the section* |  |  | Browse a computer's library here, tick the music this card should have, and send it: Oasis Core there then syncs the card. On the computer, turn on Share my library, and Let this player choose its music in the player's Sync page. A computer paired for Wi-Fi sync needs no code here. Any other pairs once, with a code of its own. |
 
 ## Send picks
 

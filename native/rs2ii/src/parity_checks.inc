@@ -1151,6 +1151,234 @@ static void parity_in_order(void (*capture)(const char *)) {
     lib->set_modes(kept_shuffle, kept_repeat);
     puts("OASIS_PARITY_IN_ORDER_OK");
 }
+/* ---- Key lock and the buttons (D474) ----
+ * The lock as session.c keeps it, on the presses button_press.h answers: a press, its letting go, and the time a second one
+ * may take gone by. What was done, and FN_NONE for nothing. */
+static struct {
+    DoubleClick twice;
+    uint32_t now;
+    bool on;
+} lock_keys;
+static int lock_did(int what) {
+    if (what == FN_LOCK_KEYS)
+        oasis_lock_notice(lock_keys.on = !lock_keys.on);
+    return what;
+}
+static int lock_press(int button) {
+    int what = button_pressed(&lock_keys.twice, &oasis, button, lock_keys.now += 100, lock_keys.on, NULL);
+    button_released(&lock_keys.twice, &oasis, button);
+    return lock_did(what);
+}
+static int lock_wait(void) {
+    int button, what;
+    return button_waited(&lock_keys.twice, &oasis, lock_keys.now += DOUBLE_CLICK_MS, lock_keys.on, &button, &what) ? lock_did(what) : FN_NONE;
+}
+static void lock_buttons_plain(void) {
+    static const int OWN[BTN_COUNT] = {[BTN_PREV] = FN_PREV, [BTN_PLAY] = FN_PLAY_PAUSE, [BTN_NEXT] = FN_NEXT, [BTN_VOL_UP] = FN_VOLUME_UP, [BTN_VOL_DOWN] = FN_VOLUME_DOWN};
+    memcpy(oasis.button_action, OWN, sizeof(OWN));
+    oasis.fn_action = FN_NOW_PLAYING;
+    oasis.fn_held = FN_NONE;
+    oasis.double_button = BTN_NONE;
+    oasis.double_action = FN_NONE;
+    memset(&lock_keys, 0, sizeof(lock_keys));
+}
+/* The button that has Key lock unlocks too, pressed again; every other does nothing meanwhile. */
+static void lock_undone(void (*capture)(const char *)) {
+    (void)capture;
+    int mine[BTN_COUNT];
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        int n = player_buttons(mine);
+        for (int k = 0; k < n; k++) {
+            int b = mine[k], other = mine[(k + 1) % n], others;
+            lock_buttons_plain(); /* on the button by itself */
+            others = oasis.button_action[other];
+            oasis.button_action[b] = FN_LOCK_KEYS;
+            assert(lock_press(other) == others);
+            assert(lock_press(b) == FN_LOCK_KEYS && lock_keys.on);
+            assert(lock_press(other) == FN_NONE && lock_keys.on);
+            assert(lock_press(b) == FN_LOCK_KEYS && !lock_keys.on);
+            assert(lock_press(other) == others);
+
+            lock_buttons_plain(); /* on its second press: one press does its own thing, and nothing while they are locked */
+            oasis.double_button = b;
+            oasis.double_action = FN_LOCK_KEYS;
+            assert(lock_press(b) == FN_NONE && lock_wait() == oasis.button_action[b]);
+            assert(lock_press(b) == FN_NONE && lock_press(b) == FN_LOCK_KEYS && lock_keys.on);
+            assert(lock_wait() == FN_NONE && lock_press(other) == FN_NONE);
+            assert(lock_press(b) == FN_NONE && lock_wait() == FN_NONE && lock_keys.on);
+            assert(lock_press(b) == FN_NONE && lock_press(b) == FN_LOCK_KEYS && !lock_keys.on);
+
+            lock_buttons_plain(); /* on one press of a button that does something else at the second */
+            oasis.button_action[b] = FN_LOCK_KEYS;
+            oasis.double_button = b;
+            oasis.double_action = FN_SCREENSHOT;
+            assert(lock_press(b) == FN_NONE && lock_wait() == FN_LOCK_KEYS && lock_keys.on);
+            assert(lock_press(b) == FN_NONE && lock_press(b) == FN_NONE && lock_wait() == FN_NONE && lock_keys.on);
+            assert(lock_press(b) == FN_NONE && lock_wait() == FN_LOCK_KEYS && !lock_keys.on);
+        }
+    }
+    puts("OASIS_LOCK_UNDONE_OK");
+}
+/* The notice as they are locked names something that unlocks them on this player as it is set. */
+static void lock_said(void (*capture)(const char *)) {
+    static const char *const PULL_DOWN = "Key lock in the pull-down unlocks them";
+    char file[80], said[120];
+    int mine[BTN_COUNT];
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        parity_at(HOME, -1);
+        bool fn = oasis_device()->fn_slider;
+        int n = player_buttons(mine);
+        for (int way = 0; way < 4 + n; way++) {
+            lock_buttons_plain();
+            snprintf(said, sizeof(said), "%s", PULL_DOWN);
+            const char *button = way < 4 ? NULL : T(BUTTON_NAMES[mine[way - 4]]);
+            if (way == 1) { /* the Fn slider's own action as it comes, which a player without one has set too */
+                oasis.fn_action = FN_LOCK_KEYS;
+                if (fn)
+                    snprintf(said, sizeof(said), "Slide Fn to unlock them");
+            } else if (way == 2) {
+                oasis.fn_held = FN_LOCK_KEYS;
+                if (fn)
+                    snprintf(said, sizeof(said), "Hold Fn to unlock them");
+            } else if (way == 3) {
+                oasis.double_button = BTN_NEXT;
+                oasis.double_action = FN_LOCK_KEYS;
+                snprintf(said, sizeof(said), "Press Next twice to unlock them");
+            } else if (button) {
+                oasis.button_action[mine[way - 4]] = FN_LOCK_KEYS;
+                oasis.fn_action = fn ? FN_NOW_PLAYING : FN_LOCK_KEYS;
+                snprintf(said, sizeof(said), "Press %s to unlock them", button);
+            } else if (!oasis_device()->prev_button) /* a button this player hasn't got says nothing */
+                oasis.button_action[BTN_PREV] = FN_LOCK_KEYS;
+            oasis_lock_notice(true);
+            oasis_update(38);
+            printf("OASIS_LOCK_SAID %s %d: %s\n", PARITY_ON[d].name, way, notice_sub);
+            assert(find_text(root, "Buttons locked") && !strcmp(notice_sub, said) && find_text(root, said));
+            snprintf(file, sizeof(file), "lock-said-%s-%d.ppm", PARITY_ON[d].name, way);
+            capture(file);
+            oasis_lock_notice(false);
+            oasis_update(38);
+            assert(find_text(root, "Buttons unlocked") && !notice_sub[0]);
+        }
+        for (int l = 0; getenv("OASIS_TEST_ALL_WORDS") && l < WORD_LANGUAGE_COUNT; l++) { /* the longest name, in whole */
+            word_language = &WORD_LANGUAGES[l];
+            for (int k = 0; k < 2 * n; k++) {
+                lock_buttons_plain();
+                if (k < n)
+                    oasis.button_action[mine[k]] = FN_LOCK_KEYS;
+                else
+                    oasis.double_button = mine[k - n], oasis.double_action = FN_LOCK_KEYS;
+                oasis_lock_notice(true);
+                render();
+                lv_obj_update_layout(root);
+                lv_obj_t *words = find_text(root, notice_sub);
+                assert(words && strstr(notice_sub, T(BUTTON_NAMES[mine[k % n]])) && !strstr(notice_sub, "Press ") && !cut_labels(toast, "lock-said"));
+                assert(lv_obj_get_y(words) + lv_obj_get_height(words) < lv_obj_get_height(toast));
+            }
+        }
+        word_language = NULL;
+    }
+    lock_buttons_plain();
+    notice[0] = 0;
+    puts("OASIS_LOCK_SAID_OK");
+}
+/* ---- Another model's backup (D477) ----
+ * The sheet says that this player's volume, gain and filter stay, for one made on another model alone; and with a name of
+ * its own, the library in it and SonixOS on the player, in every language, plain and larger, Cancel is within reach. */
+static const char *restore_made_on; /* the player each backup in the list was made on */
+static int restore_list(OasisBackup *out, int max, bool keep_named) {
+    (void)keep_named;
+    OasisBackup b = {"Long", "2026-12-21 09:30", BACKUP_MANUAL, true, 99, "", "0.9.0-beta.21", NAMED_LONG};
+    snprintf(b.device, sizeof(b.device), "%s", restore_made_on);
+    if (max > 0)
+        out[0] = b;
+    return max > 0;
+}
+static void restore_said(void (*capture)(const char *)) {
+    static const char *const OWN = "This player keeps its own volume, gain and filter.";
+    int (*kept_list)(OasisBackup *, int, bool) = oasis_backups_list;
+    bool kept_sonixos = oasis_sonixos_there, all = getenv("OASIS_TEST_ALL_WORDS");
+    char file[80];
+    oasis_backups_list = restore_list;
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        const char *here = oasis_device()->product, *other = strcmp(here, "RS2 II") ? "RS2 II" : "R3 Pro II";
+        int least = SCREEN_H;
+        for (int l = -1; l < (all ? WORD_LANGUAGE_COUNT : 0); l++)
+            for (int i = 0; i < 8; i++) { /* made here or elsewhere, with SonixOS there or not, plain or larger */
+                bool elsewhere = i & 1;
+                word_language = l < 0 ? NULL : &WORD_LANGUAGES[l];
+                restore_made_on = elsewhere ? other : here;
+                oasis_sonixos_there = i & 2;
+                oasis.large_text = oasis.large_controls = i & 4;
+                parity_at(BACKUP_PAGE, -1);
+                action(A_BACKUP_OPEN, 0);
+                oasis_update(38);
+                lv_obj_update_layout(lv_screen_active());
+                lv_obj_t *words = find_part(sheet, NAMED_LONG), *first = find_shown(sheet, T("Restore settings and library")),
+                         *last = find_shown(sheet, T("Cancel"));
+                assert(modal == BACKUP_ASK && words && first && last);
+                const char *text = lv_label_get_text(words);
+                lv_area_t w, f, c, s;
+                lv_obj_get_coords(words, &w);
+                lv_obj_get_coords(lv_obj_get_parent(first), &f);
+                lv_obj_get_coords(sheet, &s);
+                if (!strstr(text, T(OWN)) == elsewhere)
+                    printf("OASIS_RESTORE %s %s %d: %s\n", PARITY_ON[d].name, l < 0 ? "en" : WORD_LANGUAGES[l].code, i, text);
+                assert(!strstr(text, T(OWN)) == !elsewhere);
+                assert(!strstr(text, "SonixOS") == !(elsewhere && oasis_sonixos_there));
+                if (f.y1 <= w.y2)
+                    printf("OASIS_RESTORE %s %s %d: words to %d, the first button from %d\n", PARITY_ON[d].name, l < 0 ? "en" : WORD_LANGUAGES[l].code, i, (int)w.y2, (int)f.y1);
+                assert(on_screen(sheet) && f.y1 > w.y2);
+                if (s.y1 < least)
+                    least = s.y1;
+                if (l < 0 && elsewhere) {
+                    snprintf(file, sizeof(file), "restore-%s-%d.ppm", PARITY_ON[d].name, i);
+                    capture(file);
+                }
+                if (lv_obj_is_scrollable(sheet)) /* too tall for the screen: it scrolls (D201) */
+                    lv_obj_scroll_to_y(sheet, LV_COORD_MAX, LV_ANIM_OFF);
+                lv_obj_update_layout(sheet);
+                lv_obj_get_coords(lv_obj_get_parent(last), &c);
+                assert(on_screen(lv_obj_get_parent(last)) && c.y2 <= s.y2);
+                action(A_CLOSE, 0);
+                oasis_update(38);
+            }
+        printf("OASIS_RESTORE %s highest at %d of %d\n", PARITY_ON[d].name, least, SCREEN_H);
+    }
+    word_language = NULL;
+    oasis.large_text = oasis.large_controls = false;
+    oasis_sonixos_there = kept_sonixos;
+    oasis_backups_list = kept_list;
+    puts("OASIS_RESTORE_OK");
+}
+/* A genre held (D475): no menu, as its "..." never had one. The track-list menu took it for the playlist of its number, and
+ * queued that one's tracks. */
+static void genre_held(void (*capture)(const char *)) {
+    (void)capture;
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        parity_at(GENRES, -1);
+        assert(rows.on && rows.count == 3);
+        for (int i = 0; i < rows.count; i++) {
+            assert(row_item(rows.bound[i]).type == ITEM_GENRE);
+            lv_obj_send_event(rows.row[i], LV_EVENT_LONG_PRESSED, NULL);
+            assert(modal == NONE);
+            oasis_update(38);
+            assert(modal == NONE && !sheet && route.page == GENRES);
+        }
+        lv_obj_send_event(rows.row[1], LV_EVENT_SHORT_CLICKED, NULL); /* a tap still opens it, and its albums have their menu */
+        oasis_update(38);
+        assert(route.page == GENRE && route.id == 1 && rows.count > 0);
+        lv_obj_send_event(rows.row[0], LV_EVENT_LONG_PRESSED, NULL);
+        oasis_update(38);
+        assert(modal == CONTEXT && context.type == ITEM_ALBUM && context.id == row_item(0).id);
+        modal = NONE;
+    }
+    puts("OASIS_GENRE_HELD_OK");
+}
 #include "settings_checks.inc"
 static const struct {
     const char *name;
@@ -1165,6 +1393,10 @@ static const struct {
     {"bars", parity_bars},
     {"shape", parity_shape},
     {"order", parity_in_order},
+    {"undone", lock_undone},
+    {"said", lock_said},
+    {"genre", genre_held},
+    {"restore", restore_said},
     {"settings", settings_checks},
 };
 /* All of them, or with OASIS_PARITY_ONLY the ones it names. */

@@ -51,6 +51,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "src/gui/nowplaying/cover.h"
+#include "cover_oasis.h"
 #include "src/gui/shell/gui.h"
 #include "src/system/audio/alsa-controls.h"
 #include "src/system/audio/usbaudio.h"
@@ -89,7 +90,9 @@ typedef struct {
     char *title; /* what is shown */
     char *path;  /* a track: its file; an album: a track to take the cover from */
     int artist, album;
-    int gen; /* the library's generation it was read in (lib_gen) */
+    unsigned gen : 30;    /* the library's generation it was read in (lib_gen) */
+    unsigned by_song : 1; /* an album: `path` is a song of it, not known to be the one its cover is made under (D468) */
+    unsigned single : 1;  /* a track: the library has it, with no album (D469) */
 } Row;
 typedef struct {
     Row *rows;
@@ -203,6 +206,7 @@ static int album_id(const char *value, const char *path, const char *artist) {
         free(r->title);
         free(r->path);
         r->path = NULL;
+        r->by_song = 0;
         r->artist = -1;
         fresh = true;
     }
@@ -212,11 +216,54 @@ static int album_id(const char *value, const char *path, const char *artist) {
         library_album_title(value, title, sizeof(title));
         r->title = copy(title[0] ? title : "Unknown album");
     }
-    if (!r->path && path && path[0])
+    if (path && path[0] && (!r->path || r->by_song)) { /* as the lists of albums name it: its first track */
+        free(r->path);
         r->path = copy(path);
+        r->by_song = 0;
+    }
     if (r->artist < 0)
         r->artist = artist_id(artist);
     return id;
+}
+/* The album of a song met on its own: a row of tracks, a file in Files, the queue put back at a start. The song stands for
+ * it until a list of albums or the pass over them has named its first track (D468). */
+static int song_album(const char *value, const char *path) {
+    int id = album_id(value, NULL, NULL);
+    Row *r = &albums_table.rows[id];
+    if (!r->path && path && path[0]) {
+        r->path = copy(path);
+        r->by_song = 1;
+    }
+    return id;
+}
+/* Every album's first track by disc and number, as the Albums list has it: the song its cover is made under ahead, so the
+ * one every page asks for it by (D468). Asked by any other, the card's cache had no cover, or one of its own from before
+ * the picture was changed. Read by the pass over the albums (art_pass), for the library of the generation it says. */
+typedef struct {
+    uint64_t album; /* pack_hash() of its value */
+    char *path;
+} AlbumFirst;
+typedef struct {
+    int gen, n;
+    AlbumFirst at[];
+} AlbumFirsts;
+static AlbumFirsts *album_firsts;
+static pthread_mutex_t album_firsts_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t pack_hash(const char *text);
+static int album_first_order(const void *a, const void *b) {
+    uint64_t x = ((const AlbumFirst *)a)->album, y = ((const AlbumFirst *)b)->album;
+    return x < y ? -1 : x > y;
+}
+/* From any thread; false where it is not known, or was for the library before a scan. */
+static bool album_first(const char *value, char *out, size_t size) {
+    AlbumFirst key = {pack_hash(value), NULL}, *found = NULL;
+    pthread_mutex_lock(&album_firsts_lock);
+    if (album_firsts && album_firsts->gen == lib_gen)
+        found = bsearch(&key, album_firsts->at, (size_t)album_firsts->n, sizeof(key), album_first_order);
+    if (found)
+        snprintf(out, size, "%s", found->path);
+    pthread_mutex_unlock(&album_firsts_lock);
+    return found;
 }
 static int track_id(const char *path, const char *title, const char *artist) {
     bool fresh;
@@ -227,6 +274,7 @@ static int track_id(const char *path, const char *title, const char *artist) {
     if (!fresh && r->gen != lib_gen) { /* scanned since: retagged, perhaps */
         free(r->title);
         r->artist = r->album = -1;
+        r->single = 0;
         fresh = true;
     }
     if (fresh) {
@@ -279,17 +327,21 @@ static int track_album(int t) {
     Row *r = row(&tracks_table, t);
     if (!r)
         return -1;
-    if (r->album < 0) {
+    if (r->album < 0 && !(r->single && r->gen == lib_gen)) {
         char value[512];
         uint64_t t0 = perf_now();
         bool found = library_track_album_value(r->path, value, sizeof(value)) && value[0];
+        if (found)
+            r->album = song_album(value, r->path);
+        r->single = !found && library_track_title(r->path, value, sizeof(value));
         perf.albums++;
         perf.album_us += perf_now() - t0;
-        if (found)
-            r->album = album_id(value, r->path, NULL);
     }
     return r->album;
 }
+/* The number a song of no album has its own picture by (D469); -1 for one with an album, or that the library does not have:
+ * a book's chapter, an episode, a file never scanned. */
+static int song_art(int t) { return track_album(t) < 0 && t >= 0 && t < tracks_table.count && tracks_table.rows[t].single ? LIB_ART_SONG + t : -1; }
 
 /* ---- Lists: Sonix's handles keep four bytes a row; a window of ids is read
  * at a time, and a few recent lists are kept open. ---- */
@@ -711,7 +763,7 @@ static void search_done(void *user) {
             fill_row(raw->name, raw->path, raw->artist, &f);
             int t = search_lists[k].ids[search_lists[k].filled - 1];
             if (kinds[k] == LIST_SEARCH_TRACKS && raw->album && t >= 0 && tracks_table.rows[t].album < 0)
-                tracks_table.rows[t].album = album_id(raw->album, raw->path, NULL); /* no lock for its cover */
+                tracks_table.rows[t].album = song_album(raw->album, raw->path); /* no lock for its cover */
         }
     }
     raw_free(part);
@@ -752,8 +804,9 @@ static bool first_path(const char *name, const char *path, const char *artist, v
         snprintf(user, 512, "%s", path);
     return false;
 }
-/* A track of an album, for its cover: the search's album rows carry none. */
-static char *album_track(const char *value) {
+/* The first of an album's tracks in its own order. Those with no numbers are by name in it, where the lists of albums and
+ * the pass over them have whichever the library met first. */
+static char *album_track_listed(const char *value) {
     char path[512] = "";
     library_index_t *ix = library_index_open(LIBRARY_LIST_TRACKS, LIBRARY_FILTER_ALBUM, value, LIBRARY_ORDER_DEFAULT, false);
     if (ix) {
@@ -761,6 +814,11 @@ static char *album_track(const char *value) {
         library_index_close(ix);
     }
     return path[0] ? copy(path) : NULL;
+}
+/* An album's first track, for its cover: the search's album rows carry none. */
+static char *album_track(const char *value) {
+    char path[512];
+    return album_first(value, path, sizeof(path)) ? copy(path) : album_track_listed(value);
 }
 /* The worker's own read of a list's first window, while it has the library. */
 static void search_read(SearchPart *part, int k) {
@@ -1115,7 +1173,7 @@ static bool ahead_take(List *l, int base) {
             fill_row(raw->name, raw->path, raw->artist, &f);
             int t = l->filled ? l->ids[l->filled - 1] : -1;
             if (ahead.tracks && raw->album && t >= 0 && tracks_table.rows[t].album < 0)
-                tracks_table.rows[t].album = album_id(raw->album, raw->path, NULL); /* as track_album() would */
+                tracks_table.rows[t].album = song_album(raw->album, raw->path); /* as track_album() would */
         }
         ahead_clear();
         perf.ahead += l->filled > 0;
@@ -1638,13 +1696,25 @@ static int item_from_key(ItemType type, const char *key) {
     }
     return -1;
 }
-/* A track to take an album's cover and details from. */
+/* A track to take an album's cover and details from: its first, once that is known; and as it is now, for a row no list has
+ * come to since a scan, as a pinned album's (D468). */
 static const char *album_path(int album) {
     Row *r = row(&albums_table, album);
+    char first[700];
+    if (r && (!r->path || r->by_song || r->gen != lib_gen) && album_first(r->key, first, sizeof(first))) {
+        if (!r->path || strcmp(r->path, first)) {
+            free(r->path);
+            r->path = copy(first);
+        }
+        r->by_song = 0;
+    }
     if (r && !r->path) {
         int t = at(LIST_ALBUM_TRACKS, album, 0);
-        if (t >= 0)
+        r = row(&albums_table, album);
+        if (t >= 0) {
             r->path = copy(tracks_table.rows[t].path);
+            r->by_song = 1;
+        }
     }
     return r ? r->path : NULL;
 }
@@ -1696,10 +1766,12 @@ static void album_artists_free(AlbumArtists *a) {
 static bool counts_running, counts_stale;
 static void *album_counts_worker(void *arg);
 static void art_ask(void);
+static void art_owed(void);
 static bool art_wanted;
-/* A scan of Files' own (D229), a few songs moved or deleted: the covers in hand stay, and the album counts after it
- * ask for no pass over every album (36 s on the RS2 II's 850, holding the decoder the screen's covers wait on). */
-static bool art_quiet, reset_keeps_covers, files_scan_quiet, scan_quiet;
+/* A scan of Files' own (D229), a few songs moved or deleted, or of a small sync's (D224): the covers in hand stay. The pass
+ * after it is as after any other since D468: a look at each album's folder, and the decoder held only for what has changed,
+ * where it was held for every album (36 s on the RS2 II's 850, with the screen's covers waiting on it). */
+static bool reset_keeps_covers, files_scan_quiet, scan_quiet;
 /* The next scan is a small one asked for elsewhere: a sync that changed a few folders (D224). */
 void lib_sonix_scan_quiet_next(void) { files_scan_quiet = true; }
 static void counts_start(void) {
@@ -1722,9 +1794,8 @@ static void album_counts_done(void *user) {
         counts_start();
         return;
     }
-    if (art_wanted && !art_quiet) /* the screen's own work is done: the covers can be made ahead */
+    if (art_wanted) /* the screen's own work is done: the covers can be made ahead */
         art_ask();
-    art_quiet = false;
     int artists = 0;
     for (int i = 0; i < a->count; i++) {
         int id = artist_id(a->seen[i].artist);
@@ -1926,7 +1997,7 @@ static int playlist_first_shown(const char *key) {
                 continue;
             int t = track_id(page[k].path, page[k].title, page[k].artist);
             if (t >= 0 && in_library && value[0] && tracks_table.rows[t].album < 0) /* as track_album() files it */
-                tracks_table.rows[t].album = album_id(value, page[k].path, NULL);
+                tracks_table.rows[t].album = song_album(value, page[k].path);
             return t;
         }
         if (got < 4)
@@ -2721,9 +2792,12 @@ typedef struct {
     bool used, ready, failed, queued;
     bool decode; /* not in the card's cache: waits for the list to stop (D49, D303) */
     bool cache_only, missed; /* Files' (D406): from the card's cache alone; looked for there and not found */
+    bool old; /* its picture or its song is another since: not taken again once it is let go (D468) */
     int album, size, refs;
     unsigned last;
+    uint64_t of; /* the album's value (pack_hash), or the path of a song of none, 0 for a playlist's: the pass knows them by that */
     char *path;
+    char *album_of; /* the album, where `path` is only a song of it: its first track is still to be found (D468) */
     cover_image_t image;
 } Cover;
 static Cover covers[COVERS];
@@ -2733,6 +2807,35 @@ static pthread_mutex_t cover_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cover_wanted = PTHREAD_COND_INITIALIZER;
 
 static size_t image_bytes(const cover_image_t *c) { return (size_t)c->dsc.header.w * c->dsc.header.h * 2; }
+/* One nobody holds or waits for let go of; under cover_lock. */
+static void cover_drop(Cover *c) {
+    if (c->ready) {
+        cover_bytes -= image_bytes(&c->image);
+        cover_free(&c->image);
+    }
+    free(c->path);
+    free(c->album_of);
+    memset(c, 0, sizeof(*c));
+}
+/* An album's covers in memory, made anew on the card since (D468): let go of, and one in use once it is let go. Whether
+ * one in use shows what is not so any more: `other` than the picture is now, or none where there `is_one`. */
+static bool covers_old(uint64_t album, bool other, bool is_one) {
+    bool wrong = false;
+    pthread_mutex_lock(&cover_lock);
+    for (int i = 0; i < COVERS; i++) {
+        Cover *c = &covers[i];
+        if (!c->used || c->of != album)
+            continue;
+        if (!c->refs && !c->queued) {
+            cover_drop(c);
+            continue;
+        }
+        c->old = true;
+        wrong = wrong || other || (is_one && !c->ready);
+    }
+    pthread_mutex_unlock(&cover_lock);
+    return wrong;
+}
 /* Drops idle covers until there is room; under cover_lock. */
 static Cover *cover_slot(void) {
     for (;;) {
@@ -2750,12 +2853,7 @@ static Cover *cover_slot(void) {
             return free_slot;
         if (!oldest)
             return free_slot; /* everything is on screen; go over budget rather than blank it */
-        if (oldest->ready) {
-            cover_bytes -= image_bytes(&oldest->image);
-            cover_free(&oldest->image);
-        }
-        free(oldest->path);
-        memset(oldest, 0, sizeof(*oldest));
+        cover_drop(oldest);
     }
 }
 /* One wake-up pending at most: a scroll's worth of covers must not fill the
@@ -2784,17 +2882,23 @@ static pthread_mutex_t decode_lock = PTHREAD_MUTEX_INITIALIZER;
  * is the one looked for: an album that has it has them all. */
 static const int ART_SIZES[] = {164, 64, 256};
 #define ART_LAST (sizeof(ART_SIZES) / sizeof(ART_SIZES[0]) - 1)
-static bool made_ahead(int size) {
+#define ART_COMPARED 64 /* the one of them looked at to tell whether a cover made anew is another picture (D468) */
+/* Which kinds of picture can be opened: 1 more with each that could not be before, so that the first start with it tries
+ * again the ones that failed (D473: a PNG of 16 bits a channel). */
+#define ART_OPENS 1
+/* The size made ahead that a cover of `size` is taken from: that size, or the next one up. */
+static int made_from(int size) {
+    int from = THUMB_MAX;
     for (size_t i = 0; i < sizeof(ART_SIZES) / sizeof(ART_SIZES[0]); i++)
-        if (ART_SIZES[i] == size)
-            return true;
-    return false;
+        if (ART_SIZES[i] >= size && ART_SIZES[i] < from)
+            from = ART_SIZES[i];
+    return from;
 }
-/* A cover from the card's cache alone, never a decode of the music file's picture (D303). The size asked for where the
- * cache has it; otherwise the next size up that every album is made at ahead, shrunk by area in memory: a few
- * milliseconds where a decode is about 200, so a page's sizes that are not made ahead (Home's wall, the rows of the
- * compact players) come at once too. False where the cache has neither. A size made ahead is looked up once only:
- * an album has all of those or none, and each look in a cache of hundreds of megabytes is a read on the card. */
+/* A cover from the card's cache alone, never a decode of the music file's picture (D303). The size asked for where that
+ * is one every album is made at ahead; otherwise the next one up, shrunk by area in memory: a few milliseconds where a
+ * decode is about 200, so a page's sizes that are not made ahead (Home's wall, the rows of the compact players) come at
+ * once too. False where the cache has no such cover. No other size is looked for or kept there (D468): a picture that
+ * changes is made anew at the sizes made ahead, and one of another size would have stayed as it was. */
 static bool cover_square(const cover_image_t *c) { /* as flow_shares has it */
     int w = (int)c->dsc.header.w, h = (int)c->dsc.header.h;
     return (float)abs(w - h) <= (float)(w > h ? w : h) * 0.015f;
@@ -2813,16 +2917,8 @@ static bool cover_from_cache(const char *path, int size, cover_image_t *out) {
     size = abs(size);
     if (size > THUMB_MAX)
         return false;
-    if (!cover_thumb_cached(path, size, out)) {
-        if (made_ahead(size))
-            return false;
-        int from = 0;
-        for (size_t i = 0; i < sizeof(ART_SIZES) / sizeof(ART_SIZES[0]); i++)
-            if (ART_SIZES[i] > size && (!from || ART_SIZES[i] < from))
-                from = ART_SIZES[i];
-        if (!from || !cover_thumb_cached(path, from, out))
-            return false;
-    }
+    if (!cover_thumb_cached(path, made_from(size), out))
+        return false;
     if (own && !cover_square(out))
         return true;
     if ((int)out->dsc.header.w == size && (int)out->dsc.header.h == size)
@@ -2848,10 +2944,8 @@ static bool load_cover(const char *path, int size, cover_image_t *out) {
     bool own = size < 0; /* D449 */
     if (abs(size) > THUMB_MAX)
         return cover_load_shared(path, abs(size), abs(size), abs(size), out);
-    if (!made_ahead(abs(size)) && cover_from_cache(path, size, out)) /* D303; a size made ahead goes as it always did */
-        return true;
     size = abs(size);
-    if (!cover_thumb_load(path, false, size, out))
+    if (!cover_thumb_load(path, false, made_from(size), out)) /* D303, D468 */
         return false; /* no picture, as the cache remembers */
     if (own && !cover_square(out))
         return true;
@@ -2865,6 +2959,23 @@ static bool load_cover(const char *path, int size, cover_image_t *out) {
     return ok || cover_load_for_file(path, size, size, COVER_FIT_COVER, out);
 }
 bool playlist_art_load(const char *path, int size, cover_image_t *out); /* D267 */
+/* The song a cover on its way is taken from: where all that is known is some song of the album, its first track is asked of
+ * the library here (D468). Under cover_lock, let go meanwhile: the slot is kept while the cover is queued. */
+static void cover_song(Cover *c, char *path, size_t size) {
+    char *album = c->album_of;
+    if (album) {
+        c->album_of = NULL;
+        pthread_mutex_unlock(&cover_lock);
+        char *first = album_track(album);
+        free(album);
+        pthread_mutex_lock(&cover_lock);
+        if (first) {
+            free(c->path);
+            c->path = first;
+        }
+    }
+    snprintf(path, size, "%s", c->path);
+}
 static void *cover_thread(void *arg) {
     (void)arg;
     background();
@@ -2903,7 +3014,7 @@ static void *cover_thread(void *arg) {
             continue;
         }
         char path[700];
-        snprintf(path, sizeof(path), "%s", next->path);
+        cover_song(next, path, sizeof(path));
         int size = next->size;
         bool own_picture = LIB_ART_IS_PLAYLIST(next->album); /* a playlist's (D267): its file, no thumbnail cache */
         bool cached_only = next->cache_only;
@@ -2975,7 +3086,7 @@ static void *soon_thread(void *arg) {
             continue;
         }
         char path[700];
-        snprintf(path, sizeof(path), "%s", next->path);
+        cover_song(next, path, sizeof(path));
         int size = next->size;
         bool own_picture = LIB_ART_IS_PLAYLIST(next->album);
         pthread_mutex_unlock(&cover_lock);
@@ -3000,32 +3111,53 @@ static void *soon_thread(void *arg) {
  * as a cover to be made stays that, and a cover to be made asked for a slot held cache-only makes it one. */
 static const lv_image_dsc_t *cover_ask(int album, int size, bool cached) {
     char picture[640];
-    const char *path = NULL;
+    const char *path = NULL, *album_of = NULL;
+    uint64_t of = 0;
     if (LIB_ART_IS_PLAYLIST(album)) { /* a playlist's chosen picture (D267) */
         if (!playlist_art_path((unsigned)(album - LIB_ART_PLAYLIST), picture, sizeof(picture)))
             return NULL;
         path = picture;
+    } else if (LIB_ART_IS_SONG(album)) { /* a song's of no album (D469): the one in it, or beside it */
+        Row *r = row(&tracks_table, album - LIB_ART_SONG);
+        if (!r)
+            return NULL;
+        path = r->path;
+        of = pack_hash(path);
     } else {
+        path = album_path(album);
         Row *r = row(&albums_table, album);
         if (!r)
             return NULL;
-        album_path(album);
-        path = r->path;
+        album_of = r->by_song ? r->key : NULL;
+        of = pack_hash(r->key);
     }
     pthread_mutex_lock(&cover_lock);
     Cover *c = NULL;
     for (int i = 0; i < COVERS && !c; i++)
         if (covers[i].used && covers[i].album == album && covers[i].size == size)
             c = &covers[i];
+    if (c && c->old && !c->refs && !c->queued) {
+        cover_drop(c);
+        c = NULL;
+    }
+    if (c && path && c->path && !c->ready && !c->failed && !c->queued && strcmp(c->path, path)) {
+        /* Not found by the song it had, and there is another to look by: the folder renamed under a row on the screen, or
+         * the album's first track known since (D468). */
+        free(c->path);
+        free(c->album_of);
+        c->path = copy(path);
+        c->album_of = album_of ? copy(album_of) : NULL;
+    }
     if (c && (!c->refs || !cached)) {
         c->cache_only = cached;
         if (!cached)
             c->missed = false;
     }
     if (!c && (c = cover_slot())) {
-        *c = (Cover){.used = true, .album = album, .size = size, .cache_only = cached};
+        *c = (Cover){.used = true, .album = album, .size = size, .cache_only = cached, .of = of};
         if (path) {
             c->path = copy(path);
+            c->album_of = album_of ? copy(album_of) : NULL;
             c->queued = true;
             pthread_cond_broadcast(&cover_wanted); /* two threads wait on it (D453) */
         } else
@@ -3361,6 +3493,8 @@ static bool scan(int kind, const char *const *folders, int count) {
     if (ok) { /* asked for by Files (D229): quiet after it */
         scan_quiet = files_scan_quiet && (kind == SCAN_FOLDERS || kind == SCAN_CHANGES);
         files_scan_quiet = false;
+        if (kind != SCAN_BOOKS && kind != SCAN_ORGANIZE)
+            art_owed();
     }
     printf("OASIS_SCAN start kind=%s folders=%d ok=%d%s\n", SCAN_NAMES[kind], kind == SCAN_FOLDERS ? count : 0, ok,
            ok && scan_quiet ? " quiet" : "");
@@ -3451,22 +3585,17 @@ static void library_reset(void) {
         counts_stale = true;
     else
         counts_start();
-    if (reset_keeps_covers) /* D229 */
-        goto covers_kept;
     pthread_mutex_lock(&cover_lock);
     for (int i = 0; i < COVERS; i++) {
         Cover *c = &covers[i];
-        if (!c->used || c->refs || c->queued)
+        if (!c->used || (reset_keeps_covers && c->ready)) /* D229: those in hand stay */
             continue;
-        if (c->ready) {
-            cover_bytes -= image_bytes(&c->image);
-            cover_free(&c->image);
-        }
-        free(c->path);
-        memset(c, 0, sizeof(*c));
+        if (c->refs || c->queued) /* on the screen: read anew once it is let go (D468) */
+            c->old = true;
+        else
+            cover_drop(c);
     }
     pthread_mutex_unlock(&cover_lock);
-covers_kept:
     lib_library_changed = true;
     lib_subtitles_changed = true;
 }
@@ -3535,12 +3664,12 @@ static void scan_poll(void) {
     printf("OASIS_SCAN end kind=%s stopped=%d added=%d removed=%d updated=%d tracks=%d ms=%u\n",
            SCAN_NAMES[scan_run.kind], scan_run.stopped, scan_run.added, scan_run.removed, scan_run.updated, tracks_now,
            scan_run.ms);
-    if (changed) {
-        art_quiet = art_quiet || scan_quiet; /* Files' own: no pass over every album after it (D229) */
+    if (changed) { /* the album counts are made again, and then ask for the pass over the covers */
         reset_keeps_covers = scan_quiet;
         library_reset();
         reset_keeps_covers = false;
-    }
+    } else if (art_wanted && !scan_run.stopped) /* a picture put beside the songs is no change to the library (D468) */
+        art_ask();
     scan_quiet = false;
     if (m3u_on) /* what a computer did to the Playlist folder (D154) and playlist_data (D351), brought in */
         m3u_ask(M3U_LOOK, NULL);
@@ -3804,11 +3933,11 @@ static int folders(const char *path, char (*names)[LIB_FOLDER_NAME], int max) {
 }
 
 /* ---- Covers made ahead (D60): every album's, at the album page's size and
- * the lists', into Sonix's thumbnail cache on the card, so no list waits for
- * a first decode. Once per card: a note of the library it was made for skips
- * the pass when nothing has changed. At the lowest priority, and out of the
- * way of the screen's own covers, a scroll and a scan. A session's work: a
- * check does not do it. ---- */
+ * the lists', and the lists' of every song of no album (D469), into Sonix's
+ * thumbnail cache on the card, so no list waits for a first decode. Once per
+ * card: a note of the library it was made for skips the pass when nothing has
+ * changed. At the lowest priority, and out of the way of the screen's own
+ * covers, a scroll and a scan. A session's work: a check does not do it. ---- */
 
 /* ART_SIZES, the sizes made ahead: with the covers above, which shrink them to the other sizes (D303). */
 /* art_working, art_closing: above, with what scan_state says of them (D281). */
@@ -3816,7 +3945,19 @@ static pthread_mutex_t art_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t art_cond = PTHREAD_COND_INITIALIZER;
 static volatile bool art_asked;
 static volatile unsigned art_passes; /* passes that have ended with covers made: Sleeves' small ones are looked for again (D418) */
+static volatile unsigned art_others; /* covers made another picture than they were, when the last pass ended (D468) */
+static volatile unsigned art_ended;  /* passes over the albums, whole or not: for the covers check */
+/* The note, in Oasis's folder on the card, of the library whose every cover has been looked at against its files. It goes as
+ * a scan begins, so that a pass after it looks again whatever the scan found, in the next session if this one ends before. */
 static char art_note[600];
+static unsigned art_scans; /* under art_lock: a scan begun during a pass is not that pass's to note */
+static void art_owed(void) {
+    pthread_mutex_lock(&art_lock);
+    art_scans++;
+    if (art_note[0])
+        unlink(art_note);
+    pthread_mutex_unlock(&art_lock);
+}
 static void art_ask(void) {
     pthread_mutex_lock(&art_lock);
     art_asked = true;
@@ -3839,7 +3980,7 @@ bool lib_sonix_card_wanted(void) { return art_waits(); }
 /* And looks again after every scan that ends, one shorter than its 2 s nap among them (D161). */
 int lib_sonix_scans_ended(void) { return __atomic_load_n(&scan_run.runs, __ATOMIC_RELAXED); }
 typedef struct {
-    char **names, **paths;
+    char **names, **paths; /* an album and its first track; or no name, and a song of no album (D469) */
     int n, cap;
 } AlbumList;
 static bool keep_album(const char *name, const char *path, const char *artist, void *user) {
@@ -3857,22 +3998,172 @@ static bool keep_album(const char *name, const char *path, const char *artist, v
         l->paths = paths;
         l->cap = cap;
     }
-    l->names[l->n] = copy(name);
+    l->names[l->n] = name ? copy(name) : NULL;
     l->paths[l->n++] = path && path[0] ? copy(path) : NULL;
     return true;
 }
+static bool keep_single(const char *name, const char *path, const char *artist, void *user) {
+    (void)name;
+    return !path || !path[0] || keep_album(NULL, path, artist, user);
+}
+static int path_order(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+static uint64_t pack_version(const char *path);
+/* What an album's cover is made with beside its first track: the picture file's name, time and size, 0 for none. False
+ * where that cannot be told, as on a card that is out: what the cache has is left as it is then. */
+static bool art_beside(const char *song, albumart_folder_t *folder, uint64_t *picture) {
+    char file[1300];
+    int found = albumart_beside(song, folder, file, sizeof(file));
+    *picture = found > 0 ? pack_version(file) : 0;
+    return !found || (found > 0 && *picture);
+}
+/* Whether a song's covers are still to be made, or were made of another file or with another picture beside it than is there
+ * now (D468). Ones that could not be made are not tried again until those have changed, or the library has: `library`
+ * stands for it. Ones from before any of this was noted are gone over once. */
+static bool art_wants(const char *song, albumart_folder_t *folder, int size, uint64_t library) {
+    uint64_t now;
+    cover_note_t was;
+    if (!art_beside(song, folder, &now))
+        return false;
+    if (!cover_noted(song, &was))
+        return now || cover_thumb_has(song, size) != 0;
+    return now != was.picture || cover_thumb_song(song) != was.song || (was.failed && was.failed != (library | 1));
+}
+/* What a cover looks like, for telling whether one made anew is another picture; 0 for none. */
+static uint64_t art_look(const cover_image_t *c) {
+    uint64_t h = 1469598103934665603ULL ^ c->dsc.header.w;
+    for (size_t i = 0; i < image_bytes(c); i++)
+        h = (h ^ c->dsc.data[i]) * 1099511628211ULL;
+    return h ? h : 1;
+}
+/* What a pass came to. */
+typedef struct {
+    int made, others;   /* albums with covers made; and those among them with another picture than before */
+    bool screen_wrong;  /* one in use on a page is not what it should be any more */
+} ArtMade;
+/* One album's covers made, over what the cache has under its first track. For a song of no album (D469; album NULL) the
+ * lists' alone, the one compared, as there may be thousands of them: a larger one is made as a page asks for it. */
+static void art_make(const char *album, const char *song, uint64_t library, ArtMade *m) {
+    enum { SIZES = sizeof(ART_SIZES) / sizeof(ART_SIZES[0]) };
+    cover_note_t was, now = {.song = cover_thumb_song(song)}; /* taken before the picture is read: one changed meanwhile */
+    albumart_folder_t folder = {0};                           /* is seen the next time */
+    bool told = art_beside(song, &folder, &now.picture);
+    albumart_folder_done(&folder);
+    if (!told)
+        return;
+    bool noted = cover_noted(song, &was), put = true;
+    cover_image_t image[SIZES];
+    memset(image, 0, sizeof(image));
+    int had = 0, whole = 0, compared = 0, before = -1, got;
+    pthread_mutex_lock(&decode_lock);
+    for (int k = 0; k < SIZES; k++) {
+        int has = cover_thumb_has(song, ART_SIZES[k]);
+        had += has >= 0;
+        whole += has > 0;
+        if (ART_SIZES[k] == ART_COMPARED)
+            compared = k;
+        if (has > 0 && (before < 0 || k == compared))
+            before = k;
+    }
+    if (noted || before < 0)
+        before = compared;
+    else if (cover_thumb_cached(song, ART_SIZES[before], &image[before])) { /* from before this was noted, or a page's */
+        was.look = art_look(&image[before]);
+        cover_free(&image[before]);
+    }
+    got = cover_thumb_again(song, ART_COMPARED, &image[compared]);
+    now.look = got > 0 ? art_look(&image[compared]) : got < 0 && before == compared ? was.look : 0;
+    /* From before this was noted, and the same picture as it was: all of it stays, so that the first start after an update
+     * does not write every cover on the card again. */
+    bool kept = !noted && (album ? whole == SIZES : before == compared) && got > 0 && now.look == was.look;
+    for (int k = 0; album && k < SIZES && got > 0 && !kept; k++)
+        if (k != compared && cover_thumb_again(song, ART_SIZES[k], &image[k]) <= 0)
+            got = -1;
+    /* All or none of them, the one compared last: cut short before it, or on a card with no room, they are made again. */
+    for (int k = 0; k <= SIZES && got >= 0 && !kept && put; k++)
+        if (k != compared) {
+            int at = k < SIZES ? k : compared;
+            if (album || at == compared)
+                put = cover_thumb_put(song, ART_SIZES[at], got ? &image[at] : NULL);
+            else
+                cover_thumb_forget(song, ART_SIZES[at]);
+        }
+    bool other = got >= 0 && (noted || had) && (got ? art_look(&image[before]) : 0) != was.look;
+    for (int k = 0; k < SIZES; k++)
+        cover_free(&image[k]);
+    pthread_mutex_unlock(&decode_lock);
+    if (!put)
+        return;
+    now.again = was.again + other;
+    now.failed = got < 0 ? library | 1 : 0; /* what the cache had stays */
+    cover_note(song, &now);
+    if (other) { /* and one a page took from the song that is first by name, before this pass could say which is */
+        char *listed = album ? album_track_listed(album) : NULL;
+        for (int k = 0; listed && strcmp(listed, song) && k < SIZES; k++)
+            cover_thumb_forget(listed, ART_SIZES[k]);
+        free(listed);
+    }
+    if (other || !had) /* also one asked for before, and not to be had then */
+        m->screen_wrong |= covers_old(pack_hash(album ? album : song), other, got > 0);
+    m->others += other;
+    m->made += got > 0 && !kept;
+}
+/* The pass's turn, waited for; false where it is to stop. */
+static bool art_goes_on(void) {
+    while (art_waits() && !art_asked && !art_closing)
+        usleep(200000);
+    return !art_asked && !art_closing;
+}
+/* Every album's first track set down (album_first), as this pass has them. */
+static void art_firsts(const AlbumList *l, int gen) {
+    AlbumFirsts *now = malloc(sizeof(*now) + (size_t)l->n * sizeof(AlbumFirst));
+    if (!now)
+        return;
+    now->gen = gen;
+    now->n = 0;
+    for (int i = 0; i < l->n; i++)
+        if (l->names[i] && l->paths[i])
+            now->at[now->n++] = (AlbumFirst){pack_hash(l->names[i]), copy(l->paths[i])};
+    qsort(now->at, (size_t)now->n, sizeof(AlbumFirst), album_first_order);
+    pthread_mutex_lock(&album_firsts_lock);
+    AlbumFirsts *old = album_firsts;
+    album_firsts = now;
+    pthread_mutex_unlock(&album_firsts_lock);
+    for (int i = 0; old && i < old->n; i++)
+        free(old->at[i].path);
+    free(old);
+}
 static void art_pass(void) {
     AlbumList l = {0};
+    int gen = lib_gen;
+    pthread_mutex_lock(&art_lock);
+    unsigned scans = art_scans;
+    pthread_mutex_unlock(&art_lock);
     library_index_t *ix = library_index_open(LIBRARY_LIST_ALBUMS, LIBRARY_FILTER_NONE, NULL, LIBRARY_ORDER_DEFAULT, false);
     for (int offset = 0, got; ix; offset += got)
         if ((got = library_index_window(ix, offset, 20, keep_album, &l)) < 20)
             break;
     if (ix)
         library_index_close(ix);
-    art_done = 0;
-    art_total = l.n;
-    char note[64] = "", had[64] = "";
-    snprintf(note, sizeof(note), "%d %d %d\n", l.n, library_track_count(), ART_SIZES[ART_LAST]); /* a new size: made again */
+    int albums = l.n;
+    ix = library_index_open(LIBRARY_LIST_TRACKS, LIBRARY_FILTER_ALBUM, "", LIBRARY_ORDER_DEFAULT, false);
+    for (int offset = 0, got; ix; offset += got)
+        if ((got = library_index_window(ix, offset, 20, keep_single, &l)) < 20)
+            break;
+    if (ix)
+        library_index_close(ix);
+    if (l.n > albums) /* a folder's together, so that it is read once; they have no names to go with them */
+        qsort(l.paths + albums, (size_t)(l.n - albums), sizeof(char *), path_order);
+    uint64_t library = ART_OPENS;
+    for (int i = 0; i < l.n; i++) {
+        if (!l.paths[i] && l.names[i])
+            l.paths[i] = album_track(l.names[i]);
+        library = (library ^ pack_hash(l.names[i] ? l.names[i] : "")) * 1099511628211ULL;
+        library = (library ^ pack_hash(l.paths[i] ? l.paths[i] : "")) * 1099511628211ULL;
+    }
+    art_firsts(&l, gen);
+    char note[96] = "", had[96] = "";
+    /* A new size, or another first track of an album (D468; the two counts alone before): looked at again. */
+    snprintf(note, sizeof(note), "%d %d %d %016llx\n", l.n, library_track_count(), ART_SIZES[ART_LAST], (unsigned long long)library);
     FILE *f = fopen(art_note, "r");
     if (f) {
         if (!fgets(had, sizeof(had), f))
@@ -3880,42 +4171,46 @@ static void art_pass(void) {
         fclose(f);
     }
     uint64_t t0 = perf_now();
-    int made = 0, i = 0;
-    if (l.n && !strcmp(note, had))
-        i = l.n; /* made for this library already */
-    art_working = i < l.n;
-    for (; i < l.n && !art_asked && !art_closing; i++) {
-        while (art_waits() && !art_asked && !art_closing)
-            usleep(200000);
-        char *found = l.paths[i] ? NULL : album_track(l.names[i]);
-        const char *path = l.paths[i] ? l.paths[i] : found;
-        if (path) {
-            cover_image_t image;
-            pthread_mutex_lock(&decode_lock);
-            if (cover_thumb_cached(path, ART_SIZES[ART_LAST], &image))
-                cover_free(&image);
-            else
-                for (size_t k = 0; k < sizeof(ART_SIZES) / sizeof(ART_SIZES[0]); k++)
-                    if (cover_thumb_load(path, false, ART_SIZES[k], &image)) {
-                        cover_free(&image);
-                        made += k == 0;
-                    }
-            pthread_mutex_unlock(&decode_lock);
+    /* First what there is to do, which is a look at each album's folder and nothing written; then the covers, counted as
+     * they are made (D281). */
+    int looked = 0, left = 0, i = 0;
+    unsigned folders = albumart_folder_reads;
+    albumart_folder_t folder = {0};
+    ArtMade m = {0, 0, false};
+    uint8_t *todo = l.n && strcmp(note, had) ? calloc((size_t)l.n, 1) : NULL;
+    art_working = todo;
+    for (; todo && i < l.n && art_goes_on(); i++)
+        if (l.paths[i]) {
+            left += todo[i] = art_wants(l.paths[i], &folder, l.names[i] ? ART_SIZES[ART_LAST] : ART_COMPARED, library);
+            looked++;
         }
-        free(found);
-        art_done = i + 1;
+    albumart_folder_done(&folder);
+    folders = albumart_folder_reads - folders;
+    bool whole = todo && i == l.n;
+    if (whole) {
+        art_done = l.n - left;
+        art_total = l.n;
     }
+    for (i = 0; whole && i < l.n; i++)
+        if (todo[i] && (whole = art_goes_on())) {
+            art_make(l.names[i], l.paths[i], library, &m);
+            art_done++;
+        }
     art_working = false;
-    if (i == l.n)
-        art_done = l.n;
-    bool whole = art_done == l.n && !art_asked;
-    art_passes += made > 0; /* Sleeves' packed ones looked for again (D418) */
-    if (whole && strcmp(note, had) && (f = fopen(art_note, "w"))) {
+    art_passes += m.made > 0; /* Sleeves' packed ones looked for again (D418) */
+    art_others += m.others;
+    if (m.screen_wrong) /* once, and not for each: the page takes all its covers again */
+        lib_covers_replaced = true;
+    pthread_mutex_lock(&art_lock);
+    if (whole && art_scans == scans && (f = fopen(art_note, "w"))) { /* or the next one, or the next session, goes on */
         fputs(note, f);
         fclose(f);
     }
-    printf("OASIS_ART albums=%d made=%d done=%d ms=%u%s\n", l.n, made, art_done,
-           (unsigned)((perf_now() - t0) / 1000), whole ? "" : " (to be gone on with)");
+    pthread_mutex_unlock(&art_lock);
+    art_ended++;
+    printf("OASIS_ART albums=%d songs=%d looked=%d folders=%u todo=%d made=%d others=%d done=%d ms=%u%s\n", albums, l.n - albums, looked,
+           folders, left, m.made, m.others, art_done, (unsigned)((perf_now() - t0) / 1000), todo && !whole ? " (to be gone on with)" : "");
+    free(todo);
     for (int k = 0; k < l.n; k++) {
         free(l.names[k]);
         free(l.paths[k]);
@@ -3924,7 +4219,10 @@ static void art_pass(void) {
     free(l.paths);
 }
 /* The pass over every album here and now, for a check on a card it has not been over (D418). */
-void lib_sonix_art_now(void) { art_pass(); }
+void lib_sonix_art_now(void) {
+    art_owed();
+    art_pass();
+}
 static void *art_thread(void *arg) {
     (void)arg;
     background();
@@ -3989,7 +4287,8 @@ typedef struct {
     SmallKey *keys;  /* by name, a cover for each */
     int *place;      /* its place in the file, -1 for none: set by the worker once it is written */
     int without;     /* albums with none when last looked, */
-    unsigned passes; /* and how many times every cover had been gone over then */
+    unsigned passes; /* and how many times every cover had been gone over then, */
+    unsigned others; /* and how many had been made another picture (D468) */
 } SmallCovers;
 /* What the file had as it was opened, by the album's hash: good from the session's first moments, before the row is read. A
  * place given to another album since is told by its record. */
@@ -4062,6 +4361,14 @@ static uint64_t pack_version(const char *path) {
     snprintf(text, sizeof(text), "%016llx|%lld|%lld", (unsigned long long)pack_hash(path), (long long)st.st_mtime,
              (long long)st.st_size);
     return pack_hash(text);
+}
+/* The same for the cover made from it, which is another once the picture beside the song is (D468). */
+static uint64_t cover_version(const char *song) {
+    uint64_t version = pack_version(song);
+    cover_note_t note = {0};
+    if (version)
+        cover_noted(song, &note);
+    return version + note.again;
 }
 /* Both files open and the index in memory: the worker's alone. */
 static bool pack_open(void) {
@@ -4139,6 +4446,14 @@ static int pack_write(int place, uint64_t album, uint64_t version, uint64_t name
     else
         pack_rewrites++;
     return pack_new_count < PACK_BATCH || pack_settle() ? place : -1;
+}
+/* A place let go of: its album has no picture any more (D468). */
+static void pack_empty(int place) {
+    const PackEntry none = {0, 0};
+    pack.at[place] = none;
+    if (pwrite(pack.index, &none, sizeof(none), (off_t)(place + 1) * (off_t)sizeof(none)) != (ssize_t)sizeof(none))
+        fprintf(stderr, "oasis: a packed cover's place could not be let go of\n");
+    pack_rewrites++;
 }
 /* Whether the place holds that album's cover, as its record says itself. */
 static bool pack_holds(int place, uint64_t album) {
@@ -4237,6 +4552,7 @@ static void small_fill(SmallCovers *s) {
     uint64_t t0 = perf_now();
     int made = 0, none = 0, left = s->n, spare = 0;
     s->passes = art_passes;
+    s->others = art_others;
     uint8_t *used = calloc((size_t)pack.n + 1, 1);
     uint8_t *record = malloc(PACK_RECORD);
     uint16_t *whole = malloc(FLOW_PACK_SIDE * FLOW_PACK_SIDE * 2);
@@ -4257,11 +4573,15 @@ static void small_fill(SmallCovers *s) {
         int i = (from + s->n - left) % s->n;
         const char *path = s->from->rows[i].path;
         int *place = &s->place[key[i]];
-        uint64_t version = path ? pack_version(path) : 0, album = pack_hash(s->from->rows[i].name);
+        uint64_t version = path ? cover_version(path) : 0, album = pack_hash(s->from->rows[i].name);
         if (*place >= 0 && (!version || (pack.at[*place].version == version && pack_holds(*place, album))))
             continue;
         cover_image_t image;
         if (!version || !cover_from_cache(path, pack_own ? -FLOW_PACK_SIDE : FLOW_PACK_SIDE, &image)) {
+            if (*place >= 0 && version && !cover_thumb_has(path, made_from(FLOW_PACK_SIDE))) { /* it has none now (D468) */
+                pack_empty(*place);
+                __atomic_store_n(place, -1, __ATOMIC_RELEASE);
+            }
             none++;
             continue;
         }
@@ -4368,8 +4688,9 @@ static bool flow_ready(int here) {
         pack_rewrites++; /* what was read of the other is let go */
         tried = -1;
     }
-    if (flow_small && flow_small->without && flow_small->gen == lib_gen && flow_small->passes != art_passes && !art_closing) {
-        pthread_t again; /* covers have been made since: for those that had none (D418) */
+    if (flow_small && flow_small->gen == lib_gen && !art_closing &&
+        ((flow_small->without && flow_small->passes != art_passes) || flow_small->others != art_others)) {
+        pthread_t again; /* covers have been made since: for those that had none (D418), or another (D468) */
         flow_reading = true;
         if (!pthread_create(&again, NULL, small_again, flow_small)) {
             pthread_detach(again);
@@ -4548,8 +4869,7 @@ static bool clear_library(bool covers, bool playlists) {
         }
         cover_cache_reopen_if_replaced();
         pthread_mutex_unlock(&decode_lock);
-        if (art_note[0])
-            unlink(art_note);
+        art_owed();
         art_done = art_total = 0;
         if (art_wanted) /* a pass under way stops: it was making the old library's */
             art_ask();
@@ -5648,7 +5968,6 @@ static void seen_add(PassSeen *seen, const char *path) {
     }
     seen->paths[seen->count++] = copy(path);
 }
-static int path_order(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 static void pass_file(sqlite3 *db, const char *path, const char *show, PassSeen *seen) {
     struct stat st;
     if (stat(path, &st) || !S_ISREG(st.st_mode))
@@ -6768,7 +7087,7 @@ static int item_paths(Item item, char **out, int max) {
         out[0] = copy(r->key);
         return 1;
     }
-    if (item.type == ITEM_SHOW || item.type == ITEM_BOOK)
+    if (item.type == ITEM_SHOW || item.type == ITEM_BOOK || item.type == ITEM_GENRE) /* a genre's number is no playlist's (D475) */
         return 0;
     if (item.type == ITEM_TRACK) {
         Row *r = row(&tracks_table, item.id);
@@ -7859,19 +8178,25 @@ static int files_paths_moved(const char *from, const char *to) {
 }
 /* A file's album for Files' rows (D406): a track already read this generation from its row, anything else from the
  * library's index as track_album() asks it. The file is not made a track: a folder of loose files does not grow the
- * table. A cue sheet's tracks are filed under the sheet, so an image file beside one is not the library's. */
+ * table; but for a song the library has with no album, whose picture goes by its track (D469). A cue sheet's tracks are
+ * filed under the sheet, so an image file beside one is not the library's. */
 static int file_album(const char *path) {
     if (!path || !path[0] || strstr(path, "?track="))
         return -1;
-    int t = table_find(&tracks_table, path);
-    if (t >= 0 && tracks_table.rows[t].gen == lib_gen)
-        return track_album(t);
+    int t = table_find(&tracks_table, path), album = -1;
     char value[512];
-    uint64_t t0 = perf_now();
-    bool found = library_track_album_value(path, value, sizeof(value)) && value[0];
-    perf.albums++;
-    perf.album_us += perf_now() - t0;
-    return found ? album_id(value, path, NULL) : -1;
+    if (t >= 0 && tracks_table.rows[t].gen == lib_gen)
+        album = track_album(t);
+    else {
+        uint64_t t0 = perf_now();
+        if (library_track_album_value(path, value, sizeof(value)) && value[0])
+            album = song_album(value, path);
+        perf.albums++;
+        perf.album_us += perf_now() - t0;
+    }
+    if (album < 0 && (t >= 0 || library_track_title(path, value, sizeof(value))))
+        album = song_art(t >= 0 ? t : track_id(path, NULL, NULL));
+    return album;
 }
 static bool file_play(const char *folder, const char *const *names, int count, int place) {
     if (dac_owns_output() || count <= 0 || place < 0 || place >= count)
@@ -9032,6 +9357,7 @@ const LibBackend lib_sonix = {
     .item_from_key = item_from_key,
     .subtitle = subtitle,
     .album_of = album_of,
+    .song_art = song_art,
     .artist_of = artist_of,
     .album_details = album_details,
     .album_year = album_year,
@@ -9532,5 +9858,163 @@ int lib_sonix_sync_take_in(const char *card) {
     lib_sonix_sync_took = (struct SyncTook){plays, favorites, places};
     printf("OASIS_SYNC take-in tracks=%d plays=%d favorites=%d places=%d ratings=%d\n", n, plays, favorites, places, k.rated);
     return n;
+}
+#endif
+/* Covers against what the card has now (D468), on a made-up card of tools/pc-timing/covers-test.py's alone: the backend
+ * check with OASIS_CHECK_COVERS set to steps, a comma between. Each cover there is one flat colour, so a line can say
+ * which it is. */
+#ifndef __mips__
+void oasis_covers_check_files(const char *root, void (*service)(void)); /* ui.c: Files' own rule for its rows */
+int oasis_covers_check_row(void); /* and its covers' size */
+void oasis_covers_check_page(char which, void (*service)(void)); /* a page and what is playing, as they stand */
+void lib_sonix_covers_check_begin(const char *data_dir) { /* the pass, as lib_sonix_open() has it */
+    art_wanted = true;
+    library_set_detect_retagged(true);
+    snprintf(art_note, sizeof(art_note), "%s/art.txt", data_dir);
+    pthread_t art;
+    if (pthread_create(&art, NULL, art_thread, NULL) == 0)
+        pthread_detach(art);
+}
+static const char *colour_of(int p) { /* an RGB565 pixel's nearest */
+    static const struct {
+        const char *name;
+        int r, g, b;
+    } C[] = {{"red", 255, 0, 0}, {"green", 0, 255, 0}, {"blue", 0, 0, 255}, {"yellow", 255, 255, 0}, {"cyan", 0, 255, 255},
+             {"magenta", 255, 0, 255}, {"white", 255, 255, 255}, {"grey", 128, 128, 128}};
+    int r = (p >> 11) * 255 / 31, g = (p >> 5 & 63) * 255 / 63, b = (p & 31) * 255 / 31, best = 0, least = 1 << 30;
+    for (int i = 0; i < 8; i++) {
+        int d = (r - C[i].r) * (r - C[i].r) + (g - C[i].g) * (g - C[i].g) + (b - C[i].b) * (b - C[i].b);
+        if (d < least) {
+            least = d;
+            best = i;
+        }
+    }
+    return C[best].name;
+}
+const char *lib_sonix_covers_check_colour(const lv_image_dsc_t *image) {
+    const uint8_t *at = image->data + image->header.stride * (image->header.h / 2) + 2 * (image->header.w / 2);
+    return colour_of(at[0] | at[1] << 8);
+}
+static const char *covers_check_made(int album, int size, void (*service)(void)) { /* as a list or Now Playing asks */
+    const lv_image_dsc_t *image = cover(album, size);
+    for (int i = 0; i < 1000 && !image && !cover_none(album, size); i++) {
+        usleep(5000);
+        service();
+        image = cover(album, size);
+        cover_release(album, size);
+    }
+    const char *said = image ? lib_sonix_covers_check_colour(image) : cover_none(album, size) ? "none" : "waiting";
+    cover_release(album, size);
+    return said;
+}
+void lib_sonix_covers_check(const char *steps, void (*service)(void)) {
+    char all[600], *save = NULL;
+    unsigned seen = 0;
+    int kept[60], held = 0, marked = -1;
+    snprintf(all, sizeof(all), "%s", steps);
+    for (char *s = strtok_r(all, ",", &save); s; s = strtok_r(NULL, ",", &save)) {
+        printf("OASIS_COVERS step|%s\n", s);
+        if (!strcmp(s, "wait")) { /* until a pass has ended, and none is owed, asked for or under way for 0.3 s */
+            int quiet = 0;
+            for (int i = 0; i < 1600 && quiet < 60; i++) {
+                service();
+                quiet = art_ended != seen && !counts_running && !counts_stale && !art_asked && !art_working ? quiet + 1 : 0;
+                usleep(5000);
+            }
+            if (quiet < 60)
+                puts("OASIS_COVERS no pass ended");
+            seen = art_ended;
+        } else if (!strncmp(s, "scan-", 5)) { /* -card, -changes, and -quiet as Files asks after a move (D229) */
+            files_scan_quiet = !strcmp(s, "scan-quiet");
+            seen = art_ended;
+            if (!scan(!strcmp(s, "scan-card") ? SCAN_CARD : SCAN_CHANGES, NULL, 0))
+                puts("OASIS_COVERS scan refused");
+            while (scan_run.running) {
+                usleep(2000);
+                service();
+                scan_poll();
+            }
+        } else if (!strcmp(s, "hold") || !strcmp(s, "drop")) { /* Files' rows for every album, kept on the screen and let go */
+            for (int i = 0, n = count(LIST_ALBUMS, -1); i < n; i++)
+                if (*s == 'h' && held < 60 && strncmp(title((Item){ITEM_ALBUM, at(LIST_ALBUMS, -1, i)}), "Z filler", 8)) {
+                    kept[held] = at(LIST_ALBUMS, -1, i);
+                    cover_cached(kept[held++], oasis_covers_check_row());
+                }
+            for (; *s == 'd' && held; held--)
+                cover_release(kept[held - 1], oasis_covers_check_row());
+            for (int i = 0; i < 100; i++) {
+                service();
+                usleep(2000);
+            }
+        } else if (!strncmp(s, "song-", 5) || !strncmp(s, "song256-", 8)) {
+            /* a song of an album before the album itself, as a queue put back at a start has it */
+            char path[700];
+            const char *song = strchr(s, '-') + 1;
+            snprintf(path, sizeof(path), "%s/Music/%s", scan_card, song);
+            int track = track_id(path, NULL, NULL), album = track_album(track), size = s[4] == '-' ? 64 : 256;
+            if (album < 0)
+                album = LIB_ART_SONG + track; /* D469 */
+            else { /* Home's picks come to every window of a card this small, and in a larger library not to it */
+                Row *r = &albums_table.rows[album];
+                free(r->path);
+                r->path = copy(path);
+                r->by_song = 1;
+            }
+            for (int i = 0; i < 100 && !cover(album, size); i++) { /* no pass is begun while nothing is posted to this thread */
+                cover_release(album, size);
+                usleep(5000);
+            }
+            printf("OASIS_COVERS song|%s|%s\n", song, covers_check_made(album, size, service));
+            cover_release(album, size);
+        } else if (!strncmp(s, "mark-", 5)) { /* an album known from before a scan, as a pinned one is */
+            for (int i = 0, n = count(LIST_ALBUMS, -1); i < n; i++)
+                if (!strcmp(title((Item){ITEM_ALBUM, at(LIST_ALBUMS, -1, i)}), s + 5))
+                    marked = at(LIST_ALBUMS, -1, i);
+        } else if (!strcmp(s, "marked"))
+            printf("OASIS_COVERS marked|%s\n", covers_check_made(marked, 64, service));
+        else if (!strcmp(s, "page") || !strcmp(s, "songs") || !strcmp(s, "still")) /* Albums or Songs drawn, or what is on it now */
+            oasis_covers_check_page(*s == 'p' ? 'a' : s[1] == 'o' ? 's' : 0, service);
+        else if (!strncmp(s, "now-", 4)) { /* Now Playing with that song */
+            char path[700];
+            snprintf(path, sizeof(path), "%s/Music/%s", scan_card, s + 4);
+            now = track_id(path, NULL, NULL);
+            oasis_covers_check_page('n', service);
+        }
+        else if (!strcmp(s, "no-retag")) /* Notice retagged files, off */
+            library_set_detect_retagged(false);
+        else if (!strcmp(s, "edit")) { /* the card changed under the session, as over Wi-Fi or USB */
+            if (system(getenv("OASIS_CHECK_COVERS_EDIT")))
+                puts("OASIS_COVERS edit failed");
+        } else if (!strcmp(s, "clear")) {
+            if (!clear_library(true, false))
+                puts("OASIS_COVERS clear refused");
+        } else if (!strcmp(s, "files"))
+            oasis_covers_check_files(scan_card, service);
+        else if (!strcmp(s, "list")) { /* 64: a list's rows; 456: Now Playing's, past what the thumbnail cache keeps */
+            for (int i = 0, n = count(LIST_ALBUMS, -1); i < n; i++) {
+                int album = at(LIST_ALBUMS, -1, i);
+                const char *name = title((Item){ITEM_ALBUM, album}), *row_has;
+                if (!strncmp(name, "Z filler", 8))
+                    continue;
+                row_has = covers_check_made(album, 64, service);
+                printf("OASIS_COVERS list|%s|%s|%s\n", name, row_has, covers_check_made(album, 456, service));
+            }
+        } else if (!strcmp(s, "sleeves")) { /* the packed ones (D418): of a flat colour every block has the same two */
+            for (int i = 0, still = 0; i < 10000 && still < 50; i++) {
+                still = flow_ready(0) && !flow_reading && flow_small ? still + 1 : 0;
+                service();
+                usleep(1000);
+            }
+            for (int i = 0, n = count(LIST_ALBUMS, -1), w, h; i < n; i++) {
+                int album = at(LIST_ALBUMS, -1, i);
+                const char *name = title((Item){ITEM_ALBUM, album});
+                const uint8_t *packed = strncmp(name, "Z filler", 8) ? cover_packed(album, &w, &h) : NULL;
+                if (packed)
+                    printf("OASIS_COVERS sleeves|%s|%s\n", name, colour_of(packed[0] | packed[1] << 8));
+            }
+        } else
+            puts("OASIS_COVERS no such step");
+        fflush(stdout);
+    }
 }
 #endif

@@ -265,6 +265,10 @@ tail -1 "$OUT/remote-default-test.log"
 gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/gapless-default-test.c" \
   "$HERE/src/gapless_default.c" "$SONIX/src/system/core/config.c" -o "$OUT/gapless-default-test" &&
   mkdir -p "$OUT/gapless-default" && "$OUT/gapless-default-test" "$OUT/gapless-default" || rc=1
+# PNGs of 16 bits a channel shrunk as they are read (D473): Sonix's own png_scaled.c, changed as Makefile.sonix changes it.
+sed -f "$HERE/src/png_scaled_oasis.sed" "$SONIX/src/system/image/png_scaled.c" > "$OUT/png-scaled-oasis.c" &&
+  gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$SONIX" -I "$SONIX/src/system/image" \
+    "$HERE/tools/png-wide-test.c" "$OUT/png-scaled-oasis.c" -o "$OUT/png-wide-test" && "$OUT/png-wide-test" || rc=1
 # How a new setup files the library (D431), on Sonix's own library.c and config.c and a made-up card.
 [ -f "$OUT/sqlite3.o" ] || gcc -g -O1 -fsanitize=address,undefined -I "$SONIX" -c "$SONIX/src/system/db/sqlite3_impl.c" -o "$OUT/sqlite3.o"
 gcc -std=gnu11 -g -O1 -Wall -Wextra -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/organize-start-test.c" \

@@ -134,6 +134,111 @@ static long long copy_plain(const char *from, const char *to) {
     }
     return total;
 }
+/* Another model's config.ini goes back without how loud that player was and how its converter was set (D477): a level, a
+ * limit or a gain is another loudness here, and a filter's number another filter. Those stay as they are on this player.
+ * A name ending in "*" is every key that begins so. */
+static const struct {
+    const char *section, *key;
+} STAYS[] = {{"player", "volume"}, {"player", "volume_balanced"}, {"player", "volume_usb"}, {"player", "start_volume"},
+             {"wireless", "bt_volume"}, {"audio", "volume_scale"}, {"audio", "volume_limit*"}, {"audio", "high_gain"},
+             {"audio", "dsd_gain*"}, {"audio", "dac_filter"}, {"audio", "dac_nos"}, {"audio", "dac_dre"}, {"audio", "dre"},
+             {"darwin", "*"}};
+#define STAY_COUNT (sizeof(STAYS) / sizeof(STAYS[0]))
+static const char *const STAY_SECTIONS[] = {"player", "wireless", "audio", "darwin"};
+enum { STAY_SECTION_COUNT = sizeof(STAY_SECTIONS) / sizeof(STAY_SECTIONS[0]) };
+static char *trimmed(char *s) {
+    s += strspn(s, " \t\r\n");
+    for (size_t n = strlen(s); n && strchr(" \t\r\n", s[n - 1]);)
+        s[--n] = 0;
+    return s;
+}
+/* A line as Sonix's config reads one: true with a new `section`, and `stays` for a key above. */
+static bool config_line(const char *line, char *section, size_t size, bool *stays) {
+    char copy[256];
+    snprintf(copy, sizeof(copy), "%s", line);
+    char *text = trimmed(copy), *end = strchr(text, *text == '[' ? ']' : '=');
+    *stays = false;
+    if (!end || *text == '#' || *text == ';')
+        return false;
+    *end = 0;
+    if (*text == '[') {
+        snprintf(section, size, "%s", trimmed(text + 1));
+        return true;
+    }
+    text = trimmed(text);
+    for (size_t i = 0; i < STAY_COUNT; i++) {
+        size_t n = strcspn(STAYS[i].key, "*");
+        if (!strcmp(section, STAYS[i].section) && !strncmp(text, STAYS[i].key, n) && (STAYS[i].key[n] || !text[n]))
+            *stays = true;
+    }
+    return false;
+}
+/* This player's own of those in a section, under its heading where that is not written yet. */
+static void put_own(FILE *out, FILE *own, const char *section, bool heading) {
+    char line[256], in[32] = "", copy[256];
+    bool stays;
+    if (!own)
+        return;
+    rewind(own);
+    while (fgets(line, sizeof(line), own)) {
+        config_line(line, in, sizeof(in), &stays);
+        if (!stays || strcmp(in, section))
+            continue;
+        if (heading)
+            fprintf(out, "\n[%s]\n", section);
+        heading = false;
+        snprintf(copy, sizeof(copy), "%s", line);
+        fprintf(out, "%s\n", trimmed(copy));
+    }
+}
+/* As copy_plain, without the other model's, and with this player's own in their place. */
+static long long copy_config(const char *from, const char *to) {
+    char part[1200], line[256], section[32] = "";
+    bool stays, put[STAY_SECTION_COUNT] = {false}, ended = true;
+    FILE *in = fopen(from, "r"), *own = fopen(to, "r");
+    if (!in || (!own && errno != ENOENT)) { /* its own not to be read: left as it is, or it would be lost */
+        if (in)
+            fclose(in);
+        if (own)
+            fclose(own);
+        return -1;
+    }
+    snprintf(part, sizeof(part), "%s.part", to);
+    make_parents(to);
+    FILE *out = fopen(part, "w");
+    while (out && fgets(line, sizeof(line), in)) {
+        bool heading = config_line(line, section, sizeof(section), &stays);
+        if (stays)
+            continue;
+        fputs(line, out);
+        size_t n = strlen(line);
+        ended = n ? line[n - 1] == '\n' : ended; /* a zero byte in a spoiled file ends a line early */
+        for (int i = 0; heading && i < STAY_SECTION_COUNT; i++)
+            if (!put[i] && !strcmp(section, STAY_SECTIONS[i])) {
+                if (!ended)
+                    fputc('\n', out);
+                ended = put[i] = true;
+                put_own(out, own, section, false);
+            }
+    }
+    if (out && !ended)
+        fputc('\n', out);
+    for (int i = 0; out && i < STAY_SECTION_COUNT; i++)
+        if (!put[i])
+            put_own(out, own, STAY_SECTIONS[i], true);
+    bool ok = out && !ferror(in) && !(own && ferror(own)) && !fflush(out) && !ferror(out) && !fsync(fileno(out));
+    long long total = ok ? ftell(out) : -1;
+    fclose(in);
+    if (own)
+        fclose(own);
+    if (out)
+        ok = !fclose(out) && ok;
+    if (!ok || rename(part, to)) {
+        unlink(part);
+        return -1;
+    }
+    return total;
+}
 /* A database whole, as SQLite reads it, while the library may have it open. */
 static long long copy_db(const char *from, const char *to) {
 #ifdef OASIS_SONIX
@@ -710,10 +815,11 @@ bool backup_apply_staged(const BackupPlaces *p, char *made, size_t made_size) {
         return false;
     }
     library = library && b.library;
-    /* Made on another player: Oasis's settings and the library, never that player's SonixOS settings (D172). */
+    /* Made on another player: Oasis's settings and the library, never that player's SonixOS settings (D172), nor its
+     * volume, gain and filter (D477). */
     bool other = p->device && p->device[0] && strcmp(b.device, p->device);
     if (other)
-        printf("OASIS_BACKUP made on the %s: SonixOS's settings here left as they are\n", b.device[0] ? b.device : "?");
+        printf("OASIS_BACKUP made on the %s: SonixOS's settings, the volume, gain and filter here left as they are\n", b.device[0] ? b.device : "?");
     int put = 0, failed = 0;
     for (size_t i = 0; i < ITEM_COUNT; i++) {
         const Item *it = &ITEMS[i];
@@ -726,7 +832,9 @@ bool backup_apply_staged(const BackupPlaces *p, char *made, size_t made_size) {
             continue;
         if (it->folder) /* added to what is there: presets and playlists made since stay */
             mkdir(live, 0755);
-        long long n = it->folder ? copy_folder(kept, live) : copy_plain(kept, live);
+        long long n = it->folder                                      ? copy_folder(kept, live)
+                      : other && !strcmp(it->path, "config.ini") ? copy_config(kept, live)
+                                                                 : copy_plain(kept, live);
         if (n < 0) {
             failed++;
             printf("OASIS_BACKUP could not put back %s\n", live);

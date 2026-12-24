@@ -40,6 +40,7 @@
 #include "usb_release.h"
 #include "battery_voltage.h"
 #include "power_hold.h"
+#include "button_press.h"
 #include "power_reason.h"
 #include <pthread.h>
 #include <sys/sysinfo.h>
@@ -181,7 +182,6 @@ static const char *backlight_file(const char *name) {
  * counts once when it gets there and once when it is slid back. */
 #define FN_SETTLE_MS 350
 #define FN_HELD_MS 800      /* with an action for the held slider: as SonixOS */
-#define DOUBLE_CLICK_MS 350 /* the same */
 /* A skip key held is a seek, as in Sonix (system.c): after half a second, five
  * seconds every quarter second, moving a scrub position the screen follows;
  * the one real seek happens on the release. Let go sooner, it skips. The keys
@@ -246,8 +246,7 @@ typedef struct {
     uint32_t power_pressed; /* that press, for how long the screen took to light from it */
     bool fn_pending, locked; /* a slide not yet acted on; the buttons locked */
     bool fn_held_done;       /* the slider held did its own thing: letting go does nothing */
-    bool double_first, double_down; /* a first press of the double-click button, waiting; still down */
-    uint32_t double_at;
+    DoubleClick twice;       /* a first press of the double-click button, waiting for a second (button_press.h) */
     int skip_key;            /* the button a skip or seek began on: skip says which way */
     int volume_key, volume_direction; /* a button set to the volume: its hold repeats */
     uint32_t volume_at, volume_step_at; /* when it went down, and its last step: timed repeats, on the R1 */
@@ -2675,14 +2674,14 @@ static void key(Session *s, const struct input_event *ev, bool remote) {
     }
     if (ev->value == 0 && code == s->volume_key)
         s->volume_key = 0;
-    if (s->locked) /* power and Fn stay live */
+    if (s->locked && (remote || held)) /* power and Fn stay live, and of the buttons the one that unlocks them (D474) */
         return;
     /* The R1's volume buttons are buttons like the others, set in Controls; the wheel and the remote's are the volume. */
     bool volume_button = (code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) && !remote && oasis_device()->volume_buttons;
     switch (volume_button ? KEY_PLAYPAUSE : code) {
     case KEY_VOLUMEUP:
     case KEY_VOLUMEDOWN:
-        if (press || held)
+        if ((press || held) && !s->locked)
             volume_step(code == KEY_VOLUMEUP ? 1 : -1);
         break;
     case KEY_PLAYPAUSE:
@@ -2706,22 +2705,15 @@ static void key(Session *s, const struct input_event *ev, bool remote) {
                 volume_step(s->volume_direction);
             break;
         }
-        if (button == oasis.double_button && oasis.double_action != FN_NONE) {
-            if (press && s->double_first && now_ms() - s->double_at < DOUBLE_CLICK_MS) {
-                s->double_first = false;
-                s->double_down = false;
-                printf("OASIS_BUTTON double %d\n", oasis.double_action);
-                button_press(s, code, oasis.double_action);
-            } else if (press) { /* its own action waits to see if a second comes */
-                s->double_first = true;
-                s->double_down = true;
-                s->double_at = now_ms();
-            } else if (ev->value == 0)
-                s->double_down = false;
-            break;
-        }
-        if (press)
-            button_press(s, code, oasis.button_action[button]);
+        if (press) {
+            bool twice;
+            int what = button_pressed(&s->twice, &oasis, button, now_ms(), s->locked, &twice);
+            if (twice)
+                printf("OASIS_BUTTON double %d\n", what);
+            if (what != FN_NONE)
+                button_press(s, code, what);
+        } else if (ev->value == 0)
+            button_released(&s->twice, &oasis, button);
         break;
     }
     default:
@@ -3554,7 +3546,7 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
              * the radios) is seen within IDLE_WAIT_MS: on Home, 20 passes a second where there were 250. */
             uint32_t now = now_ms();
             bool still = now - drawn_at >= IDLE_AFTER_MS && now - s->active_at >= IDLE_AFTER_MS && !oasis_dirty &&
-                         wait >= 4 && !s->power_down && !s->skip && !s->volume_key && !s->fn_pending && !s->double_first &&
+                         wait >= 4 && !s->power_down && !s->skip && !s->volume_key && !s->fn_pending && !s->twice.first &&
                          !s->light_wait && lv_indev_get_state(s->pointer) == LV_INDEV_STATE_RELEASED;
             if (still != idle && reader) {
                 if (still)
@@ -3672,17 +3664,15 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
             s->fn_pending = false; /* it stays there: that was a slide */
             fn(s);
         }
-        if (s->double_first && now_ms() - s->double_at >= DOUBLE_CLICK_MS) {
+        int button, what;
+        if (button_waited(&s->twice, &oasis, now_ms(), s->locked, &button, &what) && what != FN_NONE) {
             /* No second press: the button's own action, late. Still down, a hold can take it on. */
-            s->double_first = false;
-            int button = oasis.double_button < BTN_COUNT && oasis.double_button != BTN_NONE ? oasis.double_button : BTN_PLAY;
-            int what = oasis.button_action[button];
             int code = button == BTN_PLAY       ? KEY_PLAYPAUSE
                        : button == BTN_NEXT     ? KEY_NEXTSONG
                        : button == BTN_VOL_UP   ? KEY_VOLUMEUP
                        : button == BTN_VOL_DOWN ? KEY_VOLUMEDOWN
                                                 : KEY_PREVIOUSSONG;
-            if (s->double_down)
+            if (s->twice.down)
                 button_press(s, code, what);
             else if (what == FN_NEXT || what == FN_PREV)
                 oasis_key(what == FN_NEXT ? OASIS_KEY_NEXT : OASIS_KEY_PREV);

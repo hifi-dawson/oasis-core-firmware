@@ -2018,3 +2018,18 @@ An update is online: Settings › Software update
 Asks before a song goes in a playlist that has it from another album, by its title and artist. A live version or a remix is another song.
 Album artist suits a library whose track artists also name guests. On compilations, the track's artist is compared.
 duplicate twice already there single other album
+The screen stays on until you press power.
+Wi-Fi joins a network for Wi-Fi transfer and the clock. It goes off by itself while the screen is dark and nothing is using it, to save the battery.
+keys lock
+converter filter gain
+fn slider
+wheel
+remote
+Oasis restarts and checks the card's folders and file records, not the songs themselves, without changing anything. The music stops while it does. A large card can take a few minutes.
+Hold Fn to unlock them
+Press %s to unlock them
+Press %s twice to unlock them
+Not on Now Playing or Up next
+The track playing along the foot of every page but Now Playing and Up next. A tap or a swipe up opens Now Playing.
+A computer paired for Wi-Fi sync needs no code here. Any other pairs once, with a code of its own.
+This player keeps its own volume, gain and filter.

@@ -182,6 +182,7 @@ static void set_facts(SetFacts *f) {
     f->next_in_order = lib->play_setting(PLAY_NEXT_IN_ORDER) >= 0;
     f->wifi = oasis_wifi != NULL;
     f->bluetooth = oasis_bt != NULL;
+    f->wifi_rests = f->wifi && d->wifi_rests_receiving;
     OasisService s;
     f->airplay = oasis_services && oasis_services->get(SERVICE_AIRPLAY, &s);
     f->dlna = oasis_services && oasis_services->get(SERVICE_DLNA, &s);
@@ -205,6 +206,7 @@ static void set_facts(SetFacts *f) {
     f->demo = !oasis_session && !oasis_alone;
     f->volume_buttons = d->volume_buttons;
     f->fn_slider = d->fn_slider;
+    f->fn_screen = oasis.fn_action == FN_SCREEN;
     f->clock_24h = !oasis_clock_12h;
     f->clock_unset = oasis_clock_unset;
     f->network_time = oasis_clock_auto_get != NULL;

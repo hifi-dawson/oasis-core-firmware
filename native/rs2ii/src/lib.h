@@ -18,6 +18,10 @@
  * cover_release and cover_none take it. Past any album a library can have. */
 #define LIB_ART_PLAYLIST 0x10000000
 #define LIB_ART_IS_PLAYLIST(album) ((album) >= LIB_ART_PLAYLIST)
+/* And the one a song of no album has its own picture by (D469), the track's id added: song_art and file_album give it, and
+ * cover and the rest take it. album_of does not, as there is no album to open or to name. */
+#define LIB_ART_SONG 0x08000000
+#define LIB_ART_IS_SONG(album) ((album) >= LIB_ART_SONG && (album) < LIB_ART_PLAYLIST)
 /* A stand-in for a large cover (D453): cover_cached asked for this much over a size gives the largest cover the card's
  * cache has of every album, stretched to that size, soon and whatever else is being made. Let go by the same number. */
 #define LIB_COVER_SOON 10000
@@ -323,6 +327,7 @@ typedef struct {
     int (*item_from_key)(ItemType type, const char *key);
     void (*subtitle)(Item item, char *out, size_t size);
     int (*album_of)(Item item); /* -1 when there is none */
+    int (*song_art)(int track); /* for a song of no album, what its own picture goes by: LIB_ART_SONG and its id; else -1 (D469) */
     int (*artist_of)(Item item);
     /* The lines under an album's name: year and genre (genre false: the year
      * alone), then its tracks and format. */
@@ -374,8 +379,9 @@ typedef struct {
     bool (*second_waiting)(void);
     bool (*file_play)(const char *folder, const char *const *names, int count, int place);
     int (*file_picture)(const char *path, int w, int h, const lv_image_dsc_t **out);
-    /* The album a file on the card is filed under in the music library (D406), as album_of gives it for its track; -1
-     * when the library does not know the file. A look in the library's index, never a read of the file. */
+    /* The album a file on the card is filed under in the music library (D406), as album_of gives it for its track, or
+     * song_art for a song of none (D469); -1 when the library does not know the file. A look in the library's index, never
+     * a read of the file. */
     int (*file_album)(const char *path);
     /* Files moved or deleted a song or a folder (D229), from and to as full paths on the card, to NULL for a delete:
      * what the library keeps by a song's path follows it. How many entries changed. */
@@ -683,6 +689,8 @@ bool lib_sonix_queue_selftest(const char *file);
 bool lib_sonix_shuffle_selftest(void);
 bool lib_sonix_in_order_selftest(void); /* Next album in order (D450): the same, OASIS_CHECK_IN_ORDER set */
 bool lib_sonix_shapes_selftest(void (*service)(void)); /* covers in their own shape, and packed so (D449) */
+void lib_sonix_covers_check_begin(const char *data_dir); /* covers against what the card has now (D468), on the PC alone */
+void lib_sonix_covers_check(const char *steps, void (*service)(void));
 bool lib_sonix_enqueue_selftest(void); /* D422: Play next and Add to queue, in the engine's own queue; D429: moves, Undo */
 bool lib_sonix_lengths_selftest(const char *data_dir); /* D429: every track's length read, on the PC's made-up card */
 bool lib_sonix_previous_selftest(void); /* D426 */
@@ -712,8 +720,12 @@ extern unsigned lib_demo_album_reads; /* places of the whole library's albums as
 extern bool lib_demo_flow_late, lib_demo_flow_small; /* Sleeves' covers still on their way; its small ones there (D418) */
 extern bool lib_demo_covers_busy; /* covers_quiet says no */
 extern int lib_demo_large_refs[]; /* how often each album's cover over 480 px is held */
+extern int lib_demo_single; /* a track of no album (D469) */
 extern int lib_demo_uncached_album;   /* cover_cached finds this album not in the cache */
 extern volatile bool lib_covers_changed;
+/* Set by the backend when covers in use were made of another picture than is there now, or were not to be had and are; the
+ * UI clears it, lets go of the covers it holds and draws the page again (D468). */
+extern volatile bool lib_covers_replaced;
 /* Set (on the UI thread) when subtitles say more than before: the artists'
  * album counts arrived. The UI clears it and refills what is shown. */
 extern bool lib_subtitles_changed;

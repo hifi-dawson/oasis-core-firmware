@@ -13,6 +13,7 @@ typedef enum {
     FIND_DLNA, FIND_USB_DAC, FIND_SCREEN_OFF, FIND_SAVER, FIND_LOGO, FIND_DOUBLE, FIND_LICENSES, FIND_STATISTICS, FIND_DUPLICATES,
     FIND_PAGES
 } FindPage;
+#define SET_ALSO 4
 typedef struct {
     int page;                   /* the one it is on */
     int opens;                  /* the one it is, for a row that only opens a page; -1 for a setting */
@@ -20,6 +21,7 @@ typedef struct {
     const char *key, *title;
     const char *needs;          /* the row it is there with, on the same page; NULL for one always there */
     const SetWord *word;        /* its line and what its "i" says; NULL for nothing */
+    const char *also[SET_ALSO]; /* other words people have for it on this player; the first NULL ends them */
 } Findable;
 #define FIND_MAX 224
 /* Every setting there is: the first page's, then page by page. What it points at is good until the next call. */
@@ -30,8 +32,9 @@ int find_settings(const Findable *all, int n, const char *typed, FindWords words
 /* Where it is, in a few words: the page's name after that of the page it opens from, or on the first page the heading;
  * the heading too where the page has two of the name. */
 void find_where(const Findable *all, int n, const Findable *f, FindWords words, char *out, size_t size);
-/* Other words people have for a setting, where neither its name nor its line has them; NULL for none. */
-const char *set_also(const char *key);
+/* Other words people have for a setting, where neither its name nor its line has them: how many on this player, as
+ * some are of what only some players have (Buttons' "fn slider", the DAC page's "dre"). */
+int set_also(const char *key, const SetFacts *f, const char **out, int max);
 /* How a name in Chinese or Japanese sounds, in Latin letters with a space after each syllable or word: how many, as one
  * name may be in both. By the name itself, so that one translated anew has none till it is given one, which the test says. */
 int set_sounds(const char *name, const char **out, int max);

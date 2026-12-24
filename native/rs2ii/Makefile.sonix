@@ -248,6 +248,35 @@ $(OUT)/sonix/system/playback/device_state.o: $(DEVICE_STATE) $(HERE)/src/device_
 	grep -q '^static void load_paused(const char \*filepath) {$$' $<
 	cat $< $(HERE)/src/device_state_oasis.inc > $(OUT)/device-state-oasis.c
 	$(CC) $(CFLAGS) -Wno-unused-function -I$(dir $<) -c $(OUT)/device-state-oasis.c -o $@
+# D468: covers against the picture files beside the songs, which need what is private to cover.c (the thumbnail cache and
+# its keys) and albumart.c (which picture is taken). Oasis's few functions are appended as each is compiled, the checkout
+# left as it is; the counts stop the build if what they call has moved or changed its arguments.
+COVER = $(SONIX)/src/gui/nowplaying/cover.c
+$(OUT)/sonix/gui/nowplaying/cover.o: $(COVER) $(HERE)/src/cover_oasis.inc $(HERE)/src/cover_oasis.h $(HERE)/Makefile.sonix
+	@mkdir -p $(dir $@)
+	test "$$(grep -c '^static bool thumb_key(char \*out, size_t out_size, const char \*path, int box, bool is_dir) {$$' $<)" = 1
+	test "$$(grep -c '^static cover_build_t thumb_load_uncached(const char \*path, bool is_dir, int size, cover_image_t \*out) {$$' $<)" = 1
+	test "$$(grep -c '^static void thumb_db_store(const char \*key, const cover_image_t \*img, bool has_image) {$$' $<)" = 1
+	cat $< $(HERE)/src/cover_oasis.inc > $(OUT)/cover-oasis.c
+	$(CC) $(CFLAGS) -I$(dir $<) -I$(HERE)/src -c $(OUT)/cover-oasis.c -o $@
+ALBUMART = $(SONIX)/src/system/library/albumart.c
+$(OUT)/sonix/system/library/albumart.o: $(ALBUMART) $(HERE)/src/albumart_oasis.inc $(HERE)/src/cover_oasis.h $(HERE)/Makefile.sonix
+	@mkdir -p $(dir $@)
+	test "$$(grep -c '^static bool find_cover_file(const char \*dirpath, const char \*audio_stem, char \*out_path, size_t out_size) {$$' $<)" = 1
+	cat $< $(HERE)/src/albumart_oasis.inc > $(OUT)/albumart-oasis.c
+	$(CC) $(CFLAGS) -I$(dir $<) -I$(HERE)/src -c $(OUT)/albumart-oasis.c -o $@
+# D473: a PNG of 16 bits a channel is shrunk as it is read, like one of 8 (png_scaled_oasis.sed). The counts stop the
+# build if a line it changes has moved or doubled.
+PNG_SCALED = $(SONIX)/src/system/image/png_scaled.c
+$(OUT)/sonix/system/image/png_scaled.o: $(PNG_SCALED) $(HERE)/src/png_scaled_oasis.sed $(HERE)/Makefile.sonix
+	@mkdir -p $(dir $@)
+	test "$$(grep -c '^	if (info.bit_depth != 8 || info.interlace != 0) {$$' $<)" = 1
+	test "$$(grep -c '^	int bpp = s->info.channels; ' $<)" = 1
+	test "$$(grep -c '^	s.row_bytes = (size_t)info.width \* info.channels;$$' $<)" = 1
+	test "$$(grep -A1 '^	accumulate_row(s, data);$$' $< | grep -c '^	memcpy(s->prev_row, data, n);$$')" = 1
+	test "$$(grep -c 's->prev_row, data, n' $<)" = 1
+	sed -f $(HERE)/src/png_scaled_oasis.sed $< > $(OUT)/png-scaled-oasis.c
+	$(CC) $(CFLAGS) -I$(dir $<) -c $(OUT)/png-scaled-oasis.c -o $@
 # D334: video podcast episodes, their sound only. Sonix's decoder takes .mp4 by its name but not .m4v or .mov, which
 # are the same container: they go to its MP4 reader too, so their sound plays and their tags and cover are read. Only
 # Oasis's Podcast folder lists them (podcast_index.c); the music library's own list of names is not touched. Its MP4

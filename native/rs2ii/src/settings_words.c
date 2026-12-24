@@ -226,7 +226,8 @@ static void appearance(Words *w) {
                                        : W("From 10 to 90 seconds, in steps of 5 on the slider; type any value. Playback and the buttons keep "
                                            "working while it is dark."), NULL, NULL);
     else
-        whole(w, W("The screen stays on until you press power or slide Fn."), NULL, NULL);
+        whole(w, f->fn_slider && f->fn_screen ? W("The screen stays on until you press power or slide Fn.")
+                                             : W("The screen stays on until you press power."), NULL, NULL);
     if (f->alone) { /* both read the card's folders */
         in(w, "saver/Screensaver", W("SCREENSAVER"), W("Screensaver"));
         whole(w, W("Shown when the screen wakes, with the time and what is playing. Swipe up or tap to carry on."),
@@ -237,8 +238,8 @@ static void appearance(Words *w) {
                                : W("Put JPEG or PNG pictures in a folder called Bootlogo at the top of the card, and they show here."), NULL);
     }
     in(w, "nowplaying/Now Playing", W("NOW PLAYING"), W("Now Playing"));
-    say(w, "bar", W("Bottom player bar"), W("On every page but Now Playing"),
-        W("The track playing along the foot of every page but Now Playing. A tap or a swipe up opens Now Playing."),
+    say(w, "bar", W("Bottom player bar"), W("Not on Now Playing or Up next"),
+        W("The track playing along the foot of every page but Now Playing and Up next. A tap or a swipe up opens Now Playing."),
         f->bottom_player || f->home_player ? NULL
                                            : W("With both players off, Now Playing and Up next can be added to the pull-down menu, in Settings › Quick "
                                                "controls."), NULL);
@@ -323,8 +324,10 @@ static void connections(Words *w) {
     const SetFacts *f = w->f;
     if (f->wifi) {
         in(w, "wifi/Wi-Fi", W("WI-FI"), W("Wi-Fi"));
-        whole(w, W("Wi-Fi joins a network for AirPlay, Wi-Fi transfer and the clock. It goes off by itself while the screen is dark and nothing "
-                   "is using it, to save the battery."), NULL, NULL);
+        whole(w, f->airplay ? W("Wi-Fi joins a network for AirPlay, Wi-Fi transfer and the clock. It goes off by itself while the screen is "
+                                "dark and nothing is using it, to save the battery.")
+                            : W("Wi-Fi joins a network for Wi-Fi transfer and the clock. It goes off by itself while the screen is dark and "
+                                "nothing is using it, to save the battery."), NULL, NULL);
     }
     if (f->bluetooth) {
         in(w, "bt/Bluetooth", W("BLUETOOTH"), W("Bluetooth"));
@@ -344,7 +347,8 @@ static void connections(Words *w) {
         whole(w, W("A phone or computer plays to this player: open Receive from a phone, then choose this player on it."), NULL, NULL);
         in(w, "btrx/Receive from a phone", W("RECEIVE FROM A PHONE"), W("Receive from a phone"));
         whole(w, W("The music plays out of this player's own DAC, and its buttons control the phone. Leaving this page ends it."),
-              W("Wi-Fi is off while a phone plays here, as it can make the sound break up. It comes back when you leave this page."), NULL);
+              f->wifi_rests ? W("Wi-Fi is off while a phone plays here, as it can make the sound break up. It comes back when you leave this page.")
+                            : NULL, NULL);
     }
     if (f->airplay) {
         in(w, "airplay/AirPlay", W("AIRPLAY"), W("AirPlay"));
@@ -391,7 +395,7 @@ static void connections(Words *w) {
         in(w, "picks/Libraries", W("LIBRARIES"), W("Libraries"));
         whole(w, W("Browse a computer's library here, tick the music this card should have, and send it: Oasis Core there then syncs the card."),
               W("On the computer, turn on Share my library, and Let this player choose its music in the player's Sync page."),
-              W("It pairs once with a code of its own, apart from Wi-Fi sync's."));
+              W("A computer paired for Wi-Fi sync needs no code here. Any other pairs once, with a code of its own."));
         in(w, "picksend/Send", W("SEND"), W("Send"));
         whole(w, f->picks_ready ? W("Sending asks the computer to sync this card. It waits for a click there if it doesn't fit.")
                                 : W("Wi-Fi sync is off, or no computer is paired for it: what is sent is kept on the card, and the next sync takes "
