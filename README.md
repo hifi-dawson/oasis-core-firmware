@@ -66,6 +66,7 @@ Every picture is in [design/players](design/players/), and the PC preview's page
 - **Charge the player to at least half,** and leave it alone while it installs.
 - **Keep your player's stock firmware** from its maker's website. It's your way back.
 - **Back up the card** if there's anything on it you can't replace.
+- **On the RS2 II, take the second card out** before you install an image or use the recovery key. With two cards in, the player can look for the file on the wrong one.
 
 <a name="installing-player-by-player"></a>
 
@@ -110,7 +111,7 @@ Software update can't install this image over an earlier one, because it has ano
 1. **Update first.** Install the newest `hiby` update file through Software update, as usual. An update already on the player keeps running after the new image goes on, and one from before beta 7 doesn't know the new steps.
 2. Download `rs2ii.upt` from the same release, and check its SHA-256 against `SHA256SUMS`. The recovery doesn't check that it's the right file for you.
 3. On a computer, look at the top of the card. If there's an `rs2ii.upt` there, rename it, for example to `rs2ii-old.upt`. Then copy the new `rs2ii.upt` to the top of the card, not into a folder.
-4. Charge the player to at least half. Put the card in, and take out the cable and your headphones.
+4. Charge the player to at least half. Put the card in, and take out the cable, your headphones and the second card, if you use one.
 5. Turn the player off. Hold **the button under the volume knob**, then press the knob to power on as usual. Keep the button held until the player starts updating. Never hold the lowest side button instead.
 6. Leave it alone. It takes about a minute, and starts into Oasis Core by itself.
 7. Turn the knob before you put headphones on: the volume now goes to 100.
@@ -138,6 +139,8 @@ The recovery key reinstalls the image at the top of the card, whether or not Oas
 4. Hold the recovery key, then press power as usual. Keep the key held until the player starts updating.
 5. Leave it alone. It installs the image and comes back on by itself.
 
+On the RS2 II, take the second card out before you hold the key, so the card with the image is the only one in the player. With two cards in, the recovery can read the wrong one.
+
 On the RS2 II, R1, R3 Pro II and AP80 Pro Max, the recovery also reads a file named `update.upt`, so keep any other player's off the top of the card.
 
 **The Shanling M1 Plus** has no key that reinstalls its image. For one that won't start, there's [a way-back kit](#3-the-shanling-m1-plus-shanlings-system-update-or-previous-at-power-on), made beforehand on a spare card.
@@ -163,7 +166,7 @@ Then:
 1. Download the firmware the table says this way reaches, from its maker's website or from SonixOS.
 2. On a computer, rename any file at the top of the card that already has your player's firmware name, for example `rs2ii.upt` to `rs2ii-oasis.upt`.
 3. Copy the new firmware to the top of the card under your player's name: `rs2ii.upt`, `r1.upt`, `r3proii.upt` or `ap80max.upt`.
-4. Charge the player to at least half and put the card in.
+4. Charge the player to at least half and put the card in. On the RS2 II, take the second card out: Install firmware asks for that first.
 5. Open Settings and, in the System group, Software update. A **Firmware update** row is there while the file is on the card. Choose it.
 6. Oasis Core reads the whole file first, which takes a few seconds. When it says the firmware is whole and made for this player, choose **Install firmware**.
 7. The player restarts and installs it, which takes about a minute. Don't turn it off. It starts into the firmware you chose.
