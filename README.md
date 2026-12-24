@@ -138,7 +138,7 @@ The recovery key reinstalls the image at the top of the card, whether or not Oas
 4. Hold the recovery key, then press power as usual. Keep the key held until the player starts updating.
 5. Leave it alone. It installs the image and comes back on by itself.
 
-On the R1, R3 Pro II and AP80 Pro Max, the recovery also reads a file named `update.upt`, so keep any other player's off the top of the card.
+On the RS2 II, R1, R3 Pro II and AP80 Pro Max, the recovery also reads a file named `update.upt`, so keep any other player's off the top of the card.
 
 **The Shanling M1 Plus** has no key that reinstalls its image. For one that won't start, there's [a way-back kit](#3-the-shanling-m1-plus-shanlings-system-update-or-previous-at-power-on), made beforehand on a spare card.
 
