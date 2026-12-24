@@ -84,7 +84,8 @@ Not on Oasis Core yet? Install the image for your player, from [the latest relea
 
 1. Copy the image to the top of the microSD card, keeping its name.
 2. On the player, start the install from the card, as the table says.
-3. Wait. It restarts into Oasis Core. The first start reads your music, which can take a few minutes.
+3. Wait. It restarts into Oasis Core.
+4. On a card Oasis Core hasn't read before, Home says **The library is empty**. Tap **Scan the card** to read your music. A big library can take about ten minutes, once. After that, only what changes is read.
 
 ## Updating
 
