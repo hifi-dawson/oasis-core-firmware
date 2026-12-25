@@ -389,6 +389,9 @@ static void services_set(int which, bool on) {
     else if (which == SERVICE_TRANSFER) {
         if (on)
             transfer_card(true); /* before the server, which reads the card as it starts */
+#ifdef WIFITRANSFER_HAS_CARD_ROOT /* D480: where cut-off uploads left their files; the bind is gone before the server */
+        wifitransfer_set_card_root(oasis_card_root());
+#endif
         wifitransfer_set_enabled(on);
         if (!on)
             transfer_card(false);

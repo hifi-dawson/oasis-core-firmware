@@ -1357,6 +1357,21 @@ static void group_drop(Group *g) {
     g->card = NULL;
 }
 enum { END_NONE, END_CHEVRON, END_SWITCH, END_VALUE, END_CHECK, END_TWO, END_THREE, END_DROP, END_GRIP };
+#ifndef OASIS_SONIX
+/* The guides' list of every Settings row (settings_list.inc, the demo build only): while rows_out is set, what each row,
+ * drop-down, section heading and choice is given is written there as it is drawn. */
+static FILE *rows_out;
+static void rows_grow(const char *title, const char *sub, int end, bool on, const char *value, int a, int v);
+static void rows_drop(const char *title, const char *said, const char *const *options, int n, int chosen);
+static void rows_text(const char *name, const char *first);
+static void rows_section(const char *s);
+static bool rows_seen(void);
+#define ROWS_TEXT(name, first) rows_text(name, first)
+#define ROWS_SECTION(s) rows_section(s)
+#else
+#define ROWS_TEXT(name, first) ((void)0)
+#define ROWS_SECTION(s) ((void)0)
+#endif
 static void switch_at(lv_obj_t *p, int x, int y, bool on) {
     lv_obj_t *track = box(p, x, y, 52, 32, on ? accent : raised);
     lv_obj_set_style_radius(track, 16, 0);
@@ -1388,8 +1403,8 @@ static lv_obj_t *grow(Group *g, int icon, const char *title, const char *sub, in
     if ((end == END_VALUE || end == END_DROP) && value) { /* the name has the room a short value leaves */
         lv_text_get_size(&size, value, small, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
         bool wide = size.x > 196;
-        if (size.x + 64 < reserve)
-            reserve = size.x + 64;
+        /* A longer one than 162 px reaches past the 210 kept for it, and was drawn over the end of the name (D482). */
+        reserve = size.x + 64 < reserve ? size.x + 64 : LV_MAX(reserve, LV_MIN(size.x, 196) + 48);
         lv_text_get_size(&size, title, normal, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
         if (!sub && (wide || size.x > 424 - WD - tx - reserve)) { /* no room for both on one line */
             sub = value;
@@ -1415,7 +1430,7 @@ static lv_obj_t *grow(Group *g, int icon, const char *title, const char *sub, in
     int sub_w = under_switch ? 424 - WD - tx - 16 : width;
     if (sub) {
         lv_text_get_size(&size, sub, small, 0, 0, sub_w, LV_TEXT_FLAG_NONE);
-        lines = size.y > line_h ? LV_MIN(LV_MAX((size.y + line_h / 2) / line_h, 2), WD > 120 ? 6 : 4) : 1;
+        lines = size.y > line_h ? LV_MIN(LV_MAX((size.y + line_h / 2) / line_h, 2), WD >= 120 ? 6 : 4) : 1;
     }
     /* In the compact size the name and the line under it as close as the type allows, the row no taller (D204). */
     int pad = COMPACT ? 9 : 13, sub_at = COMPACT ? pad + name_h + 2 : 44, switch_y = -1;
@@ -1518,6 +1533,28 @@ static void dropdown_said(Group *g, int icon, const char *title, const char *sai
 static void dropdown(Group *g, int icon, const char *title, const char *const *options, int n, int chosen, int drop, int a) {
     dropdown_said(g, icon, title, NULL, options, n, chosen, drop, a);
 }
+#ifndef OASIS_SONIX
+/* Each call's place in the source on stderr, for tools/settings-list.sh's rows never drawn. */
+static lv_obj_t *grow_at(const char *file, int line, Group *g, int icon, const char *title, const char *sub, int end, bool on,
+                         const char *value, int a, int v) {
+    if (rows_seen()) {
+        fprintf(stderr, "SEEN %s:%d\n", file, line);
+        rows_grow(title, sub, end, on, value, a, v);
+    }
+    return grow(g, icon, title, sub, end, on, value, a, v);
+}
+static void dropdown_at(const char *file, int line, Group *g, int icon, const char *title, const char *said,
+                        const char *const *options, int n, int chosen, int drop, int a) {
+    if (rows_seen()) {
+        fprintf(stderr, "SEEN %s:%d\n", file, line);
+        rows_drop(title, said, options, n, chosen);
+    }
+    dropdown_said(g, icon, title, said, options, n, chosen, drop, a);
+}
+#define grow(...) grow_at(__FILE__, __LINE__, __VA_ARGS__)
+#define dropdown(g, icon, title, ...) dropdown_at(__FILE__, __LINE__, g, icon, title, NULL, __VA_ARGS__)
+#define dropdown_said(...) dropdown_at(__FILE__, __LINE__, __VA_ARGS__)
+#endif
 static void hold(lv_event_t *e) {
     lv_indev_t *in = lv_indev_active();
     if (in && lv_indev_get_scroll_obj(in))
@@ -2092,8 +2129,8 @@ static bool rows_pickable(void) {
         return false;
     }
 }
-/* An episode's date and where the listener is in it (D68). */
-static void episode_words(int e, char *out, size_t size) {
+/* An episode's date and where the listener is in it (D68); or where the listener is alone. */
+static void episode_words_in(int e, char *out, size_t size, bool dated) {
     EpisodeInfo info;
     out[0] = 0;
     if (!lib->episode_info(e, &info))
@@ -2103,7 +2140,7 @@ static void episode_words(int e, char *out, size_t size) {
     time_t when = (time_t)info.date;
     struct tm t;
     char date[24] = "";
-    if (info.date > 0 && localtime_r(&when, &t))
+    if (dated && info.date > 0 && localtime_r(&when, &t))
         snprintf(date, sizeof(date), "%s %d, %d", T(months[t.tm_mon]), t.tm_mday, t.tm_year + 1900);
     if (info.played)
         snprintf(out, size, T("%s%sPlayed"), date, date[0] ? " · " : "");
@@ -2114,6 +2151,7 @@ static void episode_words(int e, char *out, size_t size) {
     else
         snprintf(out, size, "%s", date);
 }
+static void episode_words(int e, char *out, size_t size) { episode_words_in(e, out, size, true); }
 /* A playlist's count, said here (D163): the library counts it cheaply but writes "%d tracks" in English
  * whatever the number, so one track read "1 tracks", and every language read English. */
 static void playlist_count_words(Item list, char *out, size_t size) {
@@ -3438,6 +3476,7 @@ static int about_heading(lv_obj_t *p, const char *caps, const char *title, int y
 static int own_section(const char *section, const char *caps, const char *title, int y);
 static const char *own_line(const char *key);
 static void section(lv_obj_t *p, const char *s, int y) {
+    ROWS_SECTION(s);
     lv_obj_t *l = label(p, s, 4, y, (428 - WD), tiny, muted);
     lv_point_t size;
     lv_text_get_size(&size, s, tiny, 1, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
@@ -5014,6 +5053,8 @@ static int albums_in_view(int *ids) {
 static void segmented(lv_obj_t *p, int y, const char *left, const char *right, int a, bool right_on) {
     lv_obj_t *track = box(p, 0, y, (432 - WD), 52, raised);
     lv_obj_set_style_radius(track, R_CONTROL, 0);
+    ROWS_TEXT(left, right_on ? "" : "chosen");
+    ROWS_TEXT(right, right_on ? "chosen" : "");
     lv_obj_t *l = button(track, left, 4, 4, 210 - WD / 2, 44, a, 0);
     lv_obj_t *r = button(track, right, 218 - WD / 2, 4, 210 - WD / 2, 44, a, 1);
     lv_obj_t *off = right_on ? l : r;
@@ -5265,7 +5306,7 @@ static void playlist_page(void) {
         lv_obj_t *shuffled = button(body, T("Play shuffled"), 222 - WD / 2, 88, 210 - WD / 2, 56, A_PLAY_SHUFFLED, 0);
         lv_obj_set_style_radius(shuffled, R_CONTROL, 0);
         if (WD > 120) /* a size down at the M1 Plus's 320 (D201) */
-            lv_obj_set_style_text_font(lv_obj_get_child(shuffled, 0), fitting(T("Play shuffled"), normal, small, 210 - WD / 2 - 16), 0);
+            lv_obj_set_style_text_font(lv_obj_get_child(shuffled, 0), fitting(T("Play shuffled"), normal, fitting(T("Play shuffled"), small, tiny, 190 - WD / 2), 190 - WD / 2), 0);
         header_button(heading_box, "...", IC_MORE, (364 - WD), 44, A_CONTEXT, packed(list), false); /* beside Edit */
     }
     rows_build(ROWS_LIST, LIST_PLAYLIST_TRACKS, route.id, 164, A_PLAY, true);
@@ -5566,11 +5607,13 @@ static void book_status(const BookInfo *info, char *out, size_t size) {
 static const char *const BOOK_TABS[4] = {"All", "Authors", "Series", "Finished"};
 /* The book or episode being heard, at the head of its section: its title on
  * up to two lines, then two lines about it. The height it takes. */
+#define CONTINUE_SLIM (230 - WD < 100)
+#define CONTINUE_W (CONTINUE_SLIM ? (432 - WD) - 96 - 16 : (230 - WD))
 static int continue_card(int y, Item item, int a, int v, const char *second, const char *third) {
     /* At the M1 Plus's 320 the words would have 70 px: a smaller cover and no play mark, the whole card being the way to
      * play, and the words the rest of the card (D201). */
-    bool slim = 230 - WD < 100;
-    int wx = slim ? 96 : 120, ww = slim ? (432 - WD) - wx - 16 : (230 - WD);
+    bool slim = CONTINUE_SLIM;
+    int wx = slim ? 96 : 120, ww = CONTINUE_W;
     lv_point_t size;
     lv_text_get_size(&size, item_name(item), bold, 0, 0, ww, LV_TEXT_FLAG_NONE);
     int line_h = lv_font_get_line_height(bold), extra = size.y > line_h ? line_h : 0;
@@ -5586,7 +5629,7 @@ static int continue_card(int y, Item item, int a, int v, const char *second, con
     if (extra)
         two_lines(title, bold);
     label(c, second, wx, 64 + extra, ww, fitting(second, small, tiny, ww), muted);
-    label(c, third, wx, 90 + extra, ww, fitting(third, small, tiny, ww), accent);
+    label(c, third, wx, 90 + extra, ww, fitting_any(third, small, tiny, ww), accent);
     if (slim)
         return y + 144 + extra;
     lv_obj_t *play = box(c, (360 - WD), 36 + extra / 2, 56, 56, ink);
@@ -5976,6 +6019,8 @@ static int episode_continue_card(int y) {
     char show[160], words[160];
     lib->subtitle(item, show, sizeof(show));
     episode_words(e, words, sizeof(words));
+    if (!fitting_any(words, tiny, NULL, CONTINUE_W)) /* what is left of it says more here than its date */
+        episode_words_in(e, words, sizeof(words), false);
     return continue_card(y, item, A_ITEM, packed(item), show, words);
 }
 static void podcasts_page(void) {
@@ -6951,6 +6996,7 @@ static void balance_page(void) {
     card_shape(card);
     find_mark(T("Left and right"), card);
     balance_words(text, sizeof(text), tenths);
+    ROWS_TEXT(T("Left and right"), text);
     label_whole(card, T("Left and right"), 16, 14, SLIDER_NAME_W, small, on ? ink : muted);
     balance_value = label(card, text, (260 - WD), 14, 156, small, muted);
     lv_obj_set_style_text_align(balance_value, LV_TEXT_ALIGN_RIGHT, 0);
@@ -6986,6 +7032,7 @@ static void volume_limit_page(void) {
         }
         int row = 8 + shown++ * 80;
         snprintf(text, sizeof(text), "%d%%", limits[i]);
+        ROWS_TEXT(T(OUTPUT_NAMES[i]), text);
         label_whole(card, T(OUTPUT_NAMES[i]), 16, row + 6, SLIDER_NAME_W, small, on ? ink : muted);
         limit_values[i] = label(card, text, (260 - WD), row + 6, 156, small, muted);
         lv_obj_set_style_text_align(limit_values[i], LV_TEXT_ALIGN_RIGHT, 0);
@@ -7334,6 +7381,7 @@ static void replay_gain_page(void) {
         card_shape(card);
         find_mark(T("Pre-amp"), card);
         preamp_words(text, sizeof(text), tenths);
+        ROWS_TEXT(T("Pre-amp"), text);
         label_whole(card, T("Pre-amp"), 16, 14, SLIDER_NAME_W, small, on ? ink : muted);
         preamp_value = label(card, text, (260 - WD), 14, 156, small, muted);
         lv_obj_set_style_text_align(preamp_value, LV_TEXT_ALIGN_RIGHT, 0);
@@ -7565,7 +7613,8 @@ static void folder_row_name(lv_obj_t *row, const char *name, int w) {
 static void folders_page(void) {
     int level = route.id > 0 && route.id < FOLDER_DEPTH ? route.id : 0;
     const char *at = folder_path[level];
-    label(body, at[0] ? at : T("The folders at the top of the card"), 4, 0, (428 - WD), small, muted);
+    const char *where = at[0] ? at : T("The folders at the top of the card");
+    label(body, where, 4, 0, (428 - WD), fitting(where, small, tiny, (428 - WD)), muted);
     int y = 34;
     if (pick_count) {
         char text[48];
@@ -7801,6 +7850,7 @@ static void separators_page(void) {
         lv_obj_t *tick = quiet(button(card, "", 4, ry, (424 - WD), 64, A_SEPARATOR, SEPARATORS[i].bit));
         lv_obj_set_style_radius(tick, R_CONTROL, 0);
         small_icon(tick, on ? IC_BOX_CHECK : IC_BOX, 16, 20, on ? accent : muted);
+        ROWS_TEXT(SEPARATORS[i].name, on ? "on" : "off");
         lv_font_t *f = fitting_any(SEPARATORS[i].name, normal, small, 350 - WD);
         label_whole(tick, SEPARATORS[i].name, 56, (64 - lv_font_get_line_height(f)) / 2, 350 - WD, f, ink);
     }
@@ -8160,6 +8210,7 @@ static void theme_card(int x, int y, int which) {
         lv_obj_set_style_radius(b, 4, 0);
         lv_obj_set_clickable(b, false);
     }
+    ROWS_TEXT(T(THEME_NAMES[which]), theme_now() == which ? "chosen" : "");
     lv_obj_t *t = label(c, T(THEME_NAMES[which]), 0, 118, 136 - WD / 3,
                         WD > 120 ? fitting(T(THEME_NAMES[which]), small, tiny, 136 - WD / 3) : WD ? small : normal, ink); /* D201 */
     lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
@@ -8490,6 +8541,7 @@ static void clock_settings(void) {
             y = group_end(&g);
         }
         card = clock_card(y);
+        ROWS_TEXT(T("Time zone"), "");
         find_mark(T("Time zone"), card);
         clock_wheel(card, zones, zone, 8, (416 - WD), CLOCK_ZONE);
         g = group(body, y + 164);
@@ -8502,6 +8554,7 @@ static void clock_settings(void) {
     lv_obj_set_style_text_font(lv_obj_get_child(set, 0), f, 0);
     lv_obj_set_height(lv_obj_get_child(set, 0), lv_font_get_line_height(f));
     lv_obj_align(lv_obj_get_child(set, 0), LV_ALIGN_CENTER, 0, 0);
+    ROWS_TEXT(T("Set date and time"), "");
     find_mark(T("Set date and time"), set);
 }
 /* Typing a value (D353): A_PARAM_BAND's values from PARAM_KEYPAD on open the keypad, as the actions enum is full.
@@ -10209,6 +10262,7 @@ static void display_settings(void) {
          A_STATUS_TIME, 0);
     int y = group_end(&g);
     g = group(body, own_section("display/Screen", "SCREEN", "Screen", y));
+    ROWS_TEXT(T("Brightness"), "");
     find_here(T("Brightness"), g.card, 4, g.y, 424 - WD, 64);
     icon_tile(g.card, IC_SUN, 16, g.y + 12);
     int level = oasis_brightness_get ? oasis_brightness_get() : oasis.preview_brightness;
@@ -10869,6 +10923,7 @@ static void pills(lv_obj_t *p, int y, const char *const *names, int count, int c
         }
         int bw = fair ? w : share[i], bx = fair ? 4 + i * (w + 4) : left;
         left += bw + 4;
+        ROWS_TEXT(T(names[i]), i == chosen ? "chosen" : "");
         lv_obj_t *b = button(track, T(names[i]), bx, 4, bw, 44, a, i);
         lv_obj_set_style_radius(b, R_SMALL, 0);
         if (f != normal) {
@@ -14309,11 +14364,12 @@ static void build_screen(bool activate) {
         lv_obj_t *in = quiet(button(body, "", 0, 34, 210 - WD / 2, 52, A_PAGE, PLAYLIST_IMPORT_PAGE));
         lv_obj_set_style_radius(in, R_CONTROL, 0);
         small_icon(in, IC_ARROW_DOWN, 14, 14, accent);
-        label(in, T("Import"), 48, (52 - lv_font_get_line_height(normal)) / 2, POCKET ? 154 - WD / 2 : 150 - WD / 2, normal, accent);
+        int word_x = POCKET ? 40 : 48, word_w = POCKET ? 164 - WD / 2 : 150 - WD / 2;
+        label_whole(in, T("Import"), word_x, (52 - lv_font_get_line_height(normal)) / 2, word_w, normal, accent);
         lv_obj_t *out = quiet(button(body, "", 222 - WD / 2, 34, 210 - WD / 2, 52, A_PLAYLISTS_EXPORT, 0));
         lv_obj_set_style_radius(out, R_CONTROL, 0);
         small_icon(out, IC_UPLOAD, 14, 14, accent);
-        label(out, T("Export"), 48, (52 - lv_font_get_line_height(normal)) / 2, POCKET ? 154 - WD / 2 : 150 - WD / 2, normal, accent);
+        label_whole(out, T("Export"), word_x, (52 - lv_font_get_line_height(normal)) / 2, word_w, normal, accent);
         rows_build(ROWS_LIST, LIST_PLAYLISTS, -1, 98, A_ITEM, false);
         if (!rows.count)
             wrapped(label(body, T("No playlists yet. Hold any track or album to start one."), 4, 104, (428 - WD), normal, muted));
@@ -23426,6 +23482,53 @@ static void online_sheets_here(void (*capture)(const char *), const char *prefix
     oasis_wifi = kept_wifi;
     render();
 }
+/* Every page that applies to a player, and every sheet: the passes below and the variations (variation_checks.inc). */
+static const struct {
+    const char *name;
+    int page, id;
+} PASS_PAGES[] = {
+    {"home", HOME, -1}, {"music", MUSIC, -1}, {"albums", ALBUMS, -1}, {"artists", ARTISTS, -1}, {"album", ALBUM, 0},
+    {"playlists", PLAYLISTS, -1}, {"playlist", PLAYLIST, -2}, {"tracks", TRACKS, -1}, {"favorites", FAVORITES, -1},
+    {"player", PLAYER, -1}, {"queue", QUEUE, -1}, {"settings", SETTINGS, -1}, {"custom-home", CUSTOM_HOME, -1},
+    {"custom-music", CUSTOM_MUSIC, -1}, {"name-playlist", NAME_PLAYLIST, -1},
+    {"set-display", SET_DISPLAY, -1}, {"set-clock", SET_CLOCK, -1},
+    {"set-quick", SET_QUICK, -1}, {"eq", SOUND_PAGE, SOUND_EQ}, {"mseb", SOUND_PAGE, SOUND_MSEB},
+    {"peq", SOUND_PAGE, SOUND_PARAM}, {"eq-presets", SOUND_PRESETS, SOUND_EQ}, {"mseb-presets", SOUND_PRESETS, SOUND_MSEB},
+    {"peq-presets", SOUND_PRESETS, SOUND_PARAM}, {"band", BAND_PAGE, 0}, {"peq-value", PARAM_VALUE_PAGE, PARAM_ROW_GAIN}, {"mseb-value", PARAM_VALUE_PAGE, SOUND_TYPING + SOUND_MSEB * SOUND_BANDS + 5}, {"lyrics", LYRICS, -1}, {"files", FILES, 0},
+    {"set-controls", SET_CONTROLS, -1}, {"set-about", SET_ABOUT, -1}, {"set-licenses", SET_LICENSES, -1},
+    {"fn-choice", FN_CHOICE, 0}, {"playlist-order", PLAYLIST_ORDER_PAGE, -1},
+    {"reorder-playlists", REORDER_PLAYLISTS, -1}, {"screen-off", SCREEN_OFF_PAGE, -1}, {"search", SEARCH, -1},
+    {"set-power", SET_POWER, -1}, {"set-dac", SET_DAC, -1}, {"library", LIBRARY_PAGE, -1}, {"folders", FOLDERS_PAGE, 0},
+    {"scan-list", SCAN_LIST_PAGE, -1}, {"language", LANGUAGE_PAGE, -1}, {"saver", SAVER_PAGE, -1}, {"logo", LOGO_PAGE, -1},
+    {"double", DOUBLE_PAGE, -1}, {"keyboard", KEYBOARD_PAGE, -1}, {"organize", ORGANIZE_PAGE, -1},
+    {"separators", SEPARATORS_PAGE, 0}, {"separators-genres", SEPARATORS_PAGE, 1}, {"unsplit", UNSPLIT_PAGE, -1},
+    {"all-artists", ALL_ARTISTS, -1}, {"genres", GENRES, -1}, {"genre", GENRE, 0}, {"most-played", MOST_PLAYED, -1},
+    {"history", HISTORY, -1}, {"recently-added", RECENTLY_ADDED, -1}, {"track-details", TRACK_DETAILS, 0}, {"balance", BALANCE_PAGE, -1},
+    {"volume-limit", VOLUME_LIMIT_PAGE, -1}, {"replay-gain", REPLAY_GAIN_PAGE, -1}, {"backup", BACKUP_PAGE, -1},
+    {"playlist-import", PLAYLIST_IMPORT_PAGE, -1}, {"audiobooks", AUDIOBOOKS, 0}, {"audiobooks-authors", AUDIOBOOKS, 1},
+    {"audiobooks-series", AUDIOBOOKS, 2}, {"audiobooks-finished", AUDIOBOOKS, 3}, {"book", BOOK, 0},
+    {"podcasts", PODCASTS, 0}, {"podcasts-latest", PODCASTS, 1}, {"show", SHOW, 0}, {"wifi", WIFI_PAGE, -1},
+    {"wifi-network", WIFI_NETWORK, -1}, {"bluetooth", BT_PAGE, -1}, {"bt-device", BT_DEVICE, 0},
+    {"bt-receiver", BT_RECEIVER, -1}, {"airplay", SERVICE_PAGE, SERVICE_AIRPLAY}, {"transfer", SERVICE_PAGE, SERVICE_TRANSFER},
+    {"dlna", SERVICE_PAGE, SERVICE_DLNA}, {"dac", CONVERTER_PAGE, -1}, {"signal-path", SIGNAL_PATH, -1},
+    {"statistics", STATS_PAGE, -1}, {"duplicates", DUPLICATES_PAGE, -1},
+    {"set-clock-auto", SET_CLOCK, 1}, {"set-clock-place", SET_CLOCK, 2}, {"clock-place", CLOCK_PLACE_PAGE, -1},
+    {"set-output", SET_PAGE, SP_OUTPUT}, {"set-equalizers", SET_PAGE, SP_EQUALIZERS}, {"set-volume", SET_PAGE, SP_VOLUME},
+    {"set-playing", SET_PAGE, SP_PLAYING}, {"set-speech", SET_PAGE, SP_SPEECH}, {"set-nowplaying", SET_PAGE, SP_NOW_PLAYING},
+    {"set-music-page", SET_PAGE, SP_MUSIC_PAGE}, {"set-browsing", SET_PAGE, SP_BROWSING}, {"set-albums", SET_PAGE, SP_ALBUMS},
+    {"set-artists", SET_PAGE, SP_ARTISTS}, {"set-sleeves", SET_PAGE, SP_SLEEVES}, {"set-sync", SET_PAGE, SP_SYNC},
+    {"set-receiver", SET_PAGE, SP_RECEIVER}, {"set-usb", SET_PAGE, SP_USB}, {"set-card", SET_PAGE, SP_CARD},
+};
+static const struct {
+    const char *name;
+    int modal;
+} PASS_SHEETS[] = {{"shade", SHADE},           {"context", CONTEXT},         {"queue-context", QUEUE_CONTEXT},
+              {"playlist-picker", PLAYLIST_PICKER}, {"add-pin", ADD_PIN}, {"clear-queue", CLEAR_QUEUE},
+              {"delete-playlist", DELETE_PLAYLIST}, {"scan-ask", SCAN_ASK}, {"clear-ask", CLEAR_ASK},
+              {"card-ask", CARD_ASK},     {"power-ask", POWER_ASK},     {"update-ask", UPDATE_ASK},
+              {"reset-ask", RESET_ASK},   {"rg-all-ask", RG_ALL_ASK},   {"backup-ask", BACKUP_ASK},
+              {"format-ask", FORMAT_ASK}, {"format-sure", FORMAT_SURE},
+              {"check-ask", CHECK_ASK},   {"check-result", CHECK_RESULT}, {"check-read-only", CHECK_READ_ONLY}};
 /* A pass over a smaller screen (on the PC): every page that applies to the player and every sheet, the top of each and
  * its end where it runs on, with anything past the right edge or the foot and each label cut short; then the words
  * check (D66) at its width, in both sizes of type. The AP80 Pro Max's at 360x640 (OASIS_AP80_PASS=1, D184), the
@@ -23435,52 +23538,6 @@ static void online_sheets_here(void (*capture)(const char *), const char *prefix
 static void screen_pass(const char *env, const char *prefix, const char *tag, void (*capture)(const char *)) {
     if (!getenv(env))
         return;
-    static const struct {
-        const char *name;
-        int page, id;
-    } PAGES[] = {
-        {"home", HOME, -1}, {"music", MUSIC, -1}, {"albums", ALBUMS, -1}, {"artists", ARTISTS, -1}, {"album", ALBUM, 0},
-        {"playlists", PLAYLISTS, -1}, {"playlist", PLAYLIST, -2}, {"tracks", TRACKS, -1}, {"favorites", FAVORITES, -1},
-        {"player", PLAYER, -1}, {"queue", QUEUE, -1}, {"settings", SETTINGS, -1}, {"custom-home", CUSTOM_HOME, -1},
-        {"custom-music", CUSTOM_MUSIC, -1}, {"name-playlist", NAME_PLAYLIST, -1},
-        {"set-display", SET_DISPLAY, -1}, {"set-clock", SET_CLOCK, -1},
-        {"set-quick", SET_QUICK, -1}, {"eq", SOUND_PAGE, SOUND_EQ}, {"mseb", SOUND_PAGE, SOUND_MSEB},
-        {"peq", SOUND_PAGE, SOUND_PARAM}, {"eq-presets", SOUND_PRESETS, SOUND_EQ}, {"mseb-presets", SOUND_PRESETS, SOUND_MSEB},
-        {"peq-presets", SOUND_PRESETS, SOUND_PARAM}, {"band", BAND_PAGE, 0}, {"peq-value", PARAM_VALUE_PAGE, PARAM_ROW_GAIN}, {"mseb-value", PARAM_VALUE_PAGE, SOUND_TYPING + SOUND_MSEB * SOUND_BANDS + 5}, {"lyrics", LYRICS, -1}, {"files", FILES, 0},
-        {"set-controls", SET_CONTROLS, -1}, {"set-about", SET_ABOUT, -1}, {"set-licenses", SET_LICENSES, -1},
-        {"fn-choice", FN_CHOICE, 0}, {"playlist-order", PLAYLIST_ORDER_PAGE, -1},
-        {"reorder-playlists", REORDER_PLAYLISTS, -1}, {"screen-off", SCREEN_OFF_PAGE, -1}, {"search", SEARCH, -1},
-        {"set-power", SET_POWER, -1}, {"set-dac", SET_DAC, -1}, {"library", LIBRARY_PAGE, -1}, {"folders", FOLDERS_PAGE, 0},
-        {"scan-list", SCAN_LIST_PAGE, -1}, {"language", LANGUAGE_PAGE, -1}, {"saver", SAVER_PAGE, -1}, {"logo", LOGO_PAGE, -1},
-        {"double", DOUBLE_PAGE, -1}, {"keyboard", KEYBOARD_PAGE, -1}, {"organize", ORGANIZE_PAGE, -1},
-        {"separators", SEPARATORS_PAGE, 0}, {"separators-genres", SEPARATORS_PAGE, 1}, {"unsplit", UNSPLIT_PAGE, -1},
-        {"all-artists", ALL_ARTISTS, -1}, {"genres", GENRES, -1}, {"genre", GENRE, 0}, {"most-played", MOST_PLAYED, -1},
-        {"history", HISTORY, -1}, {"recently-added", RECENTLY_ADDED, -1}, {"track-details", TRACK_DETAILS, 0}, {"balance", BALANCE_PAGE, -1},
-        {"volume-limit", VOLUME_LIMIT_PAGE, -1}, {"replay-gain", REPLAY_GAIN_PAGE, -1}, {"backup", BACKUP_PAGE, -1},
-        {"playlist-import", PLAYLIST_IMPORT_PAGE, -1}, {"audiobooks", AUDIOBOOKS, 0}, {"audiobooks-authors", AUDIOBOOKS, 1},
-        {"audiobooks-series", AUDIOBOOKS, 2}, {"audiobooks-finished", AUDIOBOOKS, 3}, {"book", BOOK, 0},
-        {"podcasts", PODCASTS, 0}, {"podcasts-latest", PODCASTS, 1}, {"show", SHOW, 0}, {"wifi", WIFI_PAGE, -1},
-        {"wifi-network", WIFI_NETWORK, -1}, {"bluetooth", BT_PAGE, -1}, {"bt-device", BT_DEVICE, 0},
-        {"bt-receiver", BT_RECEIVER, -1}, {"airplay", SERVICE_PAGE, SERVICE_AIRPLAY}, {"transfer", SERVICE_PAGE, SERVICE_TRANSFER},
-        {"dlna", SERVICE_PAGE, SERVICE_DLNA}, {"dac", CONVERTER_PAGE, -1}, {"signal-path", SIGNAL_PATH, -1},
-        {"statistics", STATS_PAGE, -1}, {"duplicates", DUPLICATES_PAGE, -1},
-        {"set-clock-auto", SET_CLOCK, 1}, {"set-clock-place", SET_CLOCK, 2}, {"clock-place", CLOCK_PLACE_PAGE, -1},
-        {"set-output", SET_PAGE, SP_OUTPUT}, {"set-equalizers", SET_PAGE, SP_EQUALIZERS}, {"set-volume", SET_PAGE, SP_VOLUME},
-        {"set-playing", SET_PAGE, SP_PLAYING}, {"set-speech", SET_PAGE, SP_SPEECH}, {"set-nowplaying", SET_PAGE, SP_NOW_PLAYING},
-        {"set-music-page", SET_PAGE, SP_MUSIC_PAGE}, {"set-browsing", SET_PAGE, SP_BROWSING}, {"set-albums", SET_PAGE, SP_ALBUMS},
-        {"set-artists", SET_PAGE, SP_ARTISTS}, {"set-sleeves", SET_PAGE, SP_SLEEVES}, {"set-sync", SET_PAGE, SP_SYNC},
-        {"set-receiver", SET_PAGE, SP_RECEIVER}, {"set-usb", SET_PAGE, SP_USB}, {"set-card", SET_PAGE, SP_CARD},
-    };
-    static const struct {
-        const char *name;
-        int modal;
-    } SHEETS[] = {{"shade", SHADE},           {"context", CONTEXT},         {"queue-context", QUEUE_CONTEXT},
-                  {"playlist-picker", PLAYLIST_PICKER}, {"add-pin", ADD_PIN}, {"clear-queue", CLEAR_QUEUE},
-                  {"delete-playlist", DELETE_PLAYLIST}, {"scan-ask", SCAN_ASK}, {"clear-ask", CLEAR_ASK},
-                  {"card-ask", CARD_ASK},     {"power-ask", POWER_ASK},     {"update-ask", UPDATE_ASK},
-                  {"reset-ask", RESET_ASK},   {"rg-all-ask", RG_ALL_ASK},   {"backup-ask", BACKUP_ASK},
-                  {"format-ask", FORMAT_ASK}, {"format-sure", FORMAT_SURE},
-                  {"check-ask", CHECK_ASK},   {"check-result", CHECK_RESULT}, {"check-read-only", CHECK_READ_ONLY}};
     format_view = TEST_FORMAT_CARD; /* D292: every line it can say */
     format_view.own_oasis = true;   /* D333: the longer of its two about Oasis on the card */
     format_pick = CARD_FS_EXFAT;
@@ -23508,60 +23565,60 @@ static void screen_pass(const char *env, const char *prefix, const char *tag, vo
     demo_as_ap80 = as_ap80;
     char name[96];
     int shot = 0, over_all = 0, cut_all = 0, low_all = 0;
-    for (size_t i = 0; i < sizeof(PAGES) / sizeof(PAGES[0]); i++) {
-        if (PAGES[i].page == LOGO_PAGE && oasis_device()->no_boot_logo) { /* not a page of this player's (D252); its number kept */
+    for (size_t i = 0; i < sizeof(PASS_PAGES) / sizeof(PASS_PAGES[0]); i++) {
+        if (PASS_PAGES[i].page == LOGO_PAGE && oasis_device()->no_boot_logo) { /* not a page of this player's (D252); its number kept */
             shot++;
             continue;
         }
         depth = 1;
         history[0] = (Route){HOME, -1, 0, 0, 0};
-        int id = PAGES[i].id == -2 ? lib->at(LIST_PLAYLISTS, -1, 0) : PAGES[i].id;
+        int id = PASS_PAGES[i].id == -2 ? lib->at(LIST_PLAYLISTS, -1, 0) : PASS_PAGES[i].id;
         test_clock_auto = (OasisClockAuto){id == 1, "America/Argentina/Buenos_Aires"}; /* D393: set-clock-auto */
         test_clock = kept_test_clock;
-        if (PAGES[i].page == CLOCK_PLACE_PAGE || (PAGES[i].page == SET_CLOCK && id == 2)) /* D410 */
+        if (PASS_PAGES[i].page == CLOCK_PLACE_PAGE || (PASS_PAGES[i].page == SET_CLOCK && id == 2)) /* D410 */
             test_clock_place("America/New_York", "New York");
         clock_draft_live = false;
-        route = (Route){PAGES[i].page, id, 0, 0, 0};
+        route = (Route){PASS_PAGES[i].page, id, 0, 0, 0};
         modal = NONE;
         drop_open = DROP_NONE;
         render();
         oasis_update(38);
         lv_refr_now(NULL);
-        snprintf(name, sizeof(name), "%s-%03d-%s.ppm", prefix, shot++, PAGES[i].name);
+        snprintf(name, sizeof(name), "%s-%03d-%s.ppm", prefix, shot++, PASS_PAGES[i].name);
         capture(name);
         lv_obj_update_layout(lv_screen_active());
         int over = narrow_overflow_in(lv_screen_active(), name, 0) + narrow_overflow_in(lv_layer_top(), name, 0);
         int low = low_overflow(name);
-        int cut = cut_labels(root, PAGES[i].name);
+        int cut = cut_labels(root, PASS_PAGES[i].name);
         lv_obj_update_layout(body);
         if (lv_obj_get_scroll_bottom(body) > 24) {
             lv_obj_scroll_to_y(body, LV_COORD_MAX, LV_ANIM_OFF);
             oasis_update(38);
             lv_refr_now(NULL);
-            snprintf(name, sizeof(name), "%s-%03d-%s-end.ppm", prefix, shot++, PAGES[i].name);
+            snprintf(name, sizeof(name), "%s-%03d-%s-end.ppm", prefix, shot++, PASS_PAGES[i].name);
             capture(name);
         }
-        printf("OASIS_%s %s over=%d low=%d cut=%d\n", tag, PAGES[i].name, over, low, cut);
+        printf("OASIS_%s %s over=%d low=%d cut=%d\n", tag, PASS_PAGES[i].name, over, low, cut);
         over_all += over;
         low_all += low;
         cut_all += cut;
     }
-    for (size_t i = 0; i < sizeof(SHEETS) / sizeof(SHEETS[0]); i++) {
+    for (size_t i = 0; i < sizeof(PASS_SHEETS) / sizeof(PASS_SHEETS[0]); i++) {
         depth = 0;
         route = (Route){HOME, -1, 0, 0, 0};
         drop_open = DROP_NONE;
         context = (Item){ITEM_TRACK, 0};
-        modal = SHEETS[i].modal;
+        modal = PASS_SHEETS[i].modal;
         render();
         oasis_update(38);
         lv_refr_now(NULL);
-        snprintf(name, sizeof(name), "%s-%03d-sheet-%s.ppm", prefix, shot++, SHEETS[i].name);
+        snprintf(name, sizeof(name), "%s-%03d-sheet-%s.ppm", prefix, shot++, PASS_SHEETS[i].name);
         capture(name);
         lv_obj_update_layout(lv_screen_active());
         int over = narrow_overflow_in(lv_screen_active(), name, 0) + narrow_overflow_in(lv_layer_top(), name, 0);
         int low = low_overflow(name);
-        int cut = sheet ? cut_labels(sheet, SHEETS[i].name) : 0;
-        printf("OASIS_%s sheet-%s over=%d low=%d cut=%d\n", tag, SHEETS[i].name, over, low, cut);
+        int cut = sheet ? cut_labels(sheet, PASS_SHEETS[i].name) : 0;
+        printf("OASIS_%s sheet-%s over=%d low=%d cut=%d\n", tag, PASS_SHEETS[i].name, over, low, cut);
         over_all += over;
         low_all += low;
         cut_all += cut;
@@ -35133,6 +35190,10 @@ void oasis_backend_test(void (*capture)(const char *), void (*service)(void)) {
     printf("OASIS_BACKEND_OK albums=%d tracks=%d covers_waiting=0 ms=%llu\n", albums, tracks_all,
            (unsigned long long)((perf_us() - begin) / 1000));
 }
+#ifndef OASIS_SONIX
+#include "settings_list.inc"
+#endif
+
 /* Files' rows for OASIS_CHECK_COVERS (lib_sonix.c): each folder of the made-up card's Music, and the folders in one, the
  * folder's own row first and then its songs', by the page's rule and from the card's cache alone, as the page asks. */
 #if defined(OASIS_SONIX) && !defined(__mips__)

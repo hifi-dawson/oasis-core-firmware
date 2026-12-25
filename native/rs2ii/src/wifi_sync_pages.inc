@@ -390,6 +390,7 @@ static void wifisync_page(void) {
     if (wifisync_on() && s.running && ws_list_count && !s.syncing) {
         lv_obj_t *now = button(body, s.want[0] ? T("Asked: waiting for a computer") : T("Sync now"), 0, y, (432 - WD), 56,
                                A_SERVICE_PAGE, WS_NOW);
+        ROWS_TEXT(T("Sync now"), "");
         find_mark(T("Sync now"), now);
         if (s.want[0])
             lv_obj_add_state(now, LV_STATE_DISABLED);

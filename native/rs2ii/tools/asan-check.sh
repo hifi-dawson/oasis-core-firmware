@@ -41,6 +41,17 @@ for l in en cs de es fr it ja nl pl pt ru zh; do
   grep -q "^OASIS_SETTINGS_FIT .* 0 cut" "$OUT/run-$l/run.log" && grep -q "^OASIS_PARITY_OK" "$OUT/run-$l/run.log" ||
     { echo "Settings in $l:"; grep -E "^OASIS_(CUT|NARROW|LOW)|Assertion|ERROR: Addr" "$OUT/run-$l/run.log" | head -20; rc=1; }
 done
+# Each player's pages, sheets and services in every combination of Larger controls, Larger text and Immersive, side by
+# side: none of Oasis's words cut, nothing past an edge or out of its card (D482).
+for p in rs2ii r1 r3proii ap80promax m1plus f28 v1; do
+  mkdir -p "$OUT/run-$p" && cp -r "$HERE/package/fonts" "$HERE/package/art" "$OUT/run-$p/"
+  (cd "$OUT/run-$p" && OASIS_PARITY_ONLY=variations OASIS_VARIATIONS=$p ASAN_OPTIONS=detect_leaks=0 timeout 300 "$OUT/oasis-asan" --offscreen-test > run.log 2>&1) &
+done
+wait
+for p in rs2ii r1 r3proii ap80promax m1plus f28 v1; do
+  grep -q "^OASIS_VARIATIONS .* 0 faults" "$OUT/run-$p/run.log" && grep -q "^OASIS_PARITY_OK" "$OUT/run-$p/run.log" ||
+    { echo "Variations on $p:"; grep -E "^OASIS_VARIATION_|Assertion|ERROR: Addr" "$OUT/run-$p/run.log" | head -40; rc=1; }
+done
 # flow.c on its own (D190): the row's shape, taps, ends, reflections and throws.
 gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/flow-test.c" "$HERE/src/flow.c" -lm \
   -o "$OUT/flow-test" && "$OUT/flow-test" "$HERE/package/art" > "$OUT/flow-test.log" 2>&1 || { cat "$OUT/flow-test.log"; rc=1; }
@@ -345,7 +356,7 @@ gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,u
 # the M1 Plus's run-oasis.sh, falling back after failed starts; and no release built without the production key.
 gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -DOASIS_SONIX -DOASIS_UPDATE_TEST -I "$HERE/src" \
   -I "$HERE/vendor/monocypher" "$HERE/tools/update-test.c" "$HERE/src/update.c" "$HERE/vendor/monocypher/monocypher.c" \
-  "$HERE/vendor/monocypher/monocypher-ed25519.c" -Wl,--wrap=fread -o "$OUT/update-test" && rm -rf "$OUT/update" &&
+  "$HERE/vendor/monocypher/monocypher-ed25519.c" -Wl,--wrap=fread,--wrap=open,--wrap=write,--wrap=fsync,--wrap=close,--wrap=rename -o "$OUT/update-test" && rm -rf "$OUT/update" &&
   "$OUT/update-test" "$OUT/update" "$HERE/tools/update_file.py" > "$OUT/update-test.log" 2>&1 || { cat "$OUT/update-test.log"; rc=1; }
 grep -E "^note|OASIS_UPDATE_TEST" "$OUT/update-test.log"
 # The firmware's feed, made and signed on the PC (D330, Task 4): what it says, what it refuses, and withdrawing a
@@ -452,6 +463,18 @@ if grep -q LIBRARY_HAS_SECOND_ROOT "$SONIX/src/system/library/library.h"; then
   tail -1 "$OUT/second-card-test.log"
 else
   echo "second-card-test: skipped, $SONIX scans one card (D411)"
+fi
+# Wi-Fi transfer's server without its 30 seconds, and what cut-off uploads leave on the card (D480): a made-up program and
+# SonixOS's own lifted, ones that are not quite it refused, and which names at the card's root go.
+if [ -f "$SONIX/src/system/net/transferserver.c" ]; then
+  gcc -std=gnu11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-format-truncation -fsanitize=address,undefined -I "$SONIX" \
+    "$HERE/tools/transfer-server-test.c" "$SONIX/src/system/net/transferserver.c" -o "$OUT/transfer-server-test" &&
+    rm -rf "$OUT/transfer-server" && "$OUT/transfer-server-test" "$OUT/transfer-server" \
+      "$SONIX"/../sonix-packer/assets/{R1,R3PII,RS2II}/usr/bin/thttpd > "$OUT/transfer-server-test.log" 2>&1 ||
+    { cat "$OUT/transfer-server-test.log"; rc=1; }
+  tail -1 "$OUT/transfer-server-test.log"
+else
+  echo "transfer-server-test: skipped, $SONIX runs the firmware's server as it is (D480)"
 fi
 # Music picked on the player, the files on the card (D327): what is chosen and what is on the card read, the picks file
 # written and taken in by a computer written as sync-spec's README has it, with the picks-* cases' inputs.

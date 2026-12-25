@@ -46,6 +46,8 @@ Where a numbered decision already says it, it is linked rather than repeated. De
 
 **Look at the screen before each tap sent from the PC.** A tap lands on whatever is showing, and a blind nudge once flipped one of the user's settings. Do not send taps while the user is at the player: a touch that is not in the list sent is theirs.
 
+**A page is tested in every variation (2026-12-25).** "When we do UI testing, we need to test all variations (larger controls off/on, larger text off/on, immersive off/on, combinations of these enabled, etc)." `asan-check.sh` does so for every player (D482), and the pictures of a changed page are looked at.
+
 **Every new binary passes its own checks before it is run on a screen.** The offscreen checks of the exact binary, then `session.py check` on the player it is for ([AGENTS.md](../AGENTS.md), [Build and test](BUILD-AND-TEST.md)).
 
 ## How the repositories are kept
@@ -55,6 +57,8 @@ Where a numbered decision already says it, it is linked rather than repeated. De
 **Sonix changes go only to the private `the Sonix fork`.** Branches of Sonix made for Oasis (`album-orders`, `ap80-es9219`, `m1plus-oasis` and the rest) are pushed to `the Sonix fork`, never to Sonix's upstream. Nothing of Oasis's goes to the public `sonixos-rs2ii`.
 
 **Evidence is cleaned before it is committed.** Logs from a player alone can carry the player's network address, the headphones' Bluetooth address (in colon and underscore forms), the network's name and an ADB serial made from the Wi-Fi address: each is redacted before a commit. Diffs are scanned for network names, keys, addresses and serial numbers before a push.
+
+**The checks' old screens are kept in Git's history, not in the tree (2026-12-25).** 42,852 pictures in 407 sets made every checkout 1.1 GB larger, and nothing reads them: the image makers and `session.py` read the checks' JSON reports, which stay. The newest set stays too, as `tools/f28remote.sh page` compares with it. The old ones are in every commit up to 70689cea.
 
 **Commits and pushes at the user's word.** Branches are pushed and pull requests opened or merged when the user says so; merged branches are kept, not deleted.
 

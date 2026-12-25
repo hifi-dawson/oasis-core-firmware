@@ -13,6 +13,10 @@
 # Oasis ends, the launcher goes on as on any boot: Sonix where oasis/sonix/enable is, else the stock player. Under L3,
 # Play held while the player powers on starts the stock player alone, Oasis not at all.
 #
+# Not while Check card repairs the card (D478): Oasis ended then leaves its checker writing to a card that the next
+# player mounts under it. Play held is not counted until the repair has ended, and Oasis told to end is not stopped
+# under one. The power key held is the way out of a repair that never ends.
+#
 # ADB for the length of the run (D206), where oasis-core/ has an adbd: the gadget Sonix's device/adb.c builds on the
 # HiBys (Google's 18d1:d002, the PC's ADB driver already knows it), serial m1plus, FunctionFS at /dev/usb-ffs/adb.
 # Whatever gadget had the port is unbound for it and bound again at the end, ADB taken down first in the order
@@ -43,10 +47,28 @@ RUNNING=/tmp/oasis-running
 AGAIN=/tmp/oasis-again
 UPDATED=/tmp/oasis-updated
 HELD=/tmp/oasis-play-held
+REPAIR=/usr/data/oasis/card-repair
 GADGETS=/sys/kernel/config/usb_gadget
 ADBG=$GADGETS/adb_demo
 FFS=/dev/usb-ffs/adb
 BEFORE=/tmp/oasis-gadget-before
+
+# A repair of the card under way: Check card's marker (session.c's CHECK_MARKER, "cid fs when pid start") with its
+# checker running, which is the program run with --card-check, as session.c itself tells one (card_check_marker_live).
+# With no checker yet, the marker is under a minute old: written, the card is unmounted and the checker started at
+# once. A marker left by a repair cut short, or kept for another card, is not a repair under way.
+repairing() {
+	[ -f $REPAIR ] || return 1
+	when= pid=
+	read -r cid fs when pid start < $REPAIR 2> /dev/null
+	case "$when$pid" in '' | *[!0-9]*) return 1 ;; esac
+	if [ "$pid" -gt 0 ]; then
+		tr '\000' '\n' < /proc/$pid/cmdline 2> /dev/null | grep -qx -e --card-check
+	else
+		age=$(($(date +%s) - when))
+		[ $age -gt -60 ] && [ $age -lt 60 ]
+	fi
+}
 
 adb_up() {
 	[ -f $H/adbd ] || return 0
@@ -239,19 +261,36 @@ touch $RUNNING
 	done
 ) &
 (
-	# Counted only once the key has been seen up: a pin that read 0 at rest would otherwise end every run.
+	# Counted only once the key has been seen up: a pin that read 0 at rest would otherwise end every run. Not counted
+	# while the card is repaired (D478): the five seconds start again once the repair has ended.
 	held=0
 	armed=0
+	waits=0
 	while [ -f $RUNNING ]; do
 		v=$(cmd_gpio get_value PB02 2> /dev/null | tail -1)
 		[ "$v" = "1" ] && [ $armed = 0 ] && armed=1 && echo "OASIS_RUN the Play key reads up"
-		if [ $armed = 1 ] && [ "$v" = "0" ]; then held=$((held + 1)); else held=0; fi
+		if [ $armed = 1 ] && [ "$v" = "0" ]; then
+			if repairing; then
+				[ $waits = 0 ] && waits=1 && echo "OASIS_RUN $(date) Play held while the card is repaired: not counted until it ends"
+				held=0
+			else
+				held=$((held + 1))
+			fi
+		else
+			held=0
+			waits=0
+		fi
 		if [ $held -ge 10 ]; then
 			echo "OASIS_RUN $(date) Play held for five seconds: Oasis ended"
 			touch $HELD
 			p=$(pidof oasis-ui)
 			[ -n "$p" ] && kill -TERM $p
 			sleep 8
+			# One that began a repair before it had gone is left to end it.
+			while [ -f $RUNNING ] && repairing; do
+				[ $waits = 0 ] && waits=1 && echo "OASIS_RUN $(date) Oasis is repairing the card: not stopped until it ends"
+				sleep 1
+			done
 			p=$(pidof oasis-ui)
 			[ -n "$p" ] && kill -KILL $p
 			break

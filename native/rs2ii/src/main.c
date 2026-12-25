@@ -338,7 +338,15 @@ int main(int argc, char **argv) {
     bool info = argc == 2 && !strcmp(argv[1], "--touch-info"),
          offscreen = argc == 2 && !strcmp(argv[1], "--offscreen-test");
     bool live = argc == 3 && !strcmp(argv[1], "--interactive");
-    bool session = false, alone = false, backend = false, splash_only = false;
+    bool session = false, alone = false, backend = false, splash_only = false, list = false;
+#ifndef OASIS_SONIX
+    /* Every Settings row of one player, for the guides (settings_list.inc): its key, and the file the rows go to. */
+    list = argc == 4 && !strcmp(argv[1], "--settings-list");
+    if (list && !oasis_settings_player(argv[2])) {
+        fprintf(stderr, "No player %s in the settings list\n", argv[2]);
+        return 64;
+    }
+#endif
 #ifdef OASIS_SONIX
     alone = argc == 2 && !strcmp(argv[1], "--standalone"); /* no SonixOS behind it (D70) */
     session = alone || (argc == 3 && !strcmp(argv[1], "--session"));
@@ -347,11 +355,13 @@ int main(int argc, char **argv) {
     backend |= splash_only;
     live |= session;
 #endif
-    if (!info && !offscreen && !live && !backend) {
+    if (!info && !offscreen && !live && !backend && !list) {
         fputs("Use --abi-check, --self-test, --touch-info, --offscreen-test, --interactive "
               "STOCK_PID"
 #ifdef OASIS_SONIX
               ", --splash-test, --backend-check, --standalone, or --session STOCK_PID"
+#else
+              ", or --settings-list PLAYER OUT"
 #endif
               "\n",
               stderr);
@@ -525,6 +535,17 @@ int main(int argc, char **argv) {
     int rc = 0;
     if (offscreen) {
         oasis_offscreen_test(capture);
+#ifndef OASIS_SONIX
+    } else if (list) {
+        FILE *out = fopen(argv[3], "w");
+        if (!out) {
+            fprintf(stderr, "Cannot write the settings list to %s\n", argv[3]);
+            return 73;
+        }
+        rc = oasis_settings_list(out) ? 0 : 1;
+        if (fclose(out))
+            rc = 1;
+#endif
     } else {
         int dupfd = dup(fd);
         assert(dupfd >= 0);

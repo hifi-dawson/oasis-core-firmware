@@ -1380,6 +1380,7 @@ static void genre_held(void (*capture)(const char *)) {
     puts("OASIS_GENRE_HELD_OK");
 }
 #include "settings_checks.inc"
+#include "variation_checks.inc"
 static const struct {
     const char *name;
     void (*check)(void (*capture)(const char *));
@@ -1398,6 +1399,7 @@ static const struct {
     {"genre", genre_held},
     {"restore", restore_said},
     {"settings", settings_checks},
+    {"variations", variation_checks},
 };
 /* All of them, or with OASIS_PARITY_ONLY the ones it names. */
 static void parity_checks(void (*capture)(const char *)) {

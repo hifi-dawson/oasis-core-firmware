@@ -33,6 +33,7 @@ static int about_heading(lv_obj_t *p, const char *caps, const char *title, int y
     if (n > 0 && y < over)
         y = over;
     const char *words = T(caps);
+    ROWS_SECTION(words);
     int room = 432 - WD - 4 - (n > 0 ? 6 + 20 + 6 : 0), space = 1, line_h = lv_font_get_line_height(tiny), lines = 1;
     lv_point_t size;
     lv_text_get_size(&size, words, tiny, 1, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);

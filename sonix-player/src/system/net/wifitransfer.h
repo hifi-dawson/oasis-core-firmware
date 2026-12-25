@@ -10,7 +10,8 @@
 // This is the stock player's own feature, done the stock player's way. The
 // firmware ships all of it -- there is nothing to write here beyond driving it:
 //
-//   /usr/bin/thttpd          thttpd 2.27, the web server
+//   /usr/bin/thttpd          thttpd 2.27, the web server (2.29 in SonixOS,
+//                            run without its time limit: transferserver.h)
 //   /usr/share/web           the page, its assets, and six CGI programs
 //                            (list, upload, download, create, move, delete)
 //   /usr/bin/udp_server      a UDP beacon on the same port, which is how
@@ -48,6 +49,13 @@ bool wifitransfer_available(void);
 // colour baked in. Left unset, the template keeps its own blue.
 void wifitransfer_set_accent(uint32_t rgb);
 
+// Where the card is mounted, for an interface that mounts it itself, as Oasis
+// Core does: uploads that were cut off are removed from there as the server
+// starts and stops. Set it before switching the server on. Unset, it is where
+// Sonix's own storage code mounted the card.
+#define WIFITRANSFER_HAS_CARD_ROOT 1
+void wifitransfer_set_card_root(const char *root);
+
 // Starts or stops the server. Returns immediately: the work happens on a
 // detached thread, because the first start copies the web tree into the
 // writable partition and that is not something to do on the interface thread.
@@ -79,6 +87,10 @@ void wifitransfer_address(char *out, int size);
 // Puts the server back if it has gone away. The stock player does this every
 // 15 seconds while its transfer page is open; call it on the same sort of
 // cadence. Does nothing when the feature is off.
+//
+// Also ends an upload that nobody is sending any more, one cancelled in the
+// browser say, on the third call or later: called every second, some seven
+// seconds after.
 void wifitransfer_watchdog(void);
 
 #endif /* WIFITRANSFER_H */

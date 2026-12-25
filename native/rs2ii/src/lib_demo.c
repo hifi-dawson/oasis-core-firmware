@@ -1680,7 +1680,8 @@ static void boot_logo_clear(bool dark) {
 }
 static bool demo_organize[LIB_ORGS] = {[LIB_ORG_SKIP_ARTICLES] = true};
 static unsigned demo_separators[2] = {0x17, 0x0b}; /* as the backend begins: ; / & feat., and ; / , */
-static char demo_unsplit[16][LIB_FOLDER_NAME] = {"AC/DC"};
+#define DEMO_UNSPLIT 40
+static char demo_unsplit[DEMO_UNSPLIT][LIB_FOLDER_NAME] = {"AC/DC"};
 static int demo_unsplit_count = 1;
 static bool organize_get(int what) { return what >= 0 && what < LIB_ORGS && demo_organize[what]; }
 static void organize_set(int what, bool on) {
@@ -1697,7 +1698,7 @@ static int unsplit_list(char (*names)[LIB_FOLDER_NAME], int max) {
 }
 static void unsplit_set(const char *const *names, int count) {
     demo_unsplit_count = 0;
-    for (int i = 0; i < count && i < 16; i++)
+    for (int i = 0; i < count && i < DEMO_UNSPLIT; i++)
         snprintf(demo_unsplit[demo_unsplit_count++], LIB_FOLDER_NAME, "%s", names[i]);
 }
 static void now_artist(char *out, size_t size) {

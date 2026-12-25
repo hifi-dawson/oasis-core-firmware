@@ -367,6 +367,11 @@ void oasis_services_demo_reset(void) {
     services_accent_rgb = 0;
     sv_queued = sv_asked_next = sv_asked_prev = 0;
 }
+void oasis_services_demo_say(int which, const OasisService *s) {
+    int serial = services[which].serial + 1;
+    services[which] = *s;
+    services[which].serial = serial;
+}
 static bool sv_get(int which, OasisService *out) {
     if (which < 0 || which >= SERVICES)
         return false;

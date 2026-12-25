@@ -2,7 +2,7 @@
 # The M1 Plus's card run (card-m1plus/run-oasis.sh) with stand-ins for the player, through each way an update's start
 # can go (D315): an update on trial counted at each start and put back at the third, as alone.sh does on the HiBys;
 # Software update's ask to start the card's program again; power gone between the renames that put a program in place;
-# Play held. tools/m1plus-run-test.sh. Run by busybox's sh if there is one, as on the player, and by sh if not.
+# Play held, and Play held while Check card repairs the card (D478). tools/m1plus-run-test.sh. Run by busybox's sh if there is one, as on the player, and by sh if not.
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 SH=sh
 command -v busybox > /dev/null && SH="busybox sh"
@@ -23,6 +23,12 @@ echo "RAN $name" >> "\$T/out"
 case "\$(cat "\$T/do-$name" 2>/dev/null)" in
 ok) exit 0 ;;
 held) touch "\$T/tmp/oasis-play-held"; exit 1 ;;
+play)
+	echo \$\$ > "\$T/tmp/pid-oasis-ui"
+	trap 'echo "TOLD \$(cat "\$T/now" 2>/dev/null)" >> "\$T/out"; exit 1' TERM
+	. "\$T/play.sh"
+	echo "NEVER TOLD" >> "\$T/out"
+	exit 1 ;;
 update)
 	cp "\$T/bin/new" "$C/oasis-ui.new"
 	rm -f "$C/oasis-ui.previous"
@@ -39,7 +45,8 @@ done
 chmod +x "$T"/bin/*
 sed -e "s#^O=/mnt/mmc/oasis#O=\$T/card/oasis#" -e "s#^H=/tmp/oasis-core#H=\$T/tmp/oasis-core#" -e "s#^LOG=/tmp/#LOG=\$T/tmp/#" \
     -e "s#^RUNNING=/tmp/#RUNNING=\$T/tmp/#" -e "s#^AGAIN=/tmp/#AGAIN=\$T/tmp/#" -e "s#^UPDATED=/tmp/#UPDATED=\$T/tmp/#" \
-    -e "s#^HELD=/tmp/#HELD=\$T/tmp/#" -e "s#^BEFORE=/tmp/#BEFORE=\$T/tmp/#" -e "s#/tmp/oasis-run.out#\$T/tmp/oasis-run.out#g" \
+    -e "s#^HELD=/tmp/#HELD=\$T/tmp/#" -e "s#^REPAIR=/usr/data/oasis/#REPAIR=\$T/data/oasis/#" \
+    -e "s#sleep 0.5\$#sleep 0.05#" -e "s#sleep 8\$#sleep 0.4#" -e "s#^BEFORE=/tmp/#BEFORE=\$T/tmp/#" -e "s#/tmp/oasis-run.out#\$T/tmp/oasis-run.out#g" \
     -e "s#^\[ -f /mnt/data/shanlingmcu \].*#:#" -e "s#^\[ -d /mnt/data/dmrdata \].*#:#" -e "s#^grep -q \" /usr/data \".*#:#" \
     -e "s#^mkdir -p /usr/data/oasis#:#" -e "s#sleep 60#sleep 0#" -e "s#sleep 5\$#sleep 0.2#" -e "s#sleep 1\$#sleep 0.2#" \
     -e "s#sleep 1.5 #sleep 0.3 #" -e "s#^\([[:space:]]*\)ulimit -s 1024#\1:#" -e "s#^IMAGE=/usr/oasis#IMAGE=\$T/image#" \
@@ -95,6 +102,62 @@ case_ "an update with nothing before it, failing: two starts in the run, then it
 	'cp "$T/bin/new" "$C/oasis-ui"; echo new > "$C/update-trial"' "RAN new|RAN new|" 3 'is new && [ -f "$C/update-trial" ]'
 case_ "an ordinary program that fails: not started again" ':' "RAN old|" - 'is old'
 case_ "proven, the count is cleared" 'echo 2 > "$C/boot-tries"; echo ok > "$T/do-old"' "RAN old|" - 'is old'
+# Play held, read at the pin as on the player (D478): stand-ins for cmd_gpio (what $T/pin says: 1 up, 0 down) and for
+# pidof (the program's own note of itself), and a checker that is any program run with --card-check, as Check card's is.
+# The program does what $T/play.sh says and writes when it was told to end; the hold is ten reads of the pin, here
+# half a second or so. The marker is session.c's CHECK_MARKER: "cid fs when pid start".
+mkdir -p "$T/fake"
+printf '#!/bin/sh\ncat "$T/pin" 2>/dev/null\n' > "$T/fake/cmd_gpio"
+printf '#!/bin/sh\ncat "$T/tmp/pid-$1" 2>/dev/null\n' > "$T/fake/pidof"
+printf '#!/bin/sh\nsleep "$1"\n' > "$T/fake/checker"
+chmod +x "$T"/fake/*
+M=$T/data/oasis/card-repair
+hold_case() { # NAME "what the program does" "what ran and was said, joined by |" "what must hold after"
+	rm -rf "$T/card" "$T/tmp" "$T/out" "$T/data" "$T/pin" "$T/now" "$T"/do-*
+	mkdir -p "$C/fonts" "$T/tmp" "$T/data/oasis"
+	: > "$C/fonts/default.otf"
+	: > "$C/fonts/bold.otf"
+	cp "$T/bin/old" "$C/oasis-ui"
+	echo play > "$T/do-old"
+	printf '%s\n' "$2" > "$T/play.sh"
+	M="$M" PATH="$T/fake:$PATH" $SH "$T/run-oasis.sh" > /dev/null 2>&1
+	sleep 0.4
+	got="$(tr '\n' '|' < "$T/out" 2>/dev/null)"
+	if [ "$got" = "$3" ] && eval "$4"; then
+		echo "ok    $1"
+	else
+		echo "FAIL  $1: [$got], wanted [$3] and: $4"
+		grep "OASIS_RUN.*Play" "$T/tmp/oasis-run.out" 2>/dev/null | sed 's/^/        /'
+		FAILED=1
+	fi
+}
+up='echo 1 > "$T/pin"; sleep 0.3'                       # the key seen up, as the watch needs before it counts
+down='echo 0 > "$T/pin"'                                # and held from here on
+stay='sleep 6 & wait $!'                                # the program going on, until it is told to end
+checker='sh "$T/fake/checker" 2.5 --card-check & c=$!'  # a repair several holds long
+ended='[ -f "$T/tmp/oasis-play-held" ]'
+hold_case "Play held: Oasis ended" "$up; echo held > \"\$T/now\"; $down; $stay" "RAN old|TOLD held|" "$ended"
+hold_case "Play held while the card is repaired: not until the repair has ended" \
+	"$up; $checker; echo \"cid 1 \$(date +%s) \$c 77\" > \"\$M\"; echo 'in the repair' > \"\$T/now\"; $down; wait \$c; rm \"\$M\"; echo 'after the repair' > \"\$T/now\"; $stay" \
+	"RAN old|TOLD after the repair|" "$ended"
+hold_case "held as a repair begins, its checker not yet started: not then either" \
+	"$up; echo \"cid 1 \$(date +%s) 0 0\" > \"\$M\"; echo 'before the checker' > \"\$T/now\"; $down; sleep 1.5 & wait \$!; $checker; echo \"cid 1 \$(date +%s) \$c 77\" > \"\$M\"; echo 'in the repair' > \"\$T/now\"; wait \$c; rm \"\$M\"; echo 'after the repair' > \"\$T/now\"; $stay" \
+	"RAN old|TOLD after the repair|" "$ended"
+hold_case "a marker whose checker is gone (a repair cut short, or another card's): Play held ends Oasis" \
+	"$up; sh -c : & g=\$!; wait \$g; echo \"cid 1 \$(date +%s) \$g 77\" > \"\$M\"; echo 'a marker left behind' > \"\$T/now\"; $down; $stay" \
+	"RAN old|TOLD a marker left behind|" "$ended"
+hold_case "a marker whose number is now another program's: Play held ends Oasis" \
+	"$up; echo \"cid 1 \$(date +%s) \$\$ 77\" > \"\$M\"; echo 'not a checker' > \"\$T/now\"; $down; $stay" \
+	"RAN old|TOLD not a checker|" "$ended"
+hold_case "a marker with no checker, from long before: Play held ends Oasis" \
+	"$up; echo \"cid 1 \$((\$(date +%s) - 3600)) 0 0\" > \"\$M\"; echo 'an old marker' > \"\$T/now\"; $down; $stay" \
+	"RAN old|TOLD an old marker|" "$ended"
+hold_case "a marker that cannot be read: Play held ends Oasis" \
+	"$up; echo 'not a marker' > \"\$M\"; echo 'no marker to read' > \"\$T/now\"; $down; $stay" "RAN old|TOLD no marker to read|" "$ended"
+# Told to end, Oasis starts a repair before it has gone: it is not stopped under it. Without the wait, the repair's end is never said.
+hold_case "told to end, then a repair begun before it has gone: not stopped under it" \
+	"trap 'echo TOLD >> \"\$T/out\"; $checker; echo \"cid 1 \$(date +%s) \$c 77\" > \"\$M\"; wait \$c; rm \"\$M\"; echo \"REPAIR ENDED\" >> \"\$T/out\"; sleep 6' TERM; $up; $down; $stay" \
+	"RAN old|TOLD|REPAIR ENDED|" "$ended"
 # Started by the launcher from the image (D331): the program's home is the player's own storage, where Software update
 # writes, seeded from the image's and kept until an image with another program is flashed.
 H=$T/data/oasis-program

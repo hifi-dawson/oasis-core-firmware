@@ -120,14 +120,45 @@ static bool read_note(const char *path, char *out, size_t size) {
     out[strcspn(out, "\r\n")] = 0;
     return out[0] != 0;
 }
-static bool write_note(const char *path, const char *text) {
-    int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+/* A note is written whole beside its place, then renamed into it (D479): storage that is full or fails leaves the note that
+ * was there, and the caller is told. errno says why. */
+static bool note_ready(const char *path, const char *text) {
+    char fresh[208];
+    snprintf(fresh, sizeof(fresh), "%s.new", path);
+    int fd = open(fresh, O_CREAT | O_WRONLY | O_TRUNC, 0644);
     if (fd < 0)
         return false;
     size_t n = strlen(text);
-    bool ok = write(fd, text, n) == (ssize_t)n && !fsync(fd);
-    close(fd);
+    errno = 0;
+    ssize_t wrote = write(fd, text, n);
+    if (wrote >= 0 && (size_t)wrote < n)
+        errno = ENOSPC;
+    bool ok = wrote == (ssize_t)n && !fsync(fd);
+    int why = errno;
+    if (close(fd) && ok) {
+        ok = false;
+        why = errno;
+    }
+    if (!ok)
+        unlink(fresh);
+    errno = why;
     return ok;
+}
+static bool note_placed(const char *path) {
+    char fresh[208];
+    snprintf(fresh, sizeof(fresh), "%s.new", path);
+    if (!rename(fresh, path))
+        return true;
+    int why = errno;
+    unlink(fresh);
+    errno = why;
+    return false;
+}
+static bool write_note(const char *path, const char *text) { return note_ready(path, text) && note_placed(path); }
+/* Which program is which, worked out again when it isn't written down: none is better than the one before's. */
+static void write_which(const char *path, const char *sha) {
+    if (!write_note(path, sha))
+        unlink(path);
 }
 static bool file_sha(const char *path, char out[SHA_LENGTH + 1]) {
     char command[260];
@@ -618,6 +649,17 @@ static bool copy_whole(const char *from, const char *to) {
 /* The count of a trial's starts belongs to that trial (D419). run-oasis.sh takes it away only at a start with nothing on
  * trial, so updates one after another in one run added theirs up, and the third was taken back as if it had failed. */
 static bool tries_gone(const Places *p) { return p->tries[0] && !unlink(p->tries); }
+/* No update goes in without its mark, as alone.sh and run-oasis.sh go back only from a program that has one (D479). */
+static void no_mark(const Places *p, char *why, size_t size) {
+    bool room = errno != ENOSPC;
+    printf("OASIS_UPDATE not installed, as it could not be put on trial: %s\n", strerror(errno));
+    snprintf(why, size, room ? "The update could not be installed" : p->card ? "No room for the update on the card" : "No room for the update on the player");
+}
+/* The mark of one that didn't go in is taken away, and one already on trial has its own again. */
+static void trial_as_it_was(const Places *p, const char *earlier) {
+    if (!earlier[0] || !write_note(p->trial, earlier))
+        unlink(p->trial);
+}
 /* The M1 Plus's: tried in /tmp, now to the card beside the one before, which is kept. A card keeps no hard links, so
  * the one running there is renamed aside and the new one into its place; run-oasis.sh puts the one before back if
  * power goes between the two. */
@@ -632,33 +674,52 @@ static bool install_on_card(const Places *p, const Header *h, char *why, size_t 
         return false;
     }
     unlink(p->staged);
+    /* Its mark is written before anything moves, and put in place once the old program is aside: power gone there leaves no
+     * oasis-ui, and run-oasis.sh puts the old one back and drops the mark. Beside the old one still in place, the mark
+     * would count that one's starts, and its minute doesn't end another's trial (D395). */
+    if (!note_ready(p->trial, h->sha)) {
+        no_mark(p, why, size);
+        unlink(p->incoming);
+        return false;
+    }
+    char earlier[SHA_LENGTH + 2], unplaced[208];
+    read_note(p->trial, earlier, sizeof(earlier));
     bool had = !access(p->program, F_OK);
     if (had)
         file_sha(p->program, kept);
     unlink(p->previous);
     if (had && rename(p->program, p->previous)) {
         printf("OASIS_UPDATE cannot keep the old one: %s\n", strerror(errno));
+        snprintf(unplaced, sizeof(unplaced), "%s.new", p->trial);
+        unlink(unplaced);
         unlink(p->incoming);
         snprintf(why, size, "The update could not be installed");
         return false;
     }
     if (kept[0])
-        write_note(p->previous_note, kept);
+        write_which(p->previous_note, kept);
     else
         unlink(p->previous_note);
+    if (!note_placed(p->trial)) {
+        no_mark(p, why, size);
+        if (had)
+            rename(p->previous, p->program);
+        unlink(p->incoming);
+        return false;
+    }
     tries_gone(p);
-    write_note(p->trial, h->sha);
     unlink(p->failed);
+    sync(); /* the mark is on the card before the program it is for */
     if (rename(p->incoming, p->program)) {
         printf("OASIS_UPDATE cannot put it in place: %s\n", strerror(errno));
         if (had)
             rename(p->previous, p->program);
-        unlink(p->trial);
+        trial_as_it_was(p, earlier);
         unlink(p->incoming);
         snprintf(why, size, "The update could not be installed");
         return false;
     }
-    write_note(p->installed_note, h->sha);
+    write_which(p->installed_note, h->sha);
     sync();
     if (p->restart[0])
         write_note(p->restart, h->sha);
@@ -758,25 +819,34 @@ bool update_install(const char *card_root, char *why, size_t size) {
     }
     if (p->card)
         return install_on_card(p, &h, why, size);
-    /* From here, each step leaves a program to start. */
+    /* From here, each step leaves a program to start. The mark first: power gone before the swap leaves it beside this
+     * program, which ends it a minute into its next start, as the one in place (D395). */
+    char earlier[SHA_LENGTH + 2];
+    read_note(p->trial, earlier, sizeof(earlier));
+    if (!write_note(p->trial, h.sha)) {
+        no_mark(p, why, size);
+        unlink(p->staged);
+        return false;
+    }
     unlink(p->previous);
     if (!access(p->program, F_OK) && link(p->program, p->previous)) { /* with none here, the image's stays what it was */
         printf("OASIS_UPDATE cannot keep the old one: %s\n", strerror(errno));
+        trial_as_it_was(p, earlier);
         unlink(p->staged);
         snprintf(why, size, "The update could not be installed");
         return false;
     }
-    write_note(p->previous_note, running);
-    write_note(p->trial, h.sha);
+    write_which(p->previous_note, running);
     unlink(p->failed);
+    sync(); /* the mark is on the storage before the program it is for */
     if (rename(p->staged, p->program)) {
         printf("OASIS_UPDATE cannot put it in place: %s\n", strerror(errno));
-        unlink(p->trial);
+        trial_as_it_was(p, earlier);
         unlink(p->staged);
         snprintf(why, size, "The update could not be installed");
         return false;
     }
-    write_note(p->installed_note, h.sha);
+    write_which(p->installed_note, h.sha);
     sync();
     printf("OASIS_UPDATE installed %.8s over %.8s\n", h.sha, running);
     return true;
@@ -806,9 +876,9 @@ static bool back_on_card(const Places *p, char *why, size_t size) {
         snprintf(why, size, "Oasis could not go back");
         return false;
     }
-    write_note(p->installed_note, was);
+    write_which(p->installed_note, was);
     if (now[0])
-        write_note(p->previous_note, now);
+        write_which(p->previous_note, now);
     else
         unlink(p->previous_note);
     unlink(p->trial);
@@ -843,8 +913,8 @@ bool update_back(char *why, size_t size) {
         snprintf(why, size, "Oasis could not go back");
         return false;
     }
-    write_note(p->installed_note, was);
-    write_note(p->previous_note, now);
+    write_which(p->installed_note, was);
+    write_which(p->previous_note, now);
     unlink(p->trial);
     sync();
     printf("OASIS_UPDATE back to %.8s from %.8s\n", was, now);

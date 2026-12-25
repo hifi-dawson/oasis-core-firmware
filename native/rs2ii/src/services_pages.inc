@@ -34,6 +34,17 @@ static void service_words(int which, char *out, size_t size) {
     else
         snprintf(out, size, "%s", T("On, waiting"));
 }
+/* A service's own words beside its icon, on as many lines as they need (a narrow player has 80 to 200 px for them), one
+ * line in its place as ever: what the lines past the first take. */
+static int service_says(lv_obj_t *card, const char *words, int y, lv_font_t *f, uint32_t color) {
+    return wrapped(label(card, words, 92, y, (320 - WD), f, color));
+}
+/* An address, which is no use cut short: in the largest type that has room for the whole of it. */
+static int service_address(lv_obj_t *card, const char *address, int x, int y, int w, lv_font_t *f, uint32_t color) {
+    lv_font_t *fits = fitting_any(address, f, fitting_any(address, normal, fitting_any(address, small, tiny, w), w), w);
+    label(card, address, x, y, w, fits, color);
+    return lv_font_get_line_height(fits);
+}
 static void service_page(void) {
     int which = route.id;
     OasisService s;
@@ -66,18 +77,33 @@ static void service_page(void) {
         int cy = 26;
         char words[200];
         if (which == SERVICE_TRANSFER) {
-            label(card, s.running ? T("Open in a browser") : T("Starting"), 92, cy, (320 - WD), small, muted);
-            if (s.running) {
-                label(card, s.address, 92, cy + 30, (320 - WD), bold, ink);
-                if (s.url[0] && strcmp(s.url, s.address)) {
-                    label(card, s.url, 92, cy + 66, (320 - WD), small, accent);
-                    cy += 36;
+            const char *says = s.running ? T("Open in a browser") : T("Starting");
+            bool named = s.url[0] && strcmp(s.url, s.address);
+            if (!WD) {
+                service_says(card, says, cy, small, muted);
+                if (s.running) {
+                    service_address(card, s.address, 92, cy + 30, 320, bold, ink);
+                    if (named) {
+                        service_address(card, s.url, 92, cy + 66, 320, small, accent);
+                        cy += 36;
+                    }
+                    cy += 40;
                 }
-                cy += 40;
+                cy += 48;
+            } else { /* the words beside the icon, level with it, and the addresses under it in the card's whole width (D482) */
+                int line_h = lv_font_get_line_height(small);
+                lv_obj_t *l = label(card, says, 92, 0, (320 - WD), small, muted);
+                lv_obj_set_y(l, 22 + (56 - line_h - wrapped(l)) / 2);
+                cy = 78;
+                if (s.running) {
+                    cy += 12 + service_address(card, s.address, 20, cy + 12, (392 - WD), bold, ink);
+                    if (named)
+                        cy += 6 + service_address(card, s.url, 20, cy + 6, (392 - WD), small, accent);
+                }
+                cy += 20;
             }
-            cy += 48;
         } else if (s.busy) {
-            label(card, T("Getting the track"), 92, cy, (320 - WD), bold, ink);
+            cy += service_says(card, T("Getting the track"), cy, bold, ink);
             if (s.title[0])
                 label(card, s.title, 92, cy + 36, (320 - WD), small, muted);
             cy += 76;
@@ -104,6 +130,7 @@ static void service_page(void) {
             lv_obj_update_layout(l);
             cy += lv_obj_get_height(l) + 16;
         }
+        cy = LV_MAX(cy, 100); /* the icon whole, with what is over it under it */
         lv_obj_set_height(card, cy);
         y += cy + 16;
     }

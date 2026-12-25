@@ -214,6 +214,14 @@ bool oasis_update(unsigned seconds_left);
 void oasis_pointer(lv_event_t *e);
 void oasis_offscreen_test(void (*capture)(const char *));
 void oasis_slide_check(void (*service)(void)); /* Sleeves' slider timed on the card's library, alone (D418) */
+#ifndef OASIS_SONIX
+#include <stdio.h>
+/* The guides' list of Settings rows (settings_list.inc): the player by its key in the list ("rs2ii", "r1", "r3proii",
+ * "ap80", "m1plus"), chosen before anything is drawn, false for none; then every Settings page in every state, its rows
+ * written to out. False when a page some row leads to is not in its table. */
+bool oasis_settings_player(const char *key);
+bool oasis_settings_list(FILE *out);
+#endif
 /* Sonix build: the card's library, offscreen, with `service` running backend callbacks. */
 void oasis_backend_test(void (*capture)(const char *), void (*service)(void));
 #endif

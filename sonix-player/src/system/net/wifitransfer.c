@@ -18,6 +18,7 @@
 #include "src/system/net/mdns.h"
 #include "src/system/device/system.h"
 #include "src/system/device/sysinfo.h"
+#include "src/system/net/transferserver.h"
 #include "src/system/net/webpage.h"
 #include "src/system/net/wifi.h"
 #include "src/system/core/lang.h"
@@ -37,6 +38,10 @@
 #define WT_MDNS_NAME "oasis-transfer"
 
 #define THTTPD_BIN "/usr/bin/thttpd"
+// The same without its time limit, for as long as it takes to start
+// (transferserver.h). In a directory of its own, for the name: the server is
+// looked for and ended as "thttpd".
+#define THTTPD_COPY "/tmp/sonix-thttpd/thttpd"
 #define UDP_SERVER_BIN "/usr/bin/udp_server"
 #define CGIC_DISABLE "/usr/bin/cgic_disable"
 
@@ -64,6 +69,7 @@
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static bool g_enabled;
 static bool g_card_bound;
+static char g_card_root[96]; // as told by wifitransfer_set_card_root()
 
 // ---------------------------------------------------------------------------
 // running things
@@ -189,6 +195,21 @@ static void bind_card(void) {
 		printf("wifitransfer: cannot bind %s onto %s: %s\n", root, CGI_CARD_ROOT, strerror(errno));
 	}
 }
+
+// The card itself, by a name that does not depend on the bind: whoever mounted
+// it may take that away as soon as the server is told to stop.
+static const char *card_root(void) {
+	if (g_card_root[0]) {
+		return g_card_root;
+	}
+	const char *own = own_card_root();
+	return own ? own : storage_sd_root();
+}
+
+// An upload goes on without the server that started it, for as long as somebody
+// is sending, and for good once nobody is (transferserver_end_stuck). It goes by
+// the name it was asked for or by its own.
+static bool upload_running(void) { return process_running("upload") || process_running("upload.cgi"); }
 
 static void unbind_card(void) {
 	if (!g_card_bound) {
@@ -684,13 +705,18 @@ static bool write_config(const char *web_root, int port, const char *conf_path, 
 
 // thttpd forks into the background and the parent exits 0, so the exit status
 // only says it got that far.
-static bool start_thttpd(const char *web_root, int port, const char *conf_path, const char *pidfile) {
+static bool start_thttpd(const char *program, const char *web_root, int port, const char *conf_path,
+						 const char *pidfile) {
 	if (!write_config(web_root, port, conf_path, pidfile)) {
 		return false;
 	}
 
 	char *const argv[] = {(char *)"thttpd", (char *)"-C", (char *)conf_path, NULL};
-	int rc = run(THTTPD_BIN, argv);
+	int rc = run(program, argv);
+	if (rc != 0 && strcmp(program, THTTPD_BIN) != 0) {
+		printf("wifitransfer: %s -> %d; the firmware's own instead\n", program, rc);
+		rc = run(THTTPD_BIN, argv);
+	}
 
 	printf("wifitransfer: thttpd on port %d (root %s) -> %d\n", port, web_root, rc);
 	return rc == 0;
@@ -718,6 +744,13 @@ static void stop_server(void) {
 		}
 	}
 
+	// An upload that was all there is let finish: only its move into place is
+	// left. Then whatever the others had gathered so far goes.
+	for (int i = 0; i < 10 && upload_running(); i++) {
+		usleep(100 * 1000);
+	}
+	transferserver_sweep(card_root());
+
 	// After the programs that were reading through it, not before.
 	unbind_card();
 }
@@ -727,6 +760,12 @@ static bool start_server(void) {
 
 	if (process_running("thttpd")) {
 		return true; // already up; nothing to do
+	}
+
+	// Left by a player that went off, or a build from before this. Not while an
+	// upload goes on by itself, its server having gone away (the watchdog).
+	if (!upload_running()) {
+		transferserver_sweep(card_root());
 	}
 
 	const char *web_root = prepare_web_root();
@@ -749,8 +788,10 @@ static bool start_server(void) {
 	//
 	// 4399 stays as well, because that is the port HiBy's own phone app expects
 	// after finding the udp_server beacon, and there is no reason to break it.
-	start_thttpd(web_root, WT_PORT_NAMED, CONF_NAMED, "/var/run/thttpd-80.pid");
-	start_thttpd(web_root, WT_PORT, CONF_PATH, "/var/run/thttpd.pid");
+	const char *program = transferserver_program(THTTPD_BIN, THTTPD_COPY);
+	start_thttpd(program, web_root, WT_PORT_NAMED, CONF_NAMED, "/var/run/thttpd-80.pid");
+	start_thttpd(program, web_root, WT_PORT, CONF_PATH, "/var/run/thttpd.pid");
+	transferserver_forget(THTTPD_COPY); // they run from it without its name
 
 	for (int i = 0; i < 20 && !process_running("thttpd"); i++) {
 		usleep(100 * 1000);
@@ -786,6 +827,19 @@ static void *apply_thread(void *arg) {
 // ---------------------------------------------------------------------------
 // public
 // ---------------------------------------------------------------------------
+
+void wifitransfer_set_card_root(const char *root) {
+	root = root ? root : "";
+	// The same again, as at every use of the switch, does not wait for a server
+	// on its way up or down: this is the interface's thread, and the only one
+	// that writes it.
+	if (strcmp(g_card_root, root) == 0) {
+		return;
+	}
+	pthread_mutex_lock(&lock);
+	snprintf(g_card_root, sizeof(g_card_root), "%s", root);
+	pthread_mutex_unlock(&lock);
+}
 
 bool wifitransfer_available(void) { return exists(THTTPD_BIN) && (exists(WEB_DIR) || exists(WEB_SRC)); }
 
@@ -880,7 +934,15 @@ void wifitransfer_address(char *out, int size) {
 }
 
 void wifitransfer_watchdog(void) {
-	if (!g_enabled || !wifitransfer_available() || process_running("thttpd")) {
+	if (!g_enabled || !wifitransfer_available()) {
+		return;
+	}
+
+	// Without the lock, which is held for as long as a server takes to go up or
+	// down: the card's root is this thread's own to change.
+	transferserver_end_stuck(card_root());
+
+	if (process_running("thttpd")) {
 		return;
 	}
 

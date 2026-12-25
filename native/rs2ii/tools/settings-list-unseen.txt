@@ -1,0 +1,43 @@
+# What tools/settings-list.sh finds on one side alone, for good, each with why:
+# <what the run says> | <where: the page, the file or the function> | <name; more of them> | <why>
+#
+# NOT FOUND: Settings' search knows it, and it is no row of its page: its name is only the heading over its choices, or
+#   is nowhere on the page. The choices are looked for under that heading for each player whose search has the setting
+#   (NO CHOICES where there are none, which has no excuse), but not which they are.
+# NOT KNOWN: a row that opens or changes something, which the search leaves out. So the search can't say who should have
+#   it: one player's list without a row the others have is not seen here.
+# NEVER KNOWN (by its key), NEVER DRAWN (by its title): what none of the five players has.
+#
+# An excuse for NOT FOUND is not taken where another player's list has a row of that name there, nor one for NOT KNOWN
+# where another player's search knows the row. A row the demo could show with a state set is not one of these:
+# settings_list.inc sets that state.
+
+NOT FOUND | Music page | Music page | Tiles and List, side by side at its top with no name over them (settings_find.c's own word for it): they are the page's `text` rows
+NOT FOUND | Display | Theme | Day, Oasis Core and Night, three cards under APPEARANCE with no name over them: they are the page's `text` rows
+NOT FOUND | Home | Home style; Menu while playing | the heading over pills, which are the page's `text` rows
+NOT FOUND | Home | Your pins; Sections | the heading over a list to drag into order: its rows are the pins and the sections themselves
+NOT FOUND | Darwin | Gain; DSD gain compensation | the heading over pills, which are the page's `text` rows
+NOT FOUND | DAC | Gain; DSD gain compensation | the heading over pills, which are the page's `text` rows
+NOT FOUND | DAC | Filter | the heading over the converter's filters, each a row to choose; Darwin's are on a page of their own, and its Filter is a row
+
+NOT KNOWN | Equalizer | 31; 62; 125; 250; 500; 1k; 2k; 4k; 8k; 16k | a band's level: the search knows the equalizer, its presets and its reset, not each band
+NOT KNOWN | MSEB | Temperature; Extended bass; Bass texture; Note thickness; Vocals; Female overtones; Male vocal; Female vocal; Instruments; Air | as the equalizer's bands
+NOT KNOWN | Parametric EQ | Band 1; Band 2; Band 3; Band 4; Band 5; Band 6; Band 7; Band 8; Band 9; Band 10 | as the equalizer's bands, each with a page of its own
+NOT KNOWN | Band 1 | On; Type; Frequency; Gain; Q | a band's own page, which the search does not go into; the other nine are the same
+NOT KNOWN | Playlist order | Arrange playlists | there only with Playlist order Manual, and leads to the list to drag; the search knows Playlist order
+NOT KNOWN | Double click | Second press | there only with a button chosen; the search knows Double click
+NOT KNOWN | USB DAC | Filter; Darwin | the converter's own settings, there again as shortcuts (D397): the search knows each on its own page
+NOT KNOWN | Date and time | <place> | Time zone, or Choose a place, once a place is chosen: the row is named by the place
+NOT KNOWN | Backup and restore | <backup> | what the listener has, not a setting: a backup made
+NOT KNOWN | Wi-Fi | <Wi-Fi network> | what the listener has, not a setting: the network joined
+NOT KNOWN | Bluetooth | <Bluetooth device> | what the listener has, not a setting: a device paired
+NOT KNOWN | Wi-Fi sync | <computer> | what the listener has, not a setting: a computer paired
+NOT KNOWN | Pick music | <computer> | what the listener has, not a setting: a computer's library
+NOT KNOWN | Wi-Fi sync | Wi-Fi | the way to the Wi-Fi page while no network is joined: the search knows Wi-Fi on the first page
+NOT KNOWN | Pick music | Wi-Fi | the same
+NOT KNOWN | Wi-Fi transfer | Wi-Fi | the same
+NOT KNOWN | AirPlay | Wi-Fi | the same
+NOT KNOWN | DLNA | Wi-Fi | the same
+
+NEVER KNOWN | settings_find.c | keys-select | Skip keys move the selection, Pocket's alone (the TempoTec V1, D258): none of the five players is a Pocket screen
+NEVER DRAWN | controls_settings | Skip keys move the selection | the same row, where it is drawn

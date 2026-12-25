@@ -6,7 +6,8 @@
  * (OASIS_UPDATE_TEST); no player's build trusts it.
  *
  *   cc -std=gnu11 -DOASIS_SONIX -DOASIS_UPDATE_TEST -I src -I vendor/monocypher tools/update-test.c src/update.c \
- *      vendor/monocypher/monocypher.c vendor/monocypher/monocypher-ed25519.c -o /tmp/update-test
+ *      vendor/monocypher/monocypher.c vendor/monocypher/monocypher-ed25519.c \
+ *      -Wl,--wrap=fread,--wrap=open,--wrap=write,--wrap=fsync,--wrap=close,--wrap=rename -o /tmp/update-test
  *   /tmp/update-test DIR [tools/update_file.py]
  */
 #include "update.h"
@@ -34,6 +35,60 @@ static bool reads_fail;
 size_t __wrap_fread(void *to, size_t size, size_t n, FILE *f) {
     return reads_fail ? 0 : __real_fread(to, size, n, f);
 }
+
+/* Storage that fails at one step of one file (D479): `fault_call` on `fault_path`, or on that with ".new" after it, a
+ * rename by where it goes and only the first. A write can also stop short, as it does when space runs out in the middle. */
+int __real_open(const char *path, int flags, ...);
+int __wrap_open(const char *path, int flags, ...);
+ssize_t __real_write(int fd, const void *data, size_t n);
+ssize_t __wrap_write(int fd, const void *data, size_t n);
+int __real_fsync(int fd);
+int __wrap_fsync(int fd);
+int __real_close(int fd);
+int __wrap_close(int fd);
+int __real_rename(const char *from, const char *to);
+int __wrap_rename(const char *from, const char *to);
+static const char *fault_call, *fault_path;
+static int faults;
+static bool fails(const char *call, const char *path) {
+    if (!fault_call || strcmp(call, fault_call) || (faults && !strcmp(call, "rename")))
+        return false;
+    const char *found = strstr(path, fault_path);
+    if (!found || (found[strlen(fault_path)] && strcmp(found + strlen(fault_path), ".new")))
+        return false;
+    faults++;
+    errno = !strcmp(call, "open") || !strcmp(call, "write") ? ENOSPC : EIO;
+    return true;
+}
+static const char *path_of(int fd) {
+    static char path[400];
+    char link[40];
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    ssize_t n = fault_call ? readlink(link, path, sizeof(path) - 1) : 0;
+    path[n > 0 ? n : 0] = 0;
+    return path;
+}
+int __wrap_open(const char *path, int flags, ...) {
+    va_list ap;
+    va_start(ap, flags);
+    int mode = flags & O_CREAT ? va_arg(ap, int) : 0;
+    va_end(ap);
+    return (flags & O_CREAT) && fails("open", path) ? -1 : __real_open(path, flags, mode);
+}
+ssize_t __wrap_write(int fd, const void *data, size_t n) {
+    if (fails("write", path_of(fd)))
+        return -1;
+    return fails("short write", path_of(fd)) ? __real_write(fd, data, n / 2) : __real_write(fd, data, n);
+}
+int __wrap_fsync(int fd) { return fails("fsync", path_of(fd)) ? -1 : __real_fsync(fd); }
+int __wrap_close(int fd) {
+    bool failed = fails("close", path_of(fd));
+    int rc = __real_close(fd);
+    if (failed)
+        errno = EIO;
+    return failed ? -1 : rc;
+}
+int __wrap_rename(const char *from, const char *to) { return fails("rename", to) ? -1 : __real_rename(from, to); }
 
 static const char *dir, *tool;
 static int failures, checks;
@@ -511,6 +566,110 @@ static void m1plus(void) {
     free(h.data);
 }
 
+/* No update goes in without the mark that lets the boot script go back from it (D479). Each step of writing the mark
+ * fails in turn, then the rename that puts the program in place: the program is the one it was, nothing half done is
+ * left, an update already on trial keeps its own mark, and the same file goes in once the storage answers again. On the
+ * HiBys' storage and on the M1 Plus's card. */
+static void storage_fails(bool card) {
+    static const struct {
+        const char *call, *path;
+    } FAULTS[] = {{"open", "/update-trial"},  {"write", "/update-trial"}, {"short write", "/update-trial"}, {"fsync", "/update-trial"},
+                  {"close", "/update-trial"}, {"rename", "/update-trial"}, {"rename", "/oasis-ui"},
+                  {"rename", "/oasis-ui.previous"}}; /* the last on the card alone: the HiBys' is a link */
+    const char *which = card ? "m1plus" : "hiby", *home = card ? "m1/oasis/oasis-core" : "home";
+    Program o = program("0.9.0-beta.0", which, which, 90, 0), a = program("0.9.0-beta.1", which, which, 91, 0),
+            b = program("0.9.0-beta.2", which, which, 92, 0);
+    char sha_o[65], sha_a[65], sha_b[65], build_a[12], build_b[12], note[80];
+    for (int earlier = 0; earlier < 2; earlier++)
+        for (size_t i = 0; i < sizeof(FAULTS) / sizeof(FAULTS[0]); i++) {
+            const char *name = FAULTS[i].call;
+            if (!card && !strcmp(FAULTS[i].path, "/oasis-ui.previous"))
+                continue;
+            player("0.9.0-beta.1", which, a);
+            if (card) {
+                run("rm -f '%s/home/oasis-ui' && mkdir -p '%s/%s' '%s/tmp/oasis-core'", dir, dir, home, dir);
+                program_file(at("%s/oasis-ui", home), a);
+                env("OASIS_PROGRAM_HOME", at("%s", home));
+                env("OASIS_RUN_DIR", at("tmp/oasis-core"));
+                env("OASIS_RESTART_MARK", at("tmp/oasis-updated"));
+            }
+            program_file(at("%s/oasis-ui.previous", home), o);
+            program_file(at("o.ref"), o);
+            program_file(at("a.ref"), a);
+            program_file(at("b.ref"), b);
+            sha_of(at("o.ref"), sha_o);
+            sha_of(at("a.ref"), sha_a);
+            sha_of(at("b.ref"), sha_b);
+            build_of(at("a.ref"), build_a);
+            build_of(at("b.ref"), build_b);
+            if (card)
+                env("OASIS_RUNNING_SHA", sha_a);
+            if (earlier) /* the one running has not been up its minute */
+                put(at("%s/update-trial", home), sha_a, 64, 0644);
+            update_file(at("card/oasis-update.bin"), b, "0.9.0-beta.2", which, 0, PLAIN);
+            OasisUpdateState u;
+            CHECK(look(&u) == UPDATE_READY, "%s: offered before %s: %d", which, name, u.state);
+            faults = 0;
+            fault_call = name;
+            fault_path = FAULTS[i].path;
+            const char *said = install();
+            fault_call = NULL;
+            CHECK(faults > 0, "%s: %s of %s never came", which, name, FAULTS[i].path);
+            CHECK(said[0], "%s: installed though %s of %s failed", which, name, FAULTS[i].path);
+            CHECK(same_file(at("%s/oasis-ui", home), at("a.ref")), "%s: %s of %s changed the program", which, name, FAULTS[i].path);
+            CHECK(!there(at("%s/oasis-ui.new", home)) && !there(at("%s/update-trial.new", home)) && !there(at("tmp/oasis-core/oasis-ui.new")) &&
+                      !there(at("%s/oasis-ui.swap", home)) && !there(at("tmp/oasis-updated")),
+                  "%s: %s of %s left something half done", which, name, FAULTS[i].path);
+            if (!strcmp(FAULTS[i].path, "/update-trial") && strcmp(name, "rename"))
+                CHECK(same_file(at("%s/oasis-ui.previous", home), at("o.ref")), "%s: %s of the mark lost the one kept", which, name);
+            size_t n = 0;
+            unsigned char *mark = there(at("%s/update-trial", home)) ? get(at("%s/update-trial", home), &n) : NULL;
+            snprintf(note, sizeof(note), "%.*s", (int)(n < 70 ? n : 70), mark ? (char *)mark : "");
+            free(mark);
+            CHECK(!strcmp(note, earlier ? sha_a : ""), "%s: after %s of %s the mark says '%s'", which, name, FAULTS[i].path, note);
+            /* The storage answers again: the same file goes in, on trial, with the one it replaced kept. */
+            said = install();
+            CHECK(!said[0] && same_file(at("%s/oasis-ui", home), at("b.ref")) && same_file(at("%s/oasis-ui.previous", home), at("a.ref")),
+                  "%s: not installed after %s of %s: %s", which, name, FAULTS[i].path, said);
+            mark = there(at("%s/update-trial", home)) ? get(at("%s/update-trial", home), &n) : NULL;
+            CHECK(mark && n == 64 && !memcmp(mark, sha_b, 64), "%s: and its own mark is there after %s", which, name);
+            free(mark);
+        }
+    /* The notes of which program is which are worked out again when they can't be written: never the one before's. */
+    static const char *const NOTES[] = {"/installed.txt", "/previous.txt"};
+    for (int i = 0; i < 2; i++) {
+        player("0.9.0-beta.1", which, a);
+        if (card) {
+            run("rm -f '%s/home/oasis-ui' && mkdir -p '%s/%s' '%s/tmp/oasis-core'", dir, dir, home, dir);
+            program_file(at("%s/oasis-ui", home), a);
+            env("OASIS_PROGRAM_HOME", at("%s", home));
+            env("OASIS_RUN_DIR", at("tmp/oasis-core"));
+            env("OASIS_RESTART_MARK", at("tmp/oasis-updated"));
+            env("OASIS_RUNNING_SHA", sha_a);
+        }
+        program_file(at("%s/oasis-ui.previous", home), o);
+        put(at("%s/previous.txt", home), sha_o, 64, 0644);
+        OasisUpdateState u;
+        update_file(at("card/oasis-update.bin"), b, "0.9.0-beta.2", which, 0, PLAIN);
+        CHECK(look(&u) == UPDATE_READY, "%s: offered: %d", which, u.state);
+        faults = 0;
+        fault_call = "open";
+        fault_path = NOTES[i];
+        const char *said = install();
+        fault_call = NULL;
+        CHECK(!said[0] && faults > 0, "%s: a note that can't be written stopped the update: %s", which, said);
+        if (card)
+            env("OASIS_RUNNING_SHA", sha_b);
+        look(&u);
+        /* The HiBys' offers no Go back without its note, as before; the boot script needs none. */
+        CHECK(!strcmp(u.running, build_b) && (!strcmp(u.previous, build_a) || (!card && i == 1 && !u.previous[0])),
+              "%s: without %s it says %s, before it %s", which, NOTES[i] + 1, u.running, u.previous);
+    }
+    free(o.data);
+    free(a.data);
+    free(b.data);
+}
+
 /* What a computer's sync brings (D330): .oasis-sync/firmware/<program>.bin, beside the one at the card's top. */
 static const char *brought(const char *which) {
     run("mkdir -p '%s/card/.oasis-sync/firmware'", dir);
@@ -923,6 +1082,8 @@ int main(int argc, char **argv) {
     hiby();
     made_on_the_pc();
     m1plus();
+    storage_fails(false);
+    storage_fails(true);
     delivered();
     downloaded();
     named();

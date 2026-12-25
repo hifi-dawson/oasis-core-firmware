@@ -2,7 +2,7 @@
 
 `sonix-player/` and `sonix-packer/` are [Sonix Player](https://github.com/Tartarus6/sonix-player), by M4ttiA and contributors, under the GNU General Public License, version 3. Each starts from the upstream commit named below and was changed for the players Oasis Core runs on and for Oasis Core. These are the files changed, with lines added and taken out.
 
-## `sonix-player/`, as of `947b232`, last changed 2026-12-21
+## `sonix-player/`, as of `994c0fa`, last changed 2026-12-25
 
 From upstream `3f72a85` (2026-10-26).
 
@@ -221,11 +221,13 @@ From upstream `3f72a85` (2026-10-26).
 | 5 | 0 | `sonix-player/src/system/library/playlists.h` |
 | 3 | 3 | `sonix-player/src/system/net/mdns.c` |
 | 2 | 2 | `sonix-player/src/system/net/mdns.h` |
+| 412 | 0 | `sonix-player/src/system/net/transferserver.c` |
+| 52 | 0 | `sonix-player/src/system/net/transferserver.h` |
 | 40 | 1 | `sonix-player/src/system/net/webcgi.c` |
 | 1037 | 938 | `sonix-player/src/system/net/webpage.h` |
 | 133 | 13 | `sonix-player/src/system/net/wifi.c` |
-| 48 | 3 | `sonix-player/src/system/net/wifitransfer.c` |
-| 1 | 1 | `sonix-player/src/system/net/wifitransfer.h` |
+| 115 | 8 | `sonix-player/src/system/net/wifitransfer.c` |
+| 14 | 2 | `sonix-player/src/system/net/wifitransfer.h` |
 | 733 | 29 | `sonix-player/src/system/playback/device_state.c` |
 | 43 | 0 | `sonix-player/src/system/playback/device_state.h` |
 | 51 | 2 | `sonix-player/src/system/playback/playlist.c` |
@@ -237,6 +239,7 @@ From upstream `3f72a85` (2026-10-26).
 | 127 | 0 | `sonix-player/tools/bootlogo.py` |
 | 3 | 3 | `sonix-player/tools/svg_to_lvgl.py` |
 | 58 | 0 | `sonix-player/tools/sysinfo-test.c` |
+| 12 | 1 | `sonix-player/tools/system-libs/build.sh` |
 | - | - | `sonix-player/web/img/favicon-web.png` |
 | - | - | `sonix-player/web/img/logo-web.png` |
 | 10 | 3 | `sonix-player/web/index.html` |

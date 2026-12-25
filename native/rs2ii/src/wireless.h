@@ -194,6 +194,7 @@ bool oasis_wireless_track_ended(void);
 extern const OasisServicesOps *oasis_services;
 extern const OasisServicesOps oasis_services_demo;
 void oasis_services_demo_reset(void);
+void oasis_services_demo_say(int which, const OasisService *s); /* what it says from now on */
 void oasis_services_demo_command(const OasisRemote *c); /* as if DLNA's controller had asked it */
 int oasis_services_demo_asked(int key);                 /* how often next (1) or previous (2) went to it */
 /* Wi-Fi sync (D297): Oasis Core on a computer syncs this player's card over the network, as a card in a reader

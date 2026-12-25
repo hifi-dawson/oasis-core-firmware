@@ -222,13 +222,24 @@ make -j"$JOBS"
 $CROSS-strip -o "$OUT/usr/bin/ntfs-3g" src/ntfs-3g
 
 # ---------------------------------------------------------------------------
-# thttpd: the default config.h, large files and mmap, as the stock one
+# thttpd: the default config.h but for its time limit on CGI programs, large
+# files and mmap, as the stock one
+#
+# The default CGI_TIMELIMIT ends every program after 30 seconds, and with it
+# any upload or download of Wi-Fi transfer that takes longer. The stock server
+# was built without it, which config.h says is done by commenting it out.
 # ---------------------------------------------------------------------------
 step "thttpd 2.29"
 fresh thttpd
+sed -i 's|^#define CGI_TIMELIMIT 30$|/* & */|' config.h
+grep -qxF '/* #define CGI_TIMELIMIT 30 */' config.h || { echo "thttpd: CGI_TIMELIMIT is not where it was" >&2; exit 1; }
 ac_cv_func_mmap_fixed_mapped=yes CC="$CC" LIBS="$LIBCOMPAT" LDFLAGS="$EXE_LDFLAGS" ./configure "${AUTOTOOLS[@]}"
 make thttpd CCOPT="-Os -D_LARGEFILE_SOURCE -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64 -include $HERE/sigset.h"
 $CROSS-strip -o "$OUT/usr/bin/thttpd" thttpd
+if grep -q 'cgi_kill' "$OUT/usr/bin/thttpd"; then
+	echo "thttpd: still ends CGI programs by the clock" >&2
+	exit 1
+fi
 
 # ---------------------------------------------------------------------------
 step "checking against $ROOTFS"
