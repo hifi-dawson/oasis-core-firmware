@@ -11000,6 +11000,7 @@ static void db_words(char *out, size_t size, int hundredths) {
     int amount = abs(hundredths);
     snprintf(out, size, T("%s%d.%02d dB"), hundredths < 0 ? "-" : hundredths > 0 ? "+" : "", amount / 100, amount % 100);
 }
+static int signal_dsd = -1; /* how that page says DSD goes, 1 as PCM, 0 as DoP; -1 where it doesn't */
 static void signal_path_page(void) {
     char words[160], sub[200], value[48];
     BookNow now;
@@ -11092,8 +11093,9 @@ static void signal_path_page(void) {
     else
         grow(&g, IC_VOLUME, jack == 3 ? T("4.4 mm jack") : T("3.5 mm jack"),
              lib->play_setting(PLAY_LINEOUT) == 1 ? T("At line level, the volume held") : NULL, END_NONE, false, NULL, 0, 0);
-    if (!on_bt && !strncmp(words, "DSD", 3))
-        grow(&g, IC_WAVE, T("DSD"), lib->play_setting(PLAY_DSD_PCM) ? T("Sent as PCM") : T("Sent as DoP"), END_NONE, false, NULL, 0, 0);
+    signal_dsd = !on_bt && !strncmp(words, "DSD", 3) ? lib->play_setting(PLAY_DSD_SENT) : -1;
+    if (signal_dsd >= 0)
+        grow(&g, IC_WAVE, T("DSD"), signal_dsd ? T("Sent as PCM") : T("Sent as DoP"), END_NONE, false, NULL, 0, 0);
     y = group_end(&g);
     /* The converter: the player's own, unless the sound leaves it */
     section(body, T("CONVERTER"), y);
@@ -17849,6 +17851,9 @@ bool oasis_update(unsigned left) {
             pending = true;
         }
     }
+    /* DSD goes by what the output can hold, which a turn of the volume can change under the open page (D483). */
+    if (route.page == SIGNAL_PATH && signal_dsd >= 0 && lib->play_setting(PLAY_DSD_SENT) != signal_dsd)
+        pending = true;
     lyrics_tick();
     files_tick();
     redraw |= strip_tick(); /* the letter touched, its moment over (D266) */
@@ -26589,6 +26594,20 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             assert(find_text(root, "Replay gain") && find_text(root, "Track · -4.50 dB") && find_text(root, "Equalizer") &&
                    !find_text(root, "Nothing: the file reaches the output as it is."));
             capture("signal-path.ppm");
+            { /* DSD, by how it really goes and not by the setting: a USB-C DAC with no volume control has it as PCM (D483) */
+                const char *kept_format = demo_format;
+                demo_format = "DSD64 \xC2\xB7 2.8 MHz";
+                oasis_output("USB DAC");
+                render();
+                assert(find_text(root, "USB DAC") && find_text(root, "Sent as DoP") && !find_text(root, "Sent as PCM"));
+                lib->play_setting_set(PLAY_DSD_SENT, 1);
+                oasis_update(38); /* the page followed it, open */
+                assert(lib->play_setting(PLAY_DSD_PCM) == 0 && find_text(root, "Sent as PCM") && !find_text(root, "Sent as DoP"));
+                lib->play_setting_set(PLAY_DSD_SENT, 0);
+                oasis_output(NULL);
+                demo_format = kept_format;
+                render();
+            }
             lib->replay_gain_preamp_set(0);
             lib->sound_enable(SOUND_EQ, false);
             lib->replay_gain_set(kept_mode);

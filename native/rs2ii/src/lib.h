@@ -218,7 +218,8 @@ enum { LIB_OUTPUT_PHONES, LIB_OUTPUT_BALANCED, LIB_OUTPUT_USB, LIB_OUTPUTS };
  * 0 or 1; PLAY_CROSSFADE is 0 for off, else its seconds (1 to 12); PLAY_START_VOLUME is 0 for the level last used,
  * else the percent a start of Oasis on its own sets. */
 /* PLAY_DRE: the R1's CS43131 (D170) and the R3 Pro II's CS43198 (D236), 1 on, 0 off, -1 with no such converter; PLAY_DSD_PCM: DSD to the wired
- * outputs as PCM, 0 as DoP (D170). */
+ * outputs as PCM, 0 as DoP (D170); PLAY_DSD_SENT: how this one really goes, as PCM (1) too where the output cannot have
+ * DoP (D483). */
 /* PLAY_LINEOUT: the jack at the fixed line level (D193), 1 on, 0 off; never kept, as SonixOS keeps it neither.
  * PLAY_LINEOUT_BLOCK: what stops it going on now, 0 nothing (the 3.5 mm socket in use), 1 nothing in the jack,
  * 2 the sound on Bluetooth, 3 the 4.4 mm socket in use, which only a player whose stock offers it allows, 4 the sound on
@@ -227,7 +228,7 @@ enum { LIB_OUTPUT_PHONES, LIB_OUTPUT_BALANCED, LIB_OUTPUT_USB, LIB_OUTPUTS };
  * (as it is until turned on), -1 where the engine has none; the engine's own key, kept as gapless is. PLAY_NEXT_IN_ORDER
  * (D450): the next in the Album order, or the next folder, in the same way; turning either on turns the other off. */
 enum { PLAY_GAPLESS, PLAY_CROSSFADE, PLAY_RESUME, PLAY_START_VOLUME, PLAY_DRE, PLAY_DSD_PCM, PLAY_LINEOUT, PLAY_LINEOUT_BLOCK,
-       PLAY_REMOTE, PLAY_SHUFFLE_ALBUMS, PLAY_NEXT_IN_ORDER, PLAY_SETTINGS };
+       PLAY_REMOTE, PLAY_SHUFFLE_ALBUMS, PLAY_NEXT_IN_ORDER, PLAY_DSD_SENT, PLAY_SETTINGS };
 #define LIB_BALANCE_MOST 200 /* tenths of a dB */
 /* What a track's file says about it, a line at a time (D113). */
 #define LIB_DETAILS_MAX 16

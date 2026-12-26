@@ -157,7 +157,8 @@ void bluetooth_power_down_stack(void);
 #define BT_CODEC_MAX 24
 
 // True when there is an A2DP sink to write to -- i.e. when the player should
-// open the bluealsa PCM rather than the jack. There is deliberately no on/off
+// open the bluealsa PCM rather than the jack, unless a DAC is on the USB-C port,
+// which comes first (usbaudio_route_output). There is deliberately no on/off
 // switch beside it: stock has none either, connected headphones are the
 // output, and a toggle that leaves the music in the jack while they are
 // connected only confuses.

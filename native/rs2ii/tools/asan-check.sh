@@ -266,6 +266,39 @@ if [ -f "$SONIX/src/system/audio/filterhold.h" ]; then
 else
   echo "volume-output-test: skipped, $SONIX has no filterhold.h, which its alsa-controls.c is tried with"
 fi
+# What plays moved to the way out in use as it changes (D485): the old one closed before the volume is the new one's.
+gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/output-follow-test.c" \
+  "$HERE/src/output_follow.c" -o "$OUT/output-follow-test" && "$OUT/output-follow-test" > "$OUT/output-follow-test.log" 2>&1 ||
+  { cat "$OUT/output-follow-test.log"; rc=1; }
+tail -1 "$OUT/output-follow-test.log"
+# The volume over USB-C (D483): Sonix's own usbaudio.c and swvolume.c on made-up DACs, with and without a volume control;
+# where the level is for music and for DSD as DoP, that DoP goes only to a DAC that can turn it down, and that a DAC comes
+# before Bluetooth headphones (D487).
+if [ "$(id -u)" != 0 ]; then
+  echo "usb-volume-test: not run, it needs root"
+elif grep -q USBAUDIO_ROUTES_OUTPUT "$SONIX/src/system/audio/usbaudio.h"; then
+  gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$SONIX" "$HERE/tools/usb-volume-test.c" \
+    "$SONIX/src/system/audio/usbaudio.c" "$SONIX/src/system/audio/swvolume.c" -lasound -lpthread -lm -Wl,--wrap=snd_ctl_open \
+    -o "$OUT/usb-volume-test" && ASAN_OPTIONS=detect_leaks=0 "$OUT/usb-volume-test" > "$OUT/usb-volume-test.log" 2>&1 ||
+    { grep -v "^usbaudio:" "$OUT/usb-volume-test.log"; rc=1; }
+  tail -1 "$OUT/usb-volume-test.log"
+else
+  echo "usb-volume-test: skipped, $SONIX has no USBAUDIO_ROUTES_OUTPUT of D487"
+fi
+# The headphones' own volume while the music is on a USB-C DAC (D487): Sonix's own btvolume.c on a made-up bus.
+if grep -q USBAUDIO_ROUTES_OUTPUT "$SONIX/src/system/audio/usbaudio.h"; then
+  gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -DLV_CONF_INCLUDE_SIMPLE=1 -I "$SONIX" -I "$SONIX/lvgl" \
+    "$HERE/tools/bt-volume-test.c" -lpthread -o "$OUT/bt-volume-test" && "$OUT/bt-volume-test" > "$OUT/bt-volume-test.log" 2>&1 ||
+    { grep -v "^btvolume:" "$OUT/bt-volume-test.log"; rc=1; }
+  tail -1 "$OUT/bt-volume-test.log"
+else
+  echo "bt-volume-test: skipped, $SONIX has no USBAUDIO_ROUTES_OUTPUT of D487"
+fi
+# The end of a DSD file (D488): Sonix's own dsd.c on made files of every rate, with an even and an odd number of bytes.
+gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$SONIX" "$HERE/tools/dsd-end-test.c" \
+  "$SONIX/src/system/decode/dsd.c" -lpthread -o "$OUT/dsd-end-test" && "$OUT/dsd-end-test" "$OUT" > "$OUT/dsd-end-test.log" 2>&1 ||
+  { cat "$OUT/dsd-end-test.log"; rc=1; }
+tail -1 "$OUT/dsd-end-test.log"
 # The headphone remote on unless it was turned off (D390), with Sonix's own headset.c and config.c.
 gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/remote-default-test.c" \
   "$HERE/src/remote_default.c" "$SONIX/src/system/audio/headset.c" "$SONIX/src/system/core/config.c" -o "$OUT/remote-default-test" &&

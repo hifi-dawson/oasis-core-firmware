@@ -1327,6 +1327,8 @@ static int demo_play_settings[PLAY_SETTINGS] = {[PLAY_GAPLESS] = 1, [PLAY_RESUME
 static int play_setting(int which) {
     if (which == PLAY_DRE && !demo_as_r1 && !demo_as_r3p2) /* DRE is the R1's converter's, and the R3 Pro II's (D236) */
         return -1;
+    if (which == PLAY_DSD_SENT && demo_play_settings[PLAY_DSD_PCM]) /* and as set: a USB-C DAC with no volume control (D483) */
+        return 1;
     return which >= 0 && which < PLAY_SETTINGS ? demo_play_settings[which] : 0;
 }
 static void play_setting_set(int which, int value) {

@@ -10,6 +10,7 @@
 #include <alsa/asoundlib.h>
 #include <dirent.h>
 #include <limits.h>
+#include <pthread.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <string.h>
@@ -59,6 +60,15 @@ static unsigned int volume_count = 1; // how many channels that control carries
 // device publishes none.
 static unsigned int volume_tlv[64];
 static bool volume_has_db;
+
+// The level is written by whoever moves the volume, by the poll when a device
+// arrives, and by the playback thread around a DoP stream.
+static pthread_mutex_t level_lock = PTHREAD_MUTEX_INITIALIZER;
+// One at a time chooses the output: the poll and Bluetooth's worker both do, and
+// the last of them has to have seen what the other one changed.
+static pthread_mutex_t route_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool dop_on;					// the level is the control's, for a DoP stream
+static volatile bool dop_held = true; // and the control holds it
 
 // Which of the two controls the port has. Decided at the first question and
 // kept: both are platform devices, there from boot or not at all.
@@ -481,15 +491,19 @@ static void find_volume_control(int card) {
 //     above silence, and neither can be seen from here;
 //   * with [usb] hardware_volume = 1 and a dB scale, the control takes the
 //     nearest step at or above the target and the samples the difference, so
-//     a coarse or shallow control still moves smoothly all the way down.
+//     a coarse or shallow control still moves smoothly all the way down;
+//   * for a DoP stream (usbaudio_dop), all of it on the control, at the
+//     nearest step at or below the target, and nothing on the samples.
 //
 // The value written is read back. A driver is allowed to round it; sitting at
 // the top of its range after being asked for well below is a control that does
 // nothing, and then it is given up and the samples take the whole level.
-void usbaudio_apply_volume(int percent) {
+//
+// Under level_lock. Says whether the control holds the level of a DoP stream.
+static bool put_level(int percent) {
 	if (active_card < 0) {
 		swvolume_clear_usb_gain();
-		return;
+		return true;
 	}
 	if (percent < 0) {
 		percent = 0;
@@ -502,17 +516,17 @@ void usbaudio_apply_volume(int percent) {
 
 	if (!volume_control[0] || volume_max <= volume_min) {
 		swvolume_set_usb_gain(target, mute);
-		return;
+		return false;
 	}
 
-	bool hardware = volume_has_db && config_get_int("usb", "hardware_volume", 0);
+	bool hardware = volume_has_db && (dop_on || config_get_int("usb", "hardware_volume", 0));
 	long value = volume_max;
 	long hw_db = 0;
 	if (mute) {
 		value = volume_min;
 	} else if (volume_has_db) {
 		long want = hardware ? target : 0;
-		if (snd_tlv_convert_from_dB(volume_tlv, volume_min, volume_max, want, &value, hardware ? 1 : -1) < 0) {
+		if (snd_tlv_convert_from_dB(volume_tlv, volume_min, volume_max, want, &value, hardware && !dop_on ? 1 : -1) < 0) {
 			value = volume_max;
 		}
 		if (value < volume_min) {
@@ -527,13 +541,20 @@ void usbaudio_apply_volume(int percent) {
 		}
 	}
 	long rest = target - hw_db;
-	swvolume_set_usb_gain(rest < 0 ? rest : 0, mute);
+	// Whichever of the two turns the sound down moves first, so that a level
+	// going from one to the other is never on neither of them.
+	if (!dop_on) {
+		swvolume_set_usb_gain(rest, mute);
+	}
 
 	snd_ctl_t *ctl;
 	char card[32];
 	snprintf(card, sizeof(card), "hw:%d", active_card);
 	if (snd_ctl_open(&ctl, card, 0) < 0) {
-		return;
+		if (dop_on) {
+			swvolume_set_usb_gain(target, mute);
+		}
+		return false;
 	}
 
 	snd_ctl_elem_id_t *id;
@@ -565,12 +586,13 @@ void usbaudio_apply_volume(int percent) {
 
 	// Asked for something below the top and still sitting at the top. The slack
 	// is never zero: on a control with only a few steps, max - 0 would read as
-	// "stuck" the moment the level really is the maximum.
+	// "stuck" the moment the level really is the maximum. Nor is a control that
+	// sits exactly where it was asked to.
 	long slack = (volume_max - volume_min) / 20;
 	if (slack < 1) {
 		slack = 1;
 	}
-	bool stuck = value <= volume_max - slack && back >= volume_max - slack;
+	bool stuck = back > value && value <= volume_max - slack && back >= volume_max - slack;
 	if (wrote < 0 || stuck) {
 		fprintf(stderr,
 				"usbaudio: '%s' did not take %d%% (asked %ld, reads %ld); the level goes to the samples "
@@ -578,8 +600,59 @@ void usbaudio_apply_volume(int percent) {
 				volume_control, percent, value, back);
 		volume_control[0] = '\0';
 		swvolume_set_usb_gain(target, mute);
+		return false;
 	}
+	if (!dop_on) {
+		return false;
+	}
+	swvolume_set_usb_gain(rest, mute);
+	long back_db = 0;
+	return mute || (volume_has_db &&
+					snd_tlv_convert_to_dB(volume_tlv, volume_min, volume_max, back, &back_db) >= 0 && back_db <= target);
 }
+
+// Under level_lock. The playback thread reads dop_held at any moment, without
+// the lock: the answer only, and not a "no" for as long as it takes to find it.
+static void apply_level(int percent) { dop_held = put_level(percent); }
+
+void usbaudio_apply_volume(int percent) {
+	pthread_mutex_lock(&level_lock);
+	apply_level(percent);
+	pthread_mutex_unlock(&level_lock);
+}
+
+bool usbaudio_dop(bool on) {
+	pthread_mutex_lock(&level_lock);
+	// For DoP written again even when it is there already: a plug that lost
+	// contact between two polls is the same card, back at a level of its own.
+	if (on || dop_on) {
+		dop_on = on;
+		apply_level(get_volume_percent());
+	}
+	bool held = dop_held;
+	if (on && !held) {
+		dop_on = false;
+		apply_level(get_volume_percent());
+	}
+	pthread_mutex_unlock(&level_lock);
+	return !on || held;
+}
+
+bool usbaudio_takes_dop(void) {
+	pthread_mutex_lock(&level_lock);
+	bool takes = active_card < 0;
+	if (!takes && volume_control[0] && volume_max > volume_min && volume_has_db) {
+		int percent = get_volume_percent();
+		long least = 0;
+		takes = percent <= 0 ||
+				(snd_tlv_convert_to_dB(volume_tlv, volume_min, volume_max, volume_min, &least) >= 0 &&
+				 least <= alsa_volume_gain_db100(percent));
+	}
+	pthread_mutex_unlock(&level_lock);
+	return takes;
+}
+
+bool usbaudio_dop_held(void) { return dop_held; }
 
 // Who the port belongs to.
 //
@@ -673,31 +746,43 @@ static void arbitrate_port(bool audio_present) {
 	}
 }
 
+// In the stock player's own order: it plays on the connected port with the
+// highest priority, and there USB is 7, Bluetooth 6 and the two jacks 5 and 3,
+// whichever was connected first.
+void usbaudio_route_output(void) {
+	char pcm[160] = "";
+	pthread_mutex_lock(&route_lock);
+	if (active_card >= 0) {
+		// plughw and not hw: what comes out of the decoder is whatever the file
+		// held, and a USB headset takes the two or three formats it was built
+		// for. The plug layer converts; hw would simply refuse to open.
+		snprintf(pcm, sizeof(pcm), "plughw:%d,0", active_card);
+	} else {
+		bluetooth_output_pcm(pcm, (int)sizeof(pcm));
+	}
+	audio_set_output_device(pcm[0] ? pcm : NULL);
+	pthread_mutex_unlock(&route_lock);
+}
+
 void usbaudio_poll(void) {
 	// Who owns the port comes first, and is asked whatever playback is doing:
 	// the arbitration is about the socket, not about where the sound goes.
 	int card = find_usb_card();
 	arbitrate_port(card >= 0);
 
-	// Bluetooth wins outright over where playback goes. Both would be pointing
-	// it somewhere, and the one the listener is wearing is the one that was
-	// chosen deliberately; fighting over audio_set_output_device() from two
-	// pollers is how the sound ends up somewhere nobody asked for.
-	if (bluetooth_audio_active()) {
+	// The same card is not enough: the engine puts the output back on the jack by
+	// itself when Bluetooth's sink has gone (audio.c), which can be just as a
+	// card is chosen here. It is then chosen again.
+	char pcm[64], output[160];
+	snprintf(pcm, sizeof(pcm), "plughw:%d,0", card);
+	audio_get_output_device(output, sizeof(output));
+	if (card == active_card && (card < 0 || strcmp(output, pcm) == 0)) {
 		return;
 	}
 
-	if (card == active_card) {
-		return;
-	}
-
+	pthread_mutex_lock(&level_lock);
 	active_card = card;
 	if (card >= 0) {
-		char pcm[64];
-		// plughw and not hw: what comes out of the decoder is whatever the file
-		// held, and a USB headset takes the two or three formats it was built
-		// for. The plug layer converts; hw would simply refuse to open.
-		snprintf(pcm, sizeof(pcm), "plughw:%d,0", card);
 		char where[PATH_MAX];
 		read_card_id(card, active_name, sizeof(active_name));
 		card_device_path(card, where, sizeof(where));
@@ -709,15 +794,15 @@ void usbaudio_poll(void) {
 		// the top of its range. The other order puts a full-scale burst into a
 		// pair of headphones somebody is wearing.
 		find_volume_control(card);
-		usbaudio_apply_volume(get_volume_percent());
-		audio_set_output_device(pcm);
+		apply_level(get_volume_percent());
 	} else {
 		active_name[0] = '\0';
 		volume_control[0] = '\0';
-		swvolume_clear_usb_gain();
-		fprintf(stderr, "usbaudio: the port is empty again; playback goes back to the jacks\n");
-		audio_set_output_device(NULL);
+		apply_level(0); // nothing on the port to have a level
+		fprintf(stderr, "usbaudio: the port is empty again; playback goes back to Bluetooth or the jacks\n");
 	}
+	pthread_mutex_unlock(&level_lock);
+	usbaudio_route_output();
 }
 
 bool usbaudio_active(void) { return active_card >= 0; }

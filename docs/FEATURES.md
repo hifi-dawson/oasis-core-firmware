@@ -65,7 +65,7 @@ How to read it:
 
 - One tap away from Now Playing, the bottom player and the pull-down, even with both optional players hidden (D05, D24). A swipe in from the right edge of Now Playing opens it, following the finger (D24, D133).
 - Each row has a grip to drag it by, in its ...'s place; a hold on a row opens the track's whole menu, with Move earlier, Move later and Remove from Up next at its top; a swipe to the left takes a row out; a notice offers Undo for 5 seconds (D429, D435). Each row can say its place in the queue and its length, two switches off at first (D435).
-- Add, remove, move and play next, keeping each entry's identity, duplicates included. Add to queue goes to the end, and Play next straight after what plays, an album in its order (D422; tried on the RS2 II), each after those added that way still to come, in the order pressed (D434; PC only).
+- Add, remove, move and play next, keeping each entry's identity, duplicates included. Add to queue goes to the end, and Play next straight after what plays, an album in its order (D422; tried on the RS2 II), every time it is pressed, so the last pressed plays first (D484; PC only).
 - The queue and position come back at the next start, paused (D28).
 - **Save as playlist** makes a new playlist of the whole queue, in its order (D285; PC only).
 
@@ -135,17 +135,17 @@ How to read it:
   - AP80 Pro Max: the ES9219C's Fast and Slow roll-off, gain, DSD compensation (D180).
   - M1 Plus: the ES9069Q's eight filters by Shanling's names, gain (D208).
   - R3 Pro II: its two CS43198 with the R1's four filters, NOS, DRE, gain and DSD compensation (D236).
-- **DSD output**: DoP or PCM (D170).
+- **DSD output**: DoP or PCM (D170). To a USB-C DAC as DoP only where the DAC can turn it down itself, else as PCM (D483).
 - **Line out** (D193): a switch in Settings, Volume and replay gain, and a pull-down tile. It asks first, holds the volume at the line level, ends by itself when the jack changes, and is refused, saying why, with nothing in the jack, on Bluetooth or on USB-C. The 4.4 mm socket too on the RS2 II, R3 Pro II and M1 Plus, as their makers have it; none at all on the F28 (D384). The R3 Pro II was tried on it on 2026-12-14; the M1 Plus has not been. On the AP80 Pro Max it was tried from the old `feature/ap80-line-out`; the unit runs `main`'s code since 2026-11-14, and its own line out has not been tried there yet. The tile was tried by the user on 2026-12-14: on with a 3.5 mm cable, and refused without a word on 4.4 mm, put right in D383.
 - **Replay gain**: off, track, album, or track when shuffled (D114); a page of its own (D149), with a pre-amp of -12 to +12 dB (D287; PC only). Tracks without it are measured on the player, by hand or, when turned on, by itself while it charges (off at first, D378), by ReplayGain 2.0's rules, and kept in Oasis's database or written into FLAC and MP3 tags as chosen (D148, D149, D152, D161).
 - **Equalizer, parametric EQ and MSEB** on Sonix's engines, with presets kept by Oasis; parametric presets in Equalizer APO's format, so AutoEq's files load as they are (D78, D79, D84). Every band and value (the Equalizer's and MSEB's bands, the parametric frequency, gain, Q and pre-gain) is typed on a keypad, with no slider (D353 to D355). The user's parametric and graphic presets travel with DAP sync, and a parametric preset of more than ten filters says "Uses 10 of N filters" on the Presets page (D362). The Equalizer's presets are GraphicEQ files in `/.oasis/EQ`: one copied there is an import, each saved one a file to copy off, an AutoEq curve sampled at the ten bands, a half-dB file saying "Rounded to whole dB" (D363). AutoEq's online search is left out.
-- **Channel balance** and a **volume limit** for each output (D114), in force on the one in use, as is its own saved volume (D389).
+- **Channel balance** and a **volume limit** for each output (D114), in force on the one in use, as is its own saved volume (D389). Over USB-C both hold everything played, DSD and a phone's music too (D483; PC only).
 - **Headphone remote**: the buttons on the headphones' cable, a switch in Controls, on unless turned off; only where the player can read them (D390).
 - **Playback**: gapless (on unless turned off, D425), crossfade 1 to 12 s, resume where you left off, volume at start (D168).
 
 ## USB
 
-- **USB audio out** to a DAC or USB-C headphones, with the music paused when the output carrying it is unplugged (D55).
+- **USB audio out** to a DAC or USB-C headphones, with the music paused when the output carrying it is unplugged (D55). What is playing moves to it as it is plugged in, from Bluetooth headphones too, and stays there while they are connected (D485, D487; PC only).
 - **DAC mode** for a computer: the computer's sound through the player's own converter (D56, D75); on Home if added (D57). Not on the M1 Plus, whose kernel cannot make it (D226). While it is on, playing here is refused wherever it is asked for, a Queue row and a book's Play included, and the page stays where it was (D400).
 - **The USB DAC screen** (D397; tried on the RS2 II): the rate the connected computer, phone or tablet chose and PCM or DSD, with Filter, gain and, on the RS2 II, Darwin a tap away. While DAC mode is on it is Now Playing: the bottom player and Home's card say USB DAC and open it. It comes up as DAC mode is turned on.
 - **Share the card** with a computer: a sheet asks once per cable; the card goes as a plain drive and comes back on an eject, an unplug or Take the card back, after which the library looks for changes (D73). The port is held for the computer while it has the card, which a Mac needs (D223). A card another program holds is not offered (D209; not yet in the HiBy players' or the AP80's build). On the M1 Plus the card goes in ADB's place (D217).

@@ -28,6 +28,7 @@
 #include "src/system/remote/dlna.h"
 #include "src/system/audio/alsa-controls.h"
 #include "src/system/audio/audio.h"
+#include "src/system/audio/usbaudio.h"
 #include "src/system/playback/device_state.h"
 #include "src/gui/shell/gui.h"
 
@@ -97,7 +98,7 @@ static int done(char *ssid, int size) {
 static const OasisWifiOps sonix_wifi = {get, networks, set_on, scan, join, leave, forget, done};
 
 /* Bluetooth through bluetooth.h, which brings up and takes down bluez, bluealsa and the pairing
- * agent itself, and moves the music to the headphones and back by itself (audio_set_output_device). */
+ * agent itself, and moves the music to the headphones and back by itself, unless a USB-C DAC is in (usbaudio.h). */
 static void bt_get(OasisBt *out) {
     bt_device_t d;
     bool connected = bluetooth_connected_device(&d);
@@ -106,7 +107,7 @@ static void bt_get(OasisBt *out) {
         bluetooth_get_codecs(codecs, BT_MAX_CODECS, selected, sizeof(selected));
     *out = (OasisBt){.on = bluetooth_get_enabled(), .busy = bluetooth_busy(), .scanning = bluetooth_scan_running(),
                      .state = connected ? BT_CONNECTED : bluetooth_get_state() == BT_STATE_OFF ? BT_OFF : BT_ON,
-                     .rate = bluetooth_sink_rate(), .audio = bluetooth_audio_active(),
+                     .rate = bluetooth_sink_rate(), .audio = bluetooth_audio_active() && !usbaudio_active(), /* D487 */
                      .volume_sync = bluetooth_volume_sync(), .serial = bluetooth_devices_serial()};
     if (connected) {
         snprintf(out->name, sizeof(out->name), "%s", d.name[0] ? d.name : d.mac);

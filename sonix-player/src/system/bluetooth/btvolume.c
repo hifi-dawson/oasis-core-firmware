@@ -250,6 +250,13 @@ static void apply_local(int percent) {
 	gui_notify_volume(percent);
 }
 
+// The level the headphones are due, wherever the music is now: with a DAC on the
+// USB-C port the level in force is the DAC's.
+static int level_for_headphones(void) {
+	int kept = volume_profile_is_bluetooth() ? -1 : volume_profile_level(true);
+	return kept >= 0 ? kept : get_volume_percent();
+}
+
 static void *btvolume_worker(void *unused) {
 	(void)unused;
 	thread_be_background("btvolume");
@@ -262,6 +269,7 @@ static void *btvolume_worker(void *unused) {
 	// so far.
 	uint32_t adopt_deadline = 0;
 	int adopt_seen = -1;
+	int adopt_said = -1; // what the headphones said while the music was elsewhere
 
 	for (;;) {
 		char path[PATH_MAX_LEN];
@@ -355,20 +363,36 @@ static void *btvolume_worker(void *unused) {
 					state = BTV_ADOPT;
 					adopt_deadline = 0;
 					adopt_seen = -1;
+					adopt_said = -1;
 				} else {
 					// Nothing to adopt: either the volume is separate, or this
 					// stream has already been adopted and what counts now is the
 					// player's level, which has to be put back on the stream.
 					state = BTV_READY;
-					local = get_volume_percent();
+					local = level_for_headphones();
 				}
+			}
+
+			// The music has gone to a DAC on the USB-C port with the headphones
+			// still connected. Their buttons move their own level and not the
+			// DAC's, and it is taken again when the music comes back to them.
+			if (state == BTV_READY && sync_on && !volume_profile_is_bluetooth()) {
+				state = BTV_ADOPT;
+				adopt_deadline = 0;
+				adopt_seen = -1;
+				adopt_said = -1;
 			}
 
 			if (state == BTV_ADOPT) {
 				// Not before the output has actually moved over: the level read
 				// here is applied through the player's volume, and until the
 				// swap has happened that level belongs to the jack's profile.
+				// What they say of it before that is kept until then.
 				if (!volume_profile_is_bluetooth()) {
+					if (remote >= 0) {
+						adopt_said = remote;
+					}
+					adopt_deadline = 0;
 					wait_ms = TICK_MS;
 				} else if (adopt_deadline == 0) {
 						// The first read serves two purposes: knowing what is on
@@ -382,6 +406,15 @@ static void *btvolume_worker(void *unused) {
 						adopt_seen = volume;
 						adopt_deadline = now_ms() + ADOPT_SETTLE_MS;
 						wait_ms = TICK_MS;
+						// Said already, and still so: a stream begun anew since
+						// would be back at bluealsa's starting value.
+						if (adopt_said >= 0 && adopt_said == volume && volume < BT_VOLUME_MAX) {
+							printf("btvolume: the headphones had said %d/127; the player follows them\n", volume);
+							apply_local(bt_to_local(volume));
+							state = BTV_READY;
+							local = -1;
+						}
+						adopt_said = -1;
 					} else {
 						pthread_mutex_lock(&lock);
 						bus_broken = true;

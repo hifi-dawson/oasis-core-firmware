@@ -2,7 +2,7 @@
 
 `sonix-player/` and `sonix-packer/` are [Sonix Player](https://github.com/Tartarus6/sonix-player), by M4ttiA and contributors, under the GNU General Public License, version 3. Each starts from the upstream commit named below and was changed for the players Oasis Core runs on and for Oasis Core. These are the files changed, with lines added and taken out.
 
-## `sonix-player/`, as of `994c0fa`, last changed 2026-12-25
+## `sonix-player/`, as of `7109d3e`, last changed 2026-12-26
 
 From upstream `3f72a85` (2026-10-26).
 
@@ -164,9 +164,9 @@ From upstream `3f72a85` (2026-10-26).
 | 6 | 6 | `sonix-player/src/gui/shell/volume_overlay.c` |
 | 32 | 4 | `sonix-player/src/gui/streaming/podcastpage.c` |
 | 38 | 26 | `sonix-player/src/main.c` |
-| 350 | 23 | `sonix-player/src/system/audio/alsa-controls.c` |
+| 355 | 25 | `sonix-player/src/system/audio/alsa-controls.c` |
 | 41 | 0 | `sonix-player/src/system/audio/alsa-controls.h` |
-| 151 | 4 | `sonix-player/src/system/audio/audio.c` |
+| 344 | 27 | `sonix-player/src/system/audio/audio.c` |
 | 6 | 0 | `sonix-player/src/system/audio/audio.h` |
 | 237 | 0 | `sonix-player/src/system/audio/darwin.c` |
 | 80 | 0 | `sonix-player/src/system/audio/darwin.h` |
@@ -182,15 +182,21 @@ From upstream `3f72a85` (2026-10-26).
 | 0 | 46 | `sonix-player/src/system/audio/metronome.h` |
 | 19 | 0 | `sonix-player/src/system/audio/replaygain.c` |
 | 11 | 0 | `sonix-player/src/system/audio/replaygain.h` |
-| 795 | 94 | `sonix-player/src/system/bluetooth/bluetooth.c` |
-| 28 | 2 | `sonix-player/src/system/bluetooth/bluetooth.h` |
+| 13 | 7 | `sonix-player/src/system/audio/swvolume.c` |
+| 10 | 4 | `sonix-player/src/system/audio/swvolume.h` |
+| 114 | 29 | `sonix-player/src/system/audio/usbaudio.c` |
+| 34 | 0 | `sonix-player/src/system/audio/usbaudio.h` |
+| 801 | 102 | `sonix-player/src/system/bluetooth/bluetooth.c` |
+| 30 | 3 | `sonix-player/src/system/bluetooth/bluetooth.h` |
 | 45 | 0 | `sonix-player/src/system/bluetooth/btformat.h` |
 | 17 | 9 | `sonix-player/src/system/bluetooth/btreceiver.c` |
 | 35 | 0 | `sonix-player/src/system/bluetooth/btstack.c` |
 | 8 | 0 | `sonix-player/src/system/bluetooth/btstack.h` |
+| 34 | 1 | `sonix-player/src/system/bluetooth/btvolume.c` |
 | 12 | 0 | `sonix-player/src/system/core/brand.h` |
 | 4 | 5 | `sonix-player/src/system/core/panel.h` |
 | 4 | 1 | `sonix-player/src/system/core/respath.h` |
+| 7 | 0 | `sonix-player/src/system/decode/dsd.c` |
 | 1 | 1 | `sonix-player/src/system/decode/stb_vorbis_decl.h` |
 | 138 | 9 | `sonix-player/src/system/device/axpcharge.c` |
 | 8 | 3 | `sonix-player/src/system/device/axpcharge.h` |

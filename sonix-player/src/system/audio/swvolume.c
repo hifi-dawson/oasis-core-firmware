@@ -1,6 +1,5 @@
 #include "swvolume.h"
 
-#include "src/system/audio/audio.h"
 #include "src/system/audio/usbaudio.h"
 
 #include <math.h>
@@ -98,9 +97,9 @@ int64_t swvolume_coefficient(int percent) {
 // configuration, and AVRCP absolute volume here). On a USB device that
 // publishes a control of its own, that control is written directly.
 //
-// Bluetooth is asked first and separately: usbaudio_poll() gives up as soon as
-// Bluetooth is playing, so a USB card that was in use keeps saying so while the
-// sound is going over the air.
+// Which of them a stream goes to is asked of the stream (audio.c,
+// level_on_samples), and not of the route: a USB card that is plugged in moves
+// the route while the track goes on over the air until it is opened again.
 // The gain usbaudio.c asked for, as a Q31 coefficient; 0 is silence. Written
 // whole by the thread that moves the volume and read by the playback thread,
 // the same word-sized handoff as sw_index.
@@ -121,9 +120,6 @@ void swvolume_clear_usb_gain(void) {
 }
 
 bool swvolume_active(void) {
-	if (audio_output_is_bluetooth()) {
-		return false;
-	}
 	if (!usbaudio_active()) {
 		return false;
 	}
@@ -257,5 +253,15 @@ void swvolume_apply_s32(int32_t *samples, int count) {
 	}
 	for (int i = 0; i < count; i++) {
 		samples[i] = (int32_t)SWVOLUME_SCALE(samples[i], gain);
+	}
+}
+
+void swvolume_apply_dop(int32_t *words, int count) {
+	int64_t gain = 0;
+	if (gain_now(&gain) != SW_MUTE) {
+		return;
+	}
+	for (int i = 0; i < count; i++) {
+		words[i] = (int32_t)(((uint32_t)words[i] & 0xFF000000u) | 0x00696900u);
 	}
 }

@@ -26,6 +26,7 @@
 
 #include "src/system/bluetooth/airpods.h"
 #include "src/system/audio/audio.h"
+#include "src/system/audio/usbaudio.h"
 #include "src/system/bluetooth/btlog.h"
 #include "src/system/bluetooth/btreceiver.h"
 #include "src/system/bluetooth/btstack.h"
@@ -1578,14 +1579,11 @@ static void do_auto_codec(const char *mac);
 static char codec_auto_done[BT_MAC_MAX]; // worker only
 
 // Points the playback thread at the right ALSA device: the bluealsa PCM of
-// whatever is connected while there is an A2DP sink, the jack otherwise. Called
-// whenever either of those two things can have changed. The name is picked up at
-// the next PCM open; nothing here interrupts a running stream.
-static void apply_output_routing(void) {
-	char pcm[128];
-	bluetooth_output_pcm(pcm, (int)sizeof(pcm));
-	audio_set_output_device(pcm[0] ? pcm : NULL);
-}
+// whatever is connected while there is an A2DP sink, the jack otherwise, and a
+// DAC on the USB-C port before either (usbaudio.c). Called whenever either of
+// those first two can have changed. The name is picked up at the next PCM open;
+// nothing here interrupts a running stream.
+static void apply_output_routing(void) { usbaudio_route_output(); }
 
 // True when `name` is only the device's own address dressed up -- bluez uses
 // "AA-BB-CC-DD-EE-FF" as the alias of anything that never told it a name.

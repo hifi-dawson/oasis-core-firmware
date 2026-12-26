@@ -43,6 +43,13 @@ bool usbaudio_ensure_dual(void);
 // watches the headphone jacks.
 void usbaudio_poll(void);
 
+// Points playback at the output that comes first of those there are: the DAC on
+// the port, then Bluetooth headphones, then the jacks, as the stock player ranks
+// them. Asked for by the poll, and by bluetooth.c as headphones come and go. The
+// name is picked up at the next PCM open; nothing here interrupts a stream.
+#define USBAUDIO_ROUTES_OUTPUT 1
+void usbaudio_route_output(void);
+
 // Whether the sound is going out over the port right now.
 bool usbaudio_active(void);
 
@@ -60,5 +67,32 @@ void usbaudio_apply_volume(int percent);
 // is empty. When it is false and the port is busy, nothing in the chain holds
 // the level any more and the software volume takes it over -- see swvolume.c.
 bool usbaudio_has_volume_control(void);
+
+// DSD sent as DoP over the port. Its words are bits with a marker, not samples,
+// and cannot be scaled, so its level can only be the device's own control's:
+// the stock player leaves it to that control too.
+//
+// usbaudio_dop(true) puts the level there, before a DoP stream is opened, and
+// says whether the control holds it: no louder than asked, on a control that
+// has a dB scale, moves, and reaches that low. (As far as its driver says:
+// Linux's answers a read from what it last wrote, so a control that takes a
+// value and does nothing with it is not found out. The stock player does not
+// look.) When it says no, nothing has changed and the track has to go as PCM.
+// usbaudio_dop(false) gives the level back to the samples, once a stream of
+// samples is open: not before, because until then what plays may be a DoP
+// stream.
+//
+// Always yes with nothing on the port: the player's own converter holds it.
+#define USBAUDIO_HAS_DOP_LEVEL 1
+bool usbaudio_dop(bool on);
+
+// Whether usbaudio_dop(true) would be worth asking: false when it is known
+// that it would say no. Changes nothing.
+bool usbaudio_takes_dop(void);
+
+// Whether the level of the DoP stream that is open is still held. It stops
+// being when the volume is turned down past the end of the control, or when
+// the control is found to do nothing.
+bool usbaudio_dop_held(void);
 
 #endif /* USBAUDIO_H */

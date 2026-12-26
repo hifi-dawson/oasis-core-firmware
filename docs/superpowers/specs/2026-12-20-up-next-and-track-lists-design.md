@@ -2,6 +2,8 @@
 
 **Amended on 2026-12-21 by D435 (section 8): Up next has no Edit, a grip in each row's ... place and its menu on a hold, and its numbers and lengths start off.**
 
+**Amended on 2026-12-25 by D484 (section 6): Play next goes straight after the track playing, every time it is pressed.**
+
 2026-12-20. Chosen by the user ("Take the set") from captures of every option at 480x800, 480x720, 360x640, 320x480 and 240x320, and mock-ups for the apps.
 
 ## Why
@@ -62,15 +64,16 @@ The rules are Android's `LongNames.kt`, as they are:
 - Android's choice of 2026-11-08, "⋯ on track rows instead of lengths", is changed by this: both show. Where a row has no room for both, the length is on the artist's line.
 - Firmware: Sonix's library has no lengths. Oasis reads each file's header once, at the lowest priority, the list on screen first, and keeps them in a file of its own with the file's size and date. It never runs while the card is shared or a scan runs.
 
-### 6. Play next keeps the order it is pressed in
-Added the same day. The user's answer in the parity audit's session, as it relayed it: asked "Should Play next keep the order you press it in, everywhere?", "Order pressed".
-- What is added with Play next goes after the tracks already added that way that are still to come, and straight after the track playing when there are none. An album, or several rows, go in as one block, in their own order. Pressed on A, then on B, then on C once A has started: B, then C.
+### 6. Play next goes straight after the track playing
+Changed on 2026-12-25, for every product. The user, after using the rule before it on Windows, where a track went "after the next track, not after the currently playing track": "Always straight after".
+- What is added with Play next goes straight after the track playing, every time it is pressed. Pressed on A, then on B, B plays first.
+- An album, or several rows, go in as one block, in their own order, before anything Play next added earlier.
 - With Shuffle on, the same, in the order heard; and Add to queue goes last in the order heard.
-- A row moved, taken out or put back does not break it: where the last one added is gone or has been moved, the last one still in its place counts. Undo puts a row back as one of them if it was one.
+- Nothing about earlier presses counts: not a row moved, taken out or put back, nor Clear upcoming, a new queue, or Shuffle turned on or off. Turning Shuffle on still deals the tracks to come anew, those Play next added among them.
 - Play next on a row already in Up next follows the same rule.
-- A new queue and Clear upcoming end it.
-- Turning Shuffle on deals the tracks to come anew, so the order starts again. After Shuffle is turned on or off, what was added still counts at most where it is still straight after the track playing. It is not kept over a restart.
-- Apps: Android, Windows, Mac, iPhone, and the Apple TV's new Play next. The firmware keeps the order while the same track plays and starts again when the track changes; that part is the parity audit's to change, after pull request 312.
+- Products: the firmware, Android, Windows, Mac, iPhone and Apple TV. Windows had it first (the Windows app#351); the firmware's is D484.
+
+**Before, from 2026-12-20 to 2026-12-25,** Play next kept the order it was pressed in (the user's "Order pressed", asked "Should Play next keep the order you press it in, everywhere?" in the parity audit's session; the firmware's D434). What was added went after the tracks already added that way that were still to come, and straight after the track playing only when there were none: A, then B, played A first. A new queue and Clear upcoming ended that order; a row moved by hand no longer counted.
 
 ### 7. Clear upcoming asks first
 Added the same day. The user's answer in the parity audit's session, as it relayed it: "Always ask".

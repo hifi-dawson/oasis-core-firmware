@@ -42,9 +42,10 @@ void swvolume_set_index(int percent);
 void swvolume_set_usb_gain(long db100, bool mute);
 void swvolume_clear_usb_gain(void);
 
-// Whether the attenuation is being applied to the stream right now. Only ever
-// on the USB-C port: on the jacks the converter holds the level and over
-// Bluetooth the headphones do. There it is the gain usbaudio.c set, when that
+// Whether the attenuation is being applied to a stream on the USB-C port. Only
+// ever there: on the jacks the converter holds the level and over Bluetooth the
+// headphones do, and whether a stream goes there is for its owner to say
+// (audio.c, level_on_samples). There it is the gain usbaudio.c set, when that
 // is below unity, or the index curve for a device with no control of its own
 // before usbaudio.c has set one.
 bool swvolume_active(void);
@@ -65,11 +66,16 @@ int64_t swvolume_coefficient(int percent);
 // reads across sample boundaries and writes past the last frame. 8-bit is
 // unsigned, with silence at 128 rather than 0.
 //
-// All four return at once when the software volume is not in circuit, and fill
+// All of them return at once when the software volume is not in circuit, and fill
 // the buffer with silence at index 0.
 void swvolume_apply_u8(unsigned char *samples, int count);
 void swvolume_apply_s16(short *samples, int count);
 void swvolume_apply_s24_3le(unsigned char *samples, int count);
 void swvolume_apply_s32(int32_t *samples, int count);
+
+// The same for DoP words, which cannot be scaled: only the silence, which for
+// DSD is a pattern of its own (0x69), under the markers that keep the DAC in
+// DSD. Any other level is the device's own control's (usbaudio_dop).
+void swvolume_apply_dop(int32_t *words, int count);
 
 #endif /* SWVOLUME_H */

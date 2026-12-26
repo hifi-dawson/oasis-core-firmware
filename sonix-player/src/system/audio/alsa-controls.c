@@ -1372,8 +1372,11 @@ static void apply_volume_hw(int percent) {
 	// The DAC's attenuation does nothing to a stream that is being encoded
 	// and sent over the air, so connected headphones are told separately over
 	// AVRCP. Free when Bluetooth is off or the setting is: the call looks at
-	// two booleans and returns.
-	bluetooth_notify_volume(percent);
+	// two booleans and returns. Connected headphones while the music is on a
+	// USB-C DAC hear nothing: the level is the DAC's.
+	if (profile_out == VOLUME_OUTPUT_BLUETOOTH) {
+		bluetooth_notify_volume(percent);
+	}
 
 	// The DSD offset is named when it is in force, because otherwise the raw
 	// value in this line does not follow from the index and the gain table and

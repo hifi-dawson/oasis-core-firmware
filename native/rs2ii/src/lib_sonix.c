@@ -1315,6 +1315,14 @@ static int play_setting(int which) {
         return cs43198_board() ? get_dac_dre() : audio_dre_supported() ? audio_get_dre() : -1;
     case PLAY_DSD_PCM:
         return config_get_bool("audio", "dsd_to_pcm", false);
+    case PLAY_DSD_SENT: /* D483: with a track up, what the engine opened; with none, what it would */
+        if (audio_get_status() != AUDIO_STATUS_STOPPED)
+            return !get_dac_dop();
+#ifdef USBAUDIO_HAS_DOP_LEVEL
+        if (!usbaudio_takes_dop())
+            return 1;
+#endif
+        return es9018k2m_board() || config_get_bool("audio", "dsd_to_pcm", false);
     case PLAY_LINEOUT: /* D193 */
         return lineout_is_active();
     case PLAY_LINEOUT_BLOCK: /* as the engine refuses it, said before asking */
@@ -6782,70 +6790,6 @@ static void playing_from(char *kind, size_t kind_size, char *title, size_t title
     snprintf(kind, kind_size, "%s", k);
     snprintf(title, title_size, "%s", t);
 }
-/* Play next in the order it is pressed (G50, D434): what is added that way goes after those added that way still to come,
- * and straight after the track playing when there are none; an album or several rows as one block. Sonix's own chain
- * (playlist_insert_next) holds only while the same track plays, so Oasis keeps its own: each one added, by its path and
- * its place, in the order added. Other changes to the queue (Files' delete, an Undo, the engine's own) move them without
- * saying, so each is found again by its path near where it was; one gone, or now behind the track playing, no longer
- * counts. A row moved by hand no longer counts (the design's section 6); a new queue and Clear upcoming end it all, and
- * turning Shuffle on or off keeps only those still straight after the track playing. Not kept over a restart. */
-typedef struct {
-    char *path;
-    int slot;
-} NextAdded;
-static NextAdded *next_added;
-static int next_count, next_cap;
-#define NEXT_REACH 256 /* how far from its place one is looked for */
-static void next_forget(void) {
-    for (int i = 0; i < next_count; i++)
-        free(next_added[i].path);
-    next_count = 0;
-}
-static void next_find(void) {
-    int now = playlist_current_index(), n = playlist_count(), kept = 0;
-    char *taken = n > 0 ? calloc((size_t)n, 1) : NULL;
-    for (int i = 0; i < next_count; i++) {
-        NextAdded *a = &next_added[i];
-        int found = -1;
-        char path[512];
-        for (int d = 0; taken && d <= NEXT_REACH && found < 0; d++)
-            for (int sign = 1; sign >= -1 && found < 0; sign -= 2) {
-                int at = a->slot + sign * d;
-                if ((d || sign > 0) && at > now && at < n && !taken[at] && playlist_path_at(at, path, sizeof(path)) &&
-                    !strcmp(path, a->path))
-                    found = at;
-            }
-        if (found < 0) {
-            free(a->path);
-            continue;
-        }
-        taken[found] = 1;
-        a->slot = found;
-        next_added[kept++] = *a;
-    }
-    next_count = kept;
-    free(taken);
-}
-static void next_note(const char *path, int slot) {
-    for (int i = 0; i < next_count; i++) /* those after it are a place further on */
-        next_added[i].slot += next_added[i].slot >= slot;
-    if (next_count == next_cap) {
-        int cap = next_cap ? next_cap * 2 : 32;
-        NextAdded *grown = realloc(next_added, (size_t)cap * sizeof(*grown));
-        if (!grown)
-            return;
-        next_added = grown;
-        next_cap = cap;
-    }
-    char *copied = copy(path);
-    if (copied)
-        next_added[next_count++] = (NextAdded){copied, slot};
-}
-/* Where the next goes: after the last added still there, or straight after the track playing. */
-static int next_place(void) {
-    next_find();
-    return next_count ? next_added[next_count - 1].slot + 1 : playlist_current_index() + 1;
-}
 /* Sonix keeps shuffle and repeat as one mode. */
 static void modes(bool *shuffle, int *repeat) {
     playback_mode_t m = playlist_get_mode();
@@ -6858,28 +6802,7 @@ static void set_modes(bool shuffle, int repeat) {
     playback_mode_t m = repeat == REPEAT_ONE ? PLAYBACK_MODE_REPEAT_ONE
                         : shuffle            ? (repeat == REPEAT_ALL ? PLAYBACK_MODE_SHUFFLE_REPEAT : PLAYBACK_MODE_SHUFFLE)
                                              : (repeat == REPEAT_ALL ? PLAYBACK_MODE_REPEAT_ALL : PLAYBACK_MODE_NORMAL);
-    bool was_shuffle;
-    int was_repeat;
-    modes(&was_shuffle, &was_repeat);
     playlist_set_mode(m);
-    if (was_shuffle != shuffle) { /* D434: what was added counts only while still straight after the track playing */
-        next_find();
-        int at = playlist_current_index() + 1, kept = 0;
-        for (bool more = true; more;) {
-            more = false;
-            for (int i = kept; i < next_count && !more; i++)
-                if (next_added[i].slot == at) {
-                    NextAdded a = next_added[i];
-                    next_added[i] = next_added[kept];
-                    next_added[kept++] = a;
-                    at++;
-                    more = true;
-                }
-        }
-        for (int i = kept; i < next_count; i++)
-            free(next_added[i].path);
-        next_count = kept;
-    }
     device_state_queue_changed();
 }
 /* In DAC mode the computer is what plays (D56): one output, one writer. */
@@ -6893,7 +6816,6 @@ static bool play(Item item, int index);
 static bool play_list(ListKind kind, int owner, int position) {
     if (dac_owns_output())
         return false;
-    next_forget(); /* a new queue (D434) */
     if (kind == LIST_HISTORY) {
         int track = history_at(position);
         return track >= 0 && play((Item){ITEM_TRACK, track}, 0);
@@ -6919,7 +6841,6 @@ static bool play_list(ListKind kind, int owner, int position) {
 static bool play(Item item, int index) {
     if (dac_owns_output())
         return false;
-    next_forget(); /* a new queue (D434) */
     switch (item.type) {
     case ITEM_ALBUM:
         return play_list(LIST_ALBUM_TRACKS, item.id, index);
@@ -7123,17 +7044,15 @@ static int enqueue_items(const Item *items, int count, bool next) {
     int n = items_paths(items, count, paths, max), added = 0;
     if (!playlist_count() && n) {
         /* Nothing queued yet: the selection becomes the queue, paused at its start. */
-        next_forget();
         device_state_play_list((const char *const *)paths, n, 0);
         device_state_toggle_play_pause();
         added = n;
     } else if (next) {
-        int place = next_place(); /* the first there, each of the rest after the one before (D434) */
+        /* The first straight after the track playing, whatever Play next added before, each of the rest after the one
+         * before (D484). Not playlist_insert_next, whose own chain would keep the order pressed. */
+        int place = playlist_current_index() + 1;
         for (int i = 0; i < n; i++)
-            if (playlist_insert_at(paths[i], place + added)) {
-                next_note(paths[i], place + added);
-                added++;
-            }
+            added += playlist_insert_at(paths[i], place + added);
     } else /* not playlist_enqueue, which plays them next unless SonixOS's own setting says the end (D422) */
         for (int i = 0; i < n; i++)
             added += playlist_insert_at(paths[i], INT_MAX);
@@ -7148,7 +7067,6 @@ static int add_to_queue(Item item, bool next) { return enqueue_items(&item, 1, n
 static bool play_items(const Item *items, int count) {
     if (dac_owns_output())
         return false;
-    next_forget(); /* a new queue (D434) */
     char **paths = calloc(PLAYLIST_ADD_MAX, sizeof(char *));
     if (!paths)
         return false;
@@ -7175,26 +7093,10 @@ static bool queue_select(int index) {
     return ok;
 }
 static void move_entry(int from, int to) {
-    if (from < 0 || to < 0 || to >= playlist_count())
-        return;
-    next_find();
-    if (!playlist_move(from, to))
-        return;
-    int kept = 0;
-    for (int i = 0; i < next_count; i++) { /* moved by hand, it no longer counts (D434); the rest follow the move */
-        NextAdded a = next_added[i];
-        if (a.slot == from) {
-            free(a.path);
-            continue;
-        }
-        a.slot += from < to ? -(a.slot > from && a.slot <= to) : (a.slot >= to && a.slot < from);
-        next_added[kept++] = a;
-    }
-    next_count = kept;
-    device_state_queue_changed();
+    if (from >= 0 && to >= 0 && to < playlist_count() && playlist_move(from, to))
+        device_state_queue_changed();
 }
 static int clear_upcoming(void) {
-    next_forget(); /* D434 */
     int count = playlist_count(), current = playlist_current_index(), n = count - current - 1;
     if (current < 0 || n <= 0)
         return 0;
@@ -8201,7 +8103,6 @@ static int file_album(const char *path) {
 static bool file_play(const char *folder, const char *const *names, int count, int place) {
     if (dac_owns_output() || count <= 0 || place < 0 || place >= count)
         return false;
-    next_forget(); /* a new queue (D434) */
     char **paths = calloc((size_t)count, sizeof(*paths));
     if (!paths)
         return false;
@@ -9211,89 +9112,91 @@ bool lib_sonix_enqueue_selftest(void) {
     play((Item){ITEM_ALBUM, album[0]}, 0);
     add_to_queue(one, true);
     add_to_queue(other, true);
-    ENQUEUE_CHECK(queue_track(1) == one.id && queue_track(2) == other.id, "Play next twice: in the order asked for");
+    ENQUEUE_CHECK(queue_track(1) == other.id && queue_track(2) == one.id && queue_track(3) == at(LIST_ALBUM_TRACKS, album[0], 1),
+                  "Play next twice: the last pressed plays first");
     add_to_queue(both[0], false);
-    ENQUEUE_CHECK(queue_track(1) == one.id && queue_is(first + 2, album[1]), "Add to queue after Play next: still the end");
+    ENQUEUE_CHECK(queue_track(1) == other.id && queue_is(first + 2, album[1]), "Add to queue after Play next: still the end");
     set_modes(true, REPEAT_OFF);
     play((Item){ITEM_ALBUM, album[0]}, 0);
     set_modes(true, REPEAT_OFF);
     int count_before = queue_count();
     add_to_queue(one, false);
     ENQUEUE_CHECK(queue_track(count_before) == one.id, "Add to queue with Shuffle on: the end of the order dealt");
-    /* G50, D434: Play next in the order it is pressed. After those added that way still to come; straight after the one
-     * playing when there are none. */
+    /* D484: Play next goes straight after the track playing, each time it is pressed, whatever it added before. */
     set_modes(false, REPEAT_OFF);
     Item third = {ITEM_TRACK, at(LIST_ALBUM_TRACKS, album[2], 2)}, fourth = {ITEM_TRACK, at(LIST_ALBUM_TRACKS, album[1], 2)};
-    int x1 = at(LIST_ALBUM_TRACKS, album[0], 1);
+    int x1 = at(LIST_ALBUM_TRACKS, album[0], 1), x2 = at(LIST_ALBUM_TRACKS, album[0], 2);
     play((Item){ITEM_ALBUM, album[0]}, 0);
     add_to_queue(one, true);
     add_to_queue(other, true);
-    queue_select(1); /* the first of them has started */
+    queue_select(1); /* the last pressed has started */
     add_to_queue(third, true);
-    ENQUEUE_CHECK(queue_current() == 1 && queue_track(2) == other.id && queue_track(3) == third.id && queue_track(4) == x1,
-                  "Play next once the first added has started: after the rest still to come");
+    ENQUEUE_CHECK(queue_current() == 1 && queue_track(1) == other.id && queue_track(2) == third.id && queue_track(3) == one.id &&
+                      queue_track(4) == x1,
+                  "Play next once one it added has started: straight after that one, before the rest");
     play((Item){ITEM_ALBUM, album[0]}, 0);
     add_to_queue(one, true);
     add_to_queue(both[0], true);
-    ENQUEUE_CHECK(queue_track(1) == one.id && queue_is(2, album[1]) && queue_track(2 + second) == x1,
-                  "Play next on an album after a track: the album after it, as one block");
+    ENQUEUE_CHECK(queue_is(1, album[1]) && queue_track(1 + second) == one.id && queue_track(2 + second) == x1,
+                  "Play next on an album after a track: the whole album before the track, in order");
     add_to_queue(third, true);
-    ENQUEUE_CHECK(queue_is(2, album[1]) && queue_track(2 + second) == third.id, "and the next after the whole album");
+    ENQUEUE_CHECK(queue_track(1) == third.id && queue_is(2, album[1]), "and a track after that: before the whole album");
     play((Item){ITEM_ALBUM, album[0]}, 0);
     add_to_queue(one, true);
     add_to_queue(other, true);
-    move_entry(2, queue_count() - 1); /* the last added, moved by hand */
+    move_entry(1, queue_count() - 1); /* the last added, moved by hand */
     add_to_queue(third, true);
-    ENQUEUE_CHECK(queue_track(1) == one.id && queue_track(2) == third.id && queue_track(queue_count() - 1) == other.id,
-                  "the last added moved: after the last still in place");
+    ENQUEUE_CHECK(queue_track(1) == third.id && queue_track(2) == one.id && queue_track(queue_count() - 1) == other.id,
+                  "the last added moved to the end: the next straight after what plays, the moved one left there");
     play((Item){ITEM_ALBUM, album[0]}, 0);
     add_to_queue(one, true);
     add_to_queue(other, true);
-    remove_entry(2);
+    remove_entry(1);
     add_to_queue(third, true);
-    ENQUEUE_CHECK(queue_track(1) == one.id && queue_track(2) == third.id && queue_track(3) == x1,
-                  "the last added taken out: after the last still there");
+    ENQUEUE_CHECK(queue_track(1) == third.id && queue_track(2) == one.id && queue_track(3) == x1,
+                  "the last added taken out: the next straight after what plays");
     play((Item){ITEM_ALBUM, album[0]}, 0);
     add_to_queue(one, true);
     add_to_queue(other, true);
-    int gone = 1;
-    playlist_remove(&gone, 1); /* out by another way, as Files' delete takes a track (D280) */
-    playlist_insert_at(tracks_table.rows[fourth.id].path, 1); /* and one put back before them, as an Undo does */
+    remove_entry(1);
+    insert_entry(other.id, 1); /* Undo (D429) */
     add_to_queue(third, true);
-    ENQUEUE_CHECK(queue_track(1) == fourth.id && queue_track(2) == other.id && queue_track(3) == third.id && queue_track(4) == x1,
-                  "the queue changed under them: they are found where they now are");
-    play((Item){ITEM_ALBUM, album[0]}, 0);
+    ENQUEUE_CHECK(queue_track(1) == third.id && queue_track(2) == other.id && queue_track(3) == one.id && queue_track(4) == x1,
+                  "the last added taken out and put back by Undo: the next before it");
+    play((Item){ITEM_ALBUM, album[0]}, 1);
     add_to_queue(one, true);
-    add_to_queue(other, true);
-    remove_entry(2);
-    insert_entry(other.id, 2); /* Undo (D429) */
+    int gone = 0;
+    playlist_remove(&gone, 1); /* one already played, out by another way, as Files' delete takes a track (D280) */
     add_to_queue(third, true);
-    ENQUEUE_CHECK(queue_track(1) == one.id && queue_track(2) == other.id && queue_track(3) == third.id && queue_track(4) == x1,
-                  "the last added taken out and put back by Undo: one of them again");
+    ENQUEUE_CHECK(queue_current() == 0 && queue_track(0) == x1 && queue_track(1) == third.id && queue_track(2) == one.id &&
+                      queue_track(3) == x2,
+                  "the track playing at another place in the queue: straight after where it is now");
     play((Item){ITEM_ALBUM, album[0]}, 0);
     add_to_queue(one, true);
     clear_upcoming();
     add_to_queue(third, true);
-    ENQUEUE_CHECK(queue_count() == 2 && queue_track(1) == third.id, "Clear upcoming ends it");
-    play((Item){ITEM_ALBUM, album[0]}, 0);
-    add_to_queue(one, true);
     add_to_queue(other, true);
-    play((Item){ITEM_ALBUM, album[0]}, 1); /* a new queue */
-    add_to_queue(third, true);
-    ENQUEUE_CHECK(queue_current() == 1 && queue_track(2) == third.id, "a new queue ends it");
+    ENQUEUE_CHECK(queue_count() == 3 && queue_track(1) == other.id && queue_track(2) == third.id,
+                  "after Clear upcoming, with nothing after what plays: the same");
+    set_modes(true, REPEAT_OFF);
+    play((Item){ITEM_ALBUM, album[0]}, 0);
+    set_modes(true, REPEAT_OFF);
+    int here_on = queue_current(), dealt_next = queue_track(here_on + 1);
+    add_to_queue(one, true);
+    add_to_queue(both[0], true);
+    ENQUEUE_CHECK(queue_current() == here_on && queue_is(here_on + 1, album[1]) && queue_track(here_on + 1 + second) == one.id &&
+                      queue_track(here_on + 2 + second) == dealt_next,
+                  "Shuffle on: the next to be heard, the last pressed first, an album still in its order");
+    set_modes(false, REPEAT_OFF);
     play((Item){ITEM_ALBUM, album[0]}, 0);
     add_to_queue(one, true);
     add_to_queue(other, true);
     set_modes(true, REPEAT_OFF);
-    bool still = queue_track(queue_current() + 1) == one.id && queue_track(queue_current() + 2) == other.id;
     add_to_queue(third, true);
-    ENQUEUE_CHECK(queue_track(queue_current() + (still ? 3 : 1)) == third.id,
-                  still ? "Shuffle on, the two still straight after: after them" : "Shuffle on: straight after the one playing");
+    ENQUEUE_CHECK(queue_track(queue_current() + 1) == third.id, "Shuffle turned on after Play next: the next straight after what plays");
     set_modes(false, REPEAT_OFF);
     add_to_queue(fourth, true);
-    ENQUEUE_CHECK(queue_track(queue_current() + 1) == fourth.id || (queue_track(queue_current() + 1) == third.id &&
-                                                                     queue_track(queue_current() + 2) == fourth.id),
-                  "Shuffle off again: after those still straight after, if any");
+    ENQUEUE_CHECK(queue_track(queue_current() + 1) == fourth.id, "and turned off again: the same");
     /* Up next's rows moved, taken out and put back (D429), in the order heard, with Shuffle off and on. */
     for (int dealt = 0; dealt < 2; dealt++) {
         set_modes(dealt, REPEAT_OFF);

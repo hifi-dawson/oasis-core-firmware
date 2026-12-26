@@ -599,6 +599,7 @@ void airpods_set_device(const char *mac, const char *name) {
 }
 bool btreceiver_is_active(void) { return false; }
 void audio_set_output_device(const char *name) { (void)name; }
+void usbaudio_route_output(void) {} /* where the sound goes: usb-volume-test.c */
 void audio_get_output_device(char *out, size_t size) { snprintf(out, size, "default"); }
 bool audio_suspend_quiesce(int timeout_ms) { return timeout_ms > 0; }
 bool power_screen_is_on(void) { return true; }

@@ -33,6 +33,7 @@
 #include "status_light.h"
 #include "log_card.h"
 #include "volume_output.h"
+#include "output_follow.h"
 #include "look_owed.h"
 #include "last_sync.h"
 #include "clock_ask.h"
@@ -1054,8 +1055,8 @@ static void outputs_poll(Session *s) {
     s->jack_was = jack;
     /* The volume, its limit and its saved level are those of the way out in use: the two sockets, USB-C and Bluetooth
      * each have their own (D389). Bluetooth's is also what lets the engine hand the player's volume to the headphones, or
-     * take theirs (D255). */
-    if (volume_output_follow()) {
+     * take theirs (D255). What plays moves there with them (D485). */
+    if (output_follow()) {
         static const char *const NAMES[VOLUME_OUTPUT_COUNT] = {"3.5 mm", "4.4 mm", "usb-c", "bluetooth"};
         printf("OASIS_VOLUME_PROFILE %s level=%d\n", NAMES[volume_profile_output()], get_volume_percent());
     }

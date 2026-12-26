@@ -300,6 +300,13 @@ static bool produce(dsd_file_t *d) {
 		// Two bytes of stream per frame, sixteen bits, with the marker on top
 		// and the two bytes below it -- the earliest bit first.
 		int pairs = available / 2;
+		if (pairs == 0) {
+			// One byte left, at the end of a file with an odd number of them: half
+			// a frame, which dsd_total_frames() does not count either. Left where it
+			// was, it was looked at again for ever and the track never ended.
+			d->chan_read = d->chan_len;
+			continue;
+		}
 		if (pairs > d->pcm_capacity) {
 			pairs = d->pcm_capacity;
 		}

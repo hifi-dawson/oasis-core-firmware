@@ -448,6 +448,12 @@ static bool output_is_bluetooth(void) {
 	return strncmp(device, "bluealsa", 8) == 0;
 }
 
+// Whether the output in use can have DSD as DoP, its level on the USB-C
+// device's own control from here on where there is one. Bluetooth has no DSD,
+// and a device that cannot hold the level itself would play it at full level
+// (usbaudio.h): those are sent PCM.
+static bool output_takes_dop(void) { return !output_is_bluetooth() && usbaudio_dop(true); }
+
 // ...and over Bluetooth the wait is zero.
 //
 // bluealsa's PCM is not a sound card. The A2DP transport is acquired when the
@@ -460,9 +466,9 @@ static bool output_is_bluetooth(void) {
 // lost by it: there is no DAC to keep warm at that end of the link.
 static long paused_device_close_ms(void) { return output_is_bluetooth() ? 0 : PAUSED_DEVICE_CLOSE_MS; }
 
-// Set while the metronome waits for the output that a paused track still holds
-// (audio_external_begin_yielding): the pause hands it back at its next check
-// rather than when PAUSED_DEVICE_CLOSE_MS is up.
+// Set while another source waits for the output that a paused track still holds
+// (ask_paused_track): the pause hands it back at its next check rather than
+// when PAUSED_DEVICE_CLOSE_MS is up.
 static volatile bool paused_release_wanted;
 
 bool audio_output_is_bluetooth(void) { return output_is_bluetooth(); }
@@ -1000,6 +1006,30 @@ static snd_pcm_uframes_t chunk_for(snd_pcm_uframes_t period, int sample_rate) {
 static bool pcm_is_bluetooth(snd_pcm_t *pcm) {
 	const char *name = pcm ? snd_pcm_name(pcm) : NULL;
 	return name && strncmp(name, "bluealsa", 8) == 0;
+}
+
+static bool pcm_is_usb(snd_pcm_t *pcm) {
+	const char *name = pcm ? snd_pcm_name(pcm) : NULL;
+	return name && strncmp(name, "plughw", 6) == 0; // as usbaudio_poll() names it
+}
+
+// Whether the level of what is written to this handle is on the samples: a
+// device on the USB-C port, whose own control is not used for it (swvolume.h).
+static bool level_on_samples(snd_pcm_t *pcm) { return pcm_is_usb(pcm) && swvolume_active(); }
+
+// Whose level the samples written to this handle carry: none's, the USB-C
+// device's or the headphones'.
+typedef enum { LEVEL_OF_NONE, LEVEL_OF_USB, LEVEL_OF_BLUETOOTH } level_of_t;
+
+static level_of_t level_carried(snd_pcm_t *pcm) {
+	return !level_on_samples(pcm) ? LEVEL_OF_NONE : pcm_is_usb(pcm) ? LEVEL_OF_USB : LEVEL_OF_BLUETOOTH;
+}
+
+// Whether samples that carry that level are not for this handle, whose own has
+// to be on them: a PCM opened again can be another output, with another level.
+static bool made_for_another(snd_pcm_t *pcm, level_of_t made_for) {
+	level_of_t wanted = level_carried(pcm);
+	return wanted != LEVEL_OF_NONE && wanted != made_for;
 }
 
 // Plays out what the stream still holds, and comes back whatever happens.
@@ -1771,6 +1801,12 @@ static snd_pcm_t *open_pcm_device(int channels, int sample_rate, int bits_per_sa
 	}
 	if (pcm) {
 		dre_after_prepare();
+		// A stream of samples, whose level is on the samples: any stream but
+		// the playback thread's own while its track is DoP. A phone's music can
+		// come over a DoP track that is paused.
+		if (!get_dac_dop() || !pthread_equal(pthread_self(), playback_thread)) {
+			usbaudio_dop(false);
+		}
 	}
 	quiet_since_ms = log_ms();
 	pcm_opening = false;
@@ -2423,8 +2459,13 @@ static bool harmonic_applies(snd_pcm_t *pcm) {
 	return name && strcmp(name, AUDIO_DEFAULT_PCM) == 0;
 }
 
+// -ENOTSUP, with the PCM closed: a DoP track whose output has become one that
+// cannot have it. -EINTR also when the PCM opened again is of an output whose
+// level is on the samples and this buffer was not made for it: it is lost, and
+// not played at full level, or at another output's.
 static snd_pcm_sframes_t pcm_write_recover(snd_pcm_t **pcm, const void *buf, snd_pcm_uframes_t frames, int channels,
 										   int rate, int bits, snd_pcm_uframes_t *period) {
+	level_of_t made_for = level_carried(*pcm);
 	for (int attempt = 0; attempt < 8; attempt++) {
 		if (!*pcm) {
 			return -EIO; // a previous recovery closed it and could not get it back
@@ -2517,11 +2558,17 @@ static snd_pcm_sframes_t pcm_write_recover(snd_pcm_t **pcm, const void *buf, snd
 		// only a reboot clears it. Same move as pcm_reroute, for the same
 		// reason.
 		auto_set_output();
+		if (get_dac_dop() && !output_takes_dop()) {
+			return -ENOTSUP;
+		}
 		*pcm = open_pcm_device(channels, rate, bits, period);
 		if (!*pcm) {
 			return written; // it really is gone
 		}
 		fprintf(stderr, "audio[%ld]: pcm reopened (recovery %d)\n", log_ms(), attempt + 1);
+		if (made_for_another(*pcm, made_for)) {
+			return -EINTR;
+		}
 	}
 	return -EIO;
 }
@@ -2567,6 +2614,32 @@ static bool retry_track_once(const char *filepath, const char *reason) {
 	pthread_mutex_unlock(&audio_mutex);
 	fprintf(stderr, "audio[%ld]: retrying '%s' (%s)\n", log_ms(), filepath, reason);
 	return true;
+}
+
+// A DSD track that began as DoP, on an output that cannot have it any more: a
+// DAC with no volume of its own put in while it was paused, headphones over
+// Bluetooth, or the volume turned down past what the DAC's own control reaches.
+// Opened again from the same place, it goes as PCM: `at` seconds is where the
+// decoder is, and what `pcm`, at `rate`, still holds has not been heard.
+// Whatever else has been asked for meanwhile stands. Caller holds audio_mutex.
+static void restart_as_pcm(const char *filepath, double at, snd_pcm_t *pcm, int rate) {
+	if (play_request || audio_command == AUDIO_CMD_STOP) {
+		return;
+	}
+	snd_pcm_sframes_t queued = 0;
+	if (pcm && snd_pcm_delay(pcm, &queued) >= 0 && queued > 0) {
+		at -= (double)queued / rate;
+	}
+	at = at > 0 ? at : 0;
+	fprintf(stderr, "audio[%ld]: this output cannot hold the level of DoP: '%s' goes on from %.1f s as PCM\n", log_ms(),
+			filepath, at);
+	snprintf(current_filepath, sizeof(current_filepath), "%s", filepath);
+	play_request = true;
+	play_request_ms = log_ms();
+	if (!seek_request) {
+		seek_request = true;
+		seek_target_secs = at;
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -3122,7 +3195,7 @@ static void play_wav_file(const char *filepath) {
 		// The volume, when it is this side of the cable and not in a register:
 		// a device on the USB-C port with no control of its own. A no-op, one
 		// comparison deep, on every other route.
-		if (swvolume_active()) {
+		if (level_on_samples(pcm_handle)) {
 			int samples = (int)frames_to_write * info.channels;
 			if (info.out_bits == 16) {
 				swvolume_apply_s16((short *)buffer, samples);
@@ -3310,8 +3383,18 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 	// Headphones have no DSD mode to switch into: DSD goes to them as PCM. The
 	// wired outputs take it as DoP, or as PCM too when "audio dsd_to_pcm" says so
 	// (HiBy's DSD output mode, D2P).
-	bool dsd_as_pcm = decoder_passthrough(dec) &&
-					  (output_is_bluetooth() || config_get_bool("audio", "dsd_to_pcm", false)) && decoder_dsd_to_pcm(dec);
+	// And as PCM to a USB-C device that cannot turn DoP down itself. The track
+	// before is let play out first, at the level its samples were given.
+	bool dsd = decoder_passthrough(dec);
+	bool dsd_as_pcm = dsd && (output_is_bluetooth() || config_get_bool("audio", "dsd_to_pcm", false));
+	if (dsd && !dsd_as_pcm) {
+		dsd_as_pcm = !usbaudio_takes_dop();
+	}
+	if (dsd && !dsd_as_pcm) {
+		gapless_release();
+		dsd_as_pcm = !output_takes_dop();
+	}
+	dsd_as_pcm = dsd_as_pcm && decoder_dsd_to_pcm(dec);
 
 	int channels = decoder_channels(dec);
 	int sample_rate = decoder_sample_rate(dec);
@@ -3326,6 +3409,9 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 	// DoP: the frames are DSD bits with a marker byte the DAC watches for, not
 	// audio. Nothing in the chain may touch them -- see decoder_passthrough().
 	bool passthrough = decoder_passthrough(dec);
+	// Not made PCM where it had to be, for want of memory: not played, rather
+	// than at full level or as noise.
+	bool dop_refused = passthrough && !output_takes_dop();
 	int dsd_multiple = decoder_dsd_multiple(dec);
 
 	// Hi-res sources go to the DAC at their real depth: a 24-bit FLAC plays
@@ -3383,7 +3469,9 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 		// Any held PCM goes first: a DAC about to switch to DSD must not still
 		// have the previous track's PCM tail queued.
 		gapless_release();
-		set_dac_dop(1);
+		if (!dop_refused) {
+			set_dac_dop(1);
+		}
 	}
 
 	snd_pcm_uframes_t period_size;
@@ -3394,7 +3482,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 	playback_follow(pcm_handle);
 	if (pcm_handle) {
 		pcm_device_open = true;
-	} else {
+	} else if (!dop_refused) {
 		pcm_handle = open_pcm_device(channels, out_rate, out_bits, &period_size);
 	}
 	if (!pcm_handle && out_bits == 32 && !passthrough && last_open_err == -ENOMEM) {
@@ -3671,6 +3759,11 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 				// over a half-asleep route stutters. No stream is live here, so
 				// poking the codec cannot stall anything.
 				auto_set_output();
+				if (passthrough && !output_takes_dop()) {
+					restart_as_pcm(filepath, (double)bytes_played / bytes_per_sec, pcm_handle, out_rate);
+					pthread_mutex_unlock(&audio_mutex);
+					break;
+				}
 				{
 					snd_pcm_uframes_t new_period = period_size;
 					pcm_handle = open_pcm_device(channels, out_rate, out_bits, &new_period);
@@ -3717,6 +3810,12 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			int now_route = alsa_output_key();
 			if (now_route != track_route) {
 				track_route = now_route;
+				if (passthrough && !output_takes_dop()) {
+					pthread_mutex_lock(&audio_mutex);
+					restart_as_pcm(filepath, (double)bytes_played / bytes_per_sec, pcm_handle, out_rate);
+					pthread_mutex_unlock(&audio_mutex);
+					break;
+				}
 				if (!pcm_reroute(&pcm_handle, channels, out_rate, out_bits, &period_size)) {
 					fprintf(stderr, "Audio: reroute failed\n");
 					pthread_mutex_lock(&audio_mutex);
@@ -3726,6 +3825,14 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 					break;
 				}
 			}
+		}
+
+		// DoP on a USB-C device goes on only while the device holds its level.
+		if (passthrough && pcm_is_usb(pcm_handle) && !usbaudio_dop_held()) {
+			pthread_mutex_lock(&audio_mutex);
+			restart_as_pcm(filepath, (double)bytes_played / bytes_per_sec, pcm_handle, out_rate);
+			pthread_mutex_unlock(&audio_mutex);
+			break;
 		}
 
 		// --- the reserve of a track that is still downloading ----------------
@@ -3917,9 +4024,13 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 
 		// And the software volume, under the same rule and for the same reason:
 		// scaling a DoP stream would stop it being DSD and start being noise.
-		if (swvolume_active() && !passthrough) {
+		// Its level is the USB-C device's own (output_takes_dop), but for the
+		// silence at 0.
+		if (level_on_samples(pcm_handle)) {
 			int samples = (int)frames_read * channels;
-			if (out_bits == 32) {
+			if (passthrough) {
+				swvolume_apply_dop((int32_t *)buffer, samples);
+			} else if (out_bits == 32) {
 				swvolume_apply_s32((int32_t *)buffer, samples);
 			} else {
 				swvolume_apply_s16((short *)buffer, samples);
@@ -3959,6 +4070,12 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			// loop handles it; this block of samples is lost, which is right --
 			// whoever pressed the key did not want to hear it.
 			continue;
+		}
+		if (written == -ENOTSUP && passthrough) {
+			pthread_mutex_lock(&audio_mutex);
+			restart_as_pcm(filepath, (double)bytes_played / bytes_per_sec, pcm_handle, out_rate);
+			pthread_mutex_unlock(&audio_mutex);
+			break;
 		}
 		if (written < 0 || !pcm_handle) {
 			fprintf(stderr, "Audio: Write failed beyond recovery: %s\n", snd_strerror((int)written));
@@ -4779,6 +4896,26 @@ static bool external_wait_closed(int ms) {
 // writes, a few tens of milliseconds.
 #define EXTERNAL_YIELD_WAIT_MS 1000
 
+// Under external_lock, with no external PCM open, so that an open device is
+// local playback's. A track paused a moment ago keeps it for a few seconds
+// more; paused, it is not playing, so it is asked to give it back now. Without
+// this a phone's music that starts within those seconds finds a USB-C DAC busy
+// and comes out of the jack, and AirPlay always does so over a playing track,
+// which it pauses just before it opens.
+static void ask_paused_track(void) {
+	pthread_mutex_lock(&audio_mutex);
+	bool paused_holding = playback_status == AUDIO_STATUS_PAUSED && pcm_device_open;
+	pthread_mutex_unlock(&audio_mutex);
+	if (!paused_holding) {
+		return;
+	}
+	paused_release_wanted = true;
+	for (int waited = 0; pcm_device_open && waited < EXTERNAL_YIELD_WAIT_MS; waited += 10) {
+		usleep(10 * 1000);
+	}
+	paused_release_wanted = false;
+}
+
 bool audio_external_begin_latency(int sample_rate, int channels, int bits, int buffer_ms) {
 	// A PCM held by gapless occupies the DAC. Callers here want to open one of
 	// their own on the same device, and without this they find it busy right
@@ -4798,6 +4935,7 @@ bool audio_external_begin_latency(int sample_rate, int channels, int bits, int b
 		pthread_mutex_unlock(&external_lock);
 		return true; // already open, and on the same terms
 	}
+	ask_paused_track();
 
 	// One frame is one sample per channel. 24-bit is the odd one out -- ALSA's
 	// S24_3LE packs it into three bytes, not four -- and this is what a partial
@@ -4845,19 +4983,6 @@ bool audio_external_begin_yielding(int sample_rate, int channels, int bits, int 
 			fprintf(stderr, "audio: the output is held by another source; not shared\n");
 			return false;
 		}
-	}
-
-	// A track paused a moment ago keeps the device for a few seconds more;
-	// paused, it is not playing, so it is asked to give it back now.
-	pthread_mutex_lock(&audio_mutex);
-	bool paused_holding = playback_status == AUDIO_STATUS_PAUSED && pcm_device_open;
-	pthread_mutex_unlock(&audio_mutex);
-	if (paused_holding) {
-		paused_release_wanted = true;
-		for (int waited = 0; pcm_device_open && waited < EXTERNAL_YIELD_WAIT_MS; waited += 10) {
-			usleep(10 * 1000);
-		}
-		paused_release_wanted = false;
 	}
 
 	if (!audio_external_begin_latency(sample_rate, channels, bits, buffer_ms)) {
@@ -4939,6 +5064,41 @@ static bool external_wait_room(long *last_progress_ms) {
 	return true;
 }
 
+// Under external_lock. The frames at the level of a USB-C device's volume, in a
+// buffer of this function's own, since they are the caller's; the frames as
+// they are when the level is not on the samples (level_on_samples). Local
+// playback does the same to its own buffer before each write. NULL when there
+// is no memory for it: silence, rather than full level.
+static const void *external_at_volume(const void *frames, int count) {
+	static unsigned char *scaled;
+	static size_t capacity;
+
+	if (!level_on_samples(external_pcm)) {
+		return frames;
+	}
+	size_t bytes = (size_t)count * (size_t)external_frame_bytes;
+	if (bytes > capacity) {
+		unsigned char *grown = realloc(scaled, bytes);
+		if (!grown) {
+			return NULL;
+		}
+		scaled = grown;
+		capacity = bytes;
+	}
+	memcpy(scaled, frames, bytes);
+	int samples = count * external_channels;
+	if (external_bits == 32) {
+		swvolume_apply_s32((int32_t *)(void *)scaled, samples);
+	} else if (external_bits == 24) {
+		swvolume_apply_s24_3le(scaled, samples);
+	} else if (external_bits == 16) {
+		swvolume_apply_s16((short *)(void *)scaled, samples);
+	} else {
+		swvolume_apply_u8(scaled, samples);
+	}
+	return scaled;
+}
+
 int audio_external_write(const void *frames, int count) {
 	pthread_mutex_lock(&external_lock);
 
@@ -4951,6 +5111,15 @@ int audio_external_write(const void *frames, int count) {
 	// place that runs often enough to notice: an external source has no decode
 	// loop of its own, and nothing else re-opens a PCM it did not open.
 	if (!external_follow_output()) {
+		pthread_mutex_unlock(&external_lock);
+		return 0;
+	}
+
+	// Once for the whole of it: a write that is taken in pieces is not turned
+	// down twice.
+	level_of_t made_for = level_carried(external_pcm);
+	frames = external_at_volume(frames, count);
+	if (!frames) {
 		pthread_mutex_unlock(&external_lock);
 		return 0;
 	}
@@ -4973,8 +5142,9 @@ int audio_external_write(const void *frames, int count) {
 		if (got == 0 || got == -EAGAIN) {
 			// No room. A bluealsa PCM is opened non-blocking (open_pcm_device),
 			// so the wait that paces the source to real time happens here; the
-			// rest of the chunk is not dropped.
-			if (!external_wait_room(&last_progress_ms)) {
+			// rest of the chunk is not dropped. Unless what it was opened
+			// again on wants a level on the samples that these do not carry.
+			if (!external_wait_room(&last_progress_ms) || made_for_another(external_pcm, made_for)) {
 				break;
 			}
 			continue;
