@@ -869,8 +869,12 @@ static int pcm_forced_buffer_ms;
 //
 //   * the track must have ended on its own. After next, stop, or another
 //     track, the previous queue is not wanted: snd_pcm_drop as usual.
-//   * no DoP. A DSD stream has the DAC in a mode of its own, and appending PCM
-//     to it is full-volume noise.
+//   * DoP only to DoP. A DSD stream has the DAC in a mode of its own, and
+//     appending PCM to it is full-volume noise; DSD64 as DoP has the very
+//     numbers of a 24-bit track at 176.4 kHz, so those alone do not tell. On
+//     the player's own card a DoP stream is held whatever ended the track, and
+//     with gapless off too: see "DoP on the player's own card" below. On the
+//     USB-C port it never is, as the DAC's control is set for it at each track.
 //   * the next track must have exactly the same format: channels, rate and
 //     depth. An open PCM is configured on those three numbers and cannot be
 //     reconfigured without closing it, which is the very thing being avoided.
@@ -905,10 +909,16 @@ static bool gapless_enabled;
 // card to finish, and nobody should queue up behind that.
 static pthread_mutex_t held_lock = PTHREAD_MUTEX_INITIALIZER;
 static snd_pcm_t *held_pcm;
+
+// Held by whoever closes the held PCM until that is done, the DAC told PCM
+// again included, and passed through by a track about to open one: opened
+// between the two, a PCM track would play into a DAC still in its DSD mode.
+static pthread_mutex_t release_lock = PTHREAD_MUTEX_INITIALIZER;
 static int held_channels;
 static int held_rate;
 static int held_bits;
 static snd_pcm_uframes_t held_period;
+static bool held_dop;
 static char held_device[sizeof(output_pcm)];
 
 // A Bluetooth stream converted to the headphones' rate is a plug of this
@@ -1093,28 +1103,210 @@ static void pcm_drain_bounded(snd_pcm_t *pcm) {
 	snd_pcm_drop(pcm);
 }
 
-// Closes the held PCM, letting it play out what it still has queued. Playback
-// thread only: nothing else touches held_pcm.
+// ---------------------------------------------------------------------------
+// DoP on the player's own card: one stream, with DSD silence where there is no
+// music
+//
+// HiBy's sound driver clears what it has played to zeros (soc_aic.ko, its
+// timer). As PCM those are silence. As DSD bits they are full level, and what
+// the RS2 II's converter makes of them, with no DoP marker either, is not known.
+// They are what plays from the moment a stream runs out until it has been
+// stopped and muted, which the driver finds out up to a period later. And each
+// start of a stream has the RS2 II's output open in DSD mode before any data
+// runs.
+//
+// So a DoP stream is stopped and started as seldom as can be: it goes on from
+// one track to the next of the same rate, and over a skip, a seek and a pause.
+// Where there is no music it gets DSD's own silence, it never runs out, and it
+// is stopped while silence plays.
+//
+// What is queued and no longer wanted is taken back with snd_pcm_rewind(), but
+// for the last moments before it plays. The driver tells where the card is once
+// a period, so of what it calls queued as much as a period may have played.
+// ---------------------------------------------------------------------------
+
+#define DOP_SILENCE 0x6969
+#define DOP_MARGIN_MS 30 // left to play beyond that period, for this thread to write what follows
+#define DOP_LAST_MS 70	 // and of silence beyond both when a stream is stopped: the driver mutes 20 ms later
+#define DOP_LEAD_MS 200	 // of silence before music that comes late or in another's place: a card can be slow
+#define DOP_AHEAD_MS 300 // silence is added below this much queued: opening a file on a slow card takes a while
+
+// The open DoP stream's last marker, and how many frames of silence it ends in.
+// The playback thread's; while the stream is held, whoever took it from there.
+static unsigned dop_marker;
+static snd_pcm_uframes_t dop_silence;
+static bool dop_was_cut; // that silence took the place of music: a skip, a seek or a pause
+
+static bool dop_stays_open(snd_pcm_t *pcm) {
+	const char *name = pcm ? snd_pcm_name(pcm) : NULL;
+	return name && strcmp(name, AUDIO_DEFAULT_PCM) == 0;
+}
+
+static snd_pcm_sframes_t pcm_queued(snd_pcm_t *pcm) {
+	snd_pcm_sframes_t queued = 0;
+	return snd_pcm_delay(pcm, &queued) < 0 || queued < 0 ? 0 : queued;
+}
+
+static snd_pcm_uframes_t dop_margin(int rate, snd_pcm_uframes_t period) {
+	return period + (snd_pcm_uframes_t)rate * DOP_MARGIN_MS / 1000;
+}
+
+// Adds silence until `want` frames of it are still to come, or the buffer is
+// full. Never waits. Music too short to have started the stream starts here, as
+// that is what a full buffer does.
+static void dop_feed(snd_pcm_t *pcm, int channels, snd_pcm_uframes_t want) {
+	int32_t words[2048];
+	while (true) {
+		snd_pcm_state_t state = snd_pcm_state(pcm);
+		snd_pcm_uframes_t queued = (snd_pcm_uframes_t)pcm_queued(pcm);
+		snd_pcm_uframes_t ahead = dop_silence < queued ? dop_silence : queued;
+		bool starting = state == SND_PCM_STATE_PREPARED && queued > 0;
+		snd_pcm_sframes_t room = snd_pcm_avail_update(pcm);
+		if (room <= 0 || !(starting || (state == SND_PCM_STATE_RUNNING && ahead < want))) {
+			return;
+		}
+		snd_pcm_uframes_t frames = sizeof(words) / sizeof(words[0]) / (size_t)channels;
+		if (frames > (snd_pcm_uframes_t)room) {
+			frames = (snd_pcm_uframes_t)room;
+		}
+		if (!starting && frames > want - ahead) {
+			frames = want - ahead;
+		}
+		unsigned marker = dop_marker;
+		for (snd_pcm_uframes_t i = 0; i < frames; i++) {
+			marker = marker == 0x05 ? 0xFA : 0x05;
+			// S24_LE, as s24_from_s32() leaves the music's words.
+			int32_t word = (int32_t)((marker << 24) | (DOP_SILENCE << 8)) >> 8;
+			for (int c = 0; c < channels; c++) {
+				words[i * (size_t)channels + (size_t)c] = word;
+			}
+		}
+		snd_pcm_sframes_t written = snd_pcm_writei(pcm, words, frames);
+		if (written <= 0) {
+			return;
+		}
+		filter_hold_wrote(pcm, state);
+		dop_marker = ((uint32_t)words[(size_t)(written - 1) * (size_t)channels] >> 16) & 0xFF;
+		dop_silence += (snd_pcm_uframes_t)written;
+	}
+}
+
+// The same, all the buffer takes, once less than DOP_AHEAD_MS is queued.
+static void dop_feed_in_time(snd_pcm_t *pcm, int channels, int rate) {
+	if (pcm_queued(pcm) < (snd_pcm_sframes_t)((long)rate * DOP_AHEAD_MS / 1000)) {
+		dop_feed(pcm, channels, (snd_pcm_uframes_t)-1);
+	}
+}
+
+// Takes back as many as `most` of the frames written last, leaving `keep` to
+// play. Returns how many, or -1 when this stream cannot go on that way.
+static snd_pcm_sframes_t dop_take_back(snd_pcm_t *pcm, snd_pcm_uframes_t keep, snd_pcm_uframes_t most) {
+	snd_pcm_state_t state = snd_pcm_state(pcm);
+	if (state != SND_PCM_STATE_RUNNING && state != SND_PCM_STATE_PREPARED) {
+		return -1;
+	}
+	snd_pcm_sframes_t spare = pcm_queued(pcm);
+	if (state == SND_PCM_STATE_RUNNING) {
+		spare -= (snd_pcm_sframes_t)keep;
+	}
+	if (spare > 0 && (snd_pcm_uframes_t)spare > most) {
+		spare = (snd_pcm_sframes_t)most;
+	}
+	if (spare <= 0) {
+		return 0;
+	}
+	snd_pcm_sframes_t taken = snd_pcm_rewind(pcm, (snd_pcm_uframes_t)spare);
+	if (taken < 0) {
+		fprintf(stderr, "audio[%ld]: DoP: nothing can be taken back (%s)\n", log_ms(), snd_strerror((int)taken));
+		return -1;
+	}
+	if (taken & 1) {
+		dop_marker ^= 0x05 ^ 0xFA;
+	}
+	dop_silence -= dop_silence < (snd_pcm_uframes_t)taken ? dop_silence : (snd_pcm_uframes_t)taken;
+	return taken;
+}
+
+// Silence in place of the music still queued. Returns how many frames of music
+// will not be heard, or -1 when the stream has to be stopped for it.
+static snd_pcm_sframes_t dop_cut(snd_pcm_t *pcm, int channels, int rate, snd_pcm_uframes_t period) {
+	snd_pcm_uframes_t silence = dop_silence;
+	snd_pcm_sframes_t taken = dop_take_back(pcm, dop_margin(rate, period), (snd_pcm_uframes_t)-1);
+	if (taken < 0) {
+		return -1;
+	}
+	dop_was_cut = true;
+	dop_feed(pcm, channels, (snd_pcm_uframes_t)-1);
+	return (snd_pcm_uframes_t)taken > silence ? taken - (snd_pcm_sframes_t)silence : 0;
+}
+
+// Before music is written: the silence is taken back. All of it when the last
+// track ended on its own and still plays, for there is no gap then; or else
+// all but DOP_LEAD_MS. And the markers go on turning, as two frames running with the same one
+// are not DoP. `words` are as the decoder gives them, the marker on top.
+static void dop_join(snd_pcm_t *pcm, int32_t *words, uint64_t frames, int channels, int rate,
+					 snd_pcm_uframes_t period) {
+	if (dop_silence > 0) {
+		snd_pcm_uframes_t margin = dop_margin(rate, period);
+		bool gapless = !dop_was_cut && (snd_pcm_uframes_t)pcm_queued(pcm) > dop_silence + margin;
+		dop_take_back(pcm, gapless ? margin : period + (snd_pcm_uframes_t)rate * DOP_LEAD_MS / 1000, dop_silence);
+		dop_silence = 0;
+	}
+	dop_was_cut = false;
+	if (frames > 0 && (uint32_t)words[0] >> 24 == dop_marker) {
+		for (uint64_t i = 0; i < frames * (uint64_t)channels; i++) {
+			words[i] = (int32_t)((uint32_t)words[i] ^ ((0x05u ^ 0xFAu) << 24));
+		}
+	}
+}
+
+// Stops the stream once what music it has is heard, while silence plays.
+static void dop_stop(snd_pcm_t *pcm, int channels, int rate, snd_pcm_uframes_t period) {
+	snd_pcm_uframes_t silence = dop_margin(rate, period) + (snd_pcm_uframes_t)rate * DOP_LAST_MS / 1000;
+	long give_up_at = log_ms() + DRAIN_TIMEOUT_MS;
+	do {
+		dop_feed(pcm, channels, silence);
+		if (snd_pcm_state(pcm) != SND_PCM_STATE_RUNNING || (snd_pcm_uframes_t)pcm_queued(pcm) <= dop_silence) {
+			break;
+		}
+		usleep(10 * 1000);
+	} while (log_ms() < give_up_at);
+	snd_pcm_drop(pcm);
+}
+
+// Closes the held PCM, letting it play out what it still has queued. When
+// another thread is already doing so, comes back once it has.
 static void gapless_release(void) {
+	pthread_mutex_lock(&release_lock);
 	pthread_mutex_lock(&held_lock);
 	snd_pcm_t *pcm = held_pcm;
+	bool dop = held_dop;
 	held_pcm = NULL;
 	pthread_mutex_unlock(&held_lock);
 
 	if (!pcm) {
+		pthread_mutex_unlock(&release_lock);
 		return;
 	}
 	fprintf(stderr, "audio[%ld]: gapless: closing the held PCM after %ld ms\n", log_ms(), log_ms() - held_since_ms);
-	if (snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED) {
-		snd_pcm_start(pcm);
-		filter_hold_wrote(pcm, SND_PCM_STATE_PREPARED);
+	if (dop) {
+		dop_stop(pcm, held_channels, held_rate, held_period);
+	} else {
+		if (snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED) {
+			snd_pcm_start(pcm);
+			filter_hold_wrote(pcm, SND_PCM_STATE_PREPARED);
+		}
+		// Drain rather than drop: what is in there is the real tail of the track
+		// that just ended, and it has to be heard. With a deadline, because a
+		// handle that will never drain must not take the thread with it.
+		pcm_drain_bounded(pcm);
 	}
-	// Drain rather than drop: what is in there is the real tail of the track
-	// that just ended, and it has to be heard. With a deadline, because a
-	// handle that will never drain must not take the thread with it.
-	pcm_drain_bounded(pcm);
 	snd_pcm_close(pcm);
+	if (dop) {
+		set_dac_dop(0); // as at the end of a DSD track that is not held
+	}
 	pcm_device_open = false;
+	pthread_mutex_unlock(&release_lock);
 }
 
 // True while a PCM is currently being held.
@@ -1125,11 +1317,45 @@ static bool gapless_holding(void) {
 	return held;
 }
 
-// The track ended on its own and the format can be reused, so keep the PCM.
-static void gapless_hold(snd_pcm_t *pcm, int channels, int rate, int bits, snd_pcm_uframes_t period) {
+static bool gapless_holding_dop(void) {
 	pthread_mutex_lock(&held_lock);
-	held_pcm = pcm;
+	bool held = held_pcm != NULL && held_dop;
 	pthread_mutex_unlock(&held_lock);
+	return held;
+}
+
+// How much longer the held PCM may wait for a next track or, a DoP one, for more
+// silence. Playback thread only, as gapless_hold() and gapless_take() are.
+static long gapless_wait_ms(void) {
+	long wait = GAPLESS_HOLD_MS;
+	pthread_mutex_lock(&held_lock);
+	if (held_pcm && held_dop) {
+		long left = GAPLESS_HOLD_MS - (log_ms() - held_since_ms);
+		long spare = pcm_queued(held_pcm) - (long)dop_margin(held_rate, held_period);
+		wait = (long)((int64_t)spare * 1000 / held_rate);
+		wait = wait < left ? wait : left;
+		wait = wait > 10 ? wait : 10;
+	}
+	pthread_mutex_unlock(&held_lock);
+	return wait;
+}
+
+// Silence for a held DoP stream, before it runs out or, `opening`, before the
+// next track is opened. False when there is none to feed or its time is up.
+static bool gapless_feed(bool opening) {
+	pthread_mutex_lock(&held_lock);
+	bool feed = held_pcm && held_dop && (opening || log_ms() - held_since_ms < GAPLESS_HOLD_MS);
+	if (feed && opening) {
+		dop_feed_in_time(held_pcm, held_channels, held_rate);
+	} else if (feed) {
+		dop_feed(held_pcm, held_channels, (snd_pcm_uframes_t)-1);
+	}
+	pthread_mutex_unlock(&held_lock);
+	return feed;
+}
+
+// The track is over and the format can be reused, so keep the PCM.
+static void gapless_hold(snd_pcm_t *pcm, int channels, int rate, int bits, bool dop, snd_pcm_uframes_t period) {
 	held_channels = channels;
 	held_rate = rate;
 	held_bits = bits;
@@ -1142,7 +1368,16 @@ static void gapless_hold(snd_pcm_t *pcm, int channels, int rate, int bits, snd_p
 	// did not ask for.
 	const char *opened_as = pcm_device_name(pcm);
 	snprintf(held_device, sizeof(held_device), "%s", opened_as ? opened_as : AUDIO_DEFAULT_PCM);
-	fprintf(stderr, "audio[%ld]: gapless: holding the PCM (%d ch, %d Hz, %d bit)\n", log_ms(), channels, rate, bits);
+	fprintf(stderr, "audio[%ld]: gapless: holding the PCM (%d ch, %d Hz, %d bit%s)\n", log_ms(), channels, rate, bits,
+			dop ? ", DoP" : "");
+	if (dop) {
+		fprintf(stderr, "audio[%ld]: gapless: %ld ms of DoP queued, %ld of them silence\n", log_ms(),
+				(long)((int64_t)pcm_queued(pcm) * 1000 / rate), (long)((int64_t)dop_silence * 1000 / rate));
+	}
+	pthread_mutex_lock(&held_lock); // last: from here another thread may close it
+	held_pcm = pcm;
+	held_dop = dop;
+	pthread_mutex_unlock(&held_lock);
 }
 
 // Whether a bluealsa handle can be held for the next track, or taken back for
@@ -1183,8 +1418,10 @@ static bool bt_hold_usable(snd_pcm_t *pcm) {
 
 // The held PCM, when it is the one needed. On a format mismatch it is closed
 // and NULL returned, so the caller opens a device as usual.
-static snd_pcm_t *gapless_take(int channels, int rate, int bits, snd_pcm_uframes_t *period_out) {
+static snd_pcm_t *gapless_take(int channels, int rate, int bits, bool dop, snd_pcm_uframes_t *period_out) {
 	if (!gapless_holding()) {
+		pthread_mutex_lock(&release_lock); // another thread may be closing it
+		pthread_mutex_unlock(&release_lock);
 		return NULL;
 	}
 
@@ -1194,10 +1431,11 @@ static snd_pcm_t *gapless_take(int channels, int rate, int bits, snd_pcm_uframes
 	// The output route counts too: headphones can have been plugged in between
 	// the two tracks, and reprogramming the codec under a live stream is
 	// exactly what the stock binary never does.
-	if (channels != held_channels || rate != held_rate || bits != held_bits || strcmp(device, held_device) != 0 ||
-		alsa_output_key() != held_route) {
-		fprintf(stderr, "audio[%ld]: gapless: different format (%d/%d/%d against %d/%d/%d), reopening\n", log_ms(), channels,
-				rate, bits, held_channels, held_rate, held_bits);
+	if (channels != held_channels || rate != held_rate || bits != held_bits || dop != gapless_holding_dop() ||
+		strcmp(device, held_device) != 0 || alsa_output_key() != held_route) {
+		fprintf(stderr, "audio[%ld]: gapless: different format (%d/%d/%d%s against %d/%d/%d%s), reopening\n", log_ms(),
+				channels, rate, bits, dop ? " DoP" : "", held_channels, held_rate, held_bits,
+				gapless_holding_dop() ? " DoP" : "");
 		gapless_release();
 		return NULL;
 	}
@@ -1207,6 +1445,8 @@ static snd_pcm_t *gapless_take(int channels, int rate, int bits, snd_pcm_uframes
 	held_pcm = NULL;
 	pthread_mutex_unlock(&held_lock);
 	if (!pcm) {
+		pthread_mutex_lock(&release_lock); // as above: another thread got it first
+		pthread_mutex_unlock(&release_lock);
 		return NULL;
 	}
 	if (pcm_is_bluetooth(pcm) && !bt_hold_usable(pcm)) {
@@ -2840,7 +3080,7 @@ static void play_wav_file(const char *filepath) {
 	// The previous track's PCM when it stayed open and suits this one, as on
 	// the decoded path.
 	snd_pcm_uframes_t period_size;
-	snd_pcm_t *pcm_handle = gapless_take(info.channels, info.sample_rate, info.out_bits, &period_size);
+	snd_pcm_t *pcm_handle = gapless_take(info.channels, info.sample_rate, info.out_bits, false, &period_size);
 	playback_follow(pcm_handle);
 	if (pcm_handle) {
 		pcm_device_open = true;
@@ -3262,7 +3502,7 @@ static void play_wav_file(const char *filepath) {
 	bool keep_open = pcm_handle && gapless_enabled && played_to_the_end && !is_paused &&
 					 (!pcm_is_bluetooth(pcm_handle) || bt_hold_usable(pcm_handle));
 	if (keep_open) {
-		gapless_hold(pcm_handle, info.channels, info.sample_rate, info.out_bits, period_size);
+		gapless_hold(pcm_handle, info.channels, info.sample_rate, info.out_bits, false, period_size);
 		pcm_handle = NULL;
 	}
 
@@ -3336,6 +3576,15 @@ static int bluetooth_decimation(int sample_rate, int channels, int out_bits, boo
 	return sink_rate ? decimate_factor_for(sample_rate, (int)sink_rate) : 1;
 }
 
+// Whether a DoP stream kept through a pause is still the one to play on: it
+// runs, and the output is what it was, `route` included.
+static bool dop_goes_on(snd_pcm_t *pcm, int route) {
+	char device[sizeof(output_pcm)];
+	audio_get_output_device(device, sizeof(device));
+	return dop_stays_open(pcm) && snd_pcm_state(pcm) == SND_PCM_STATE_RUNNING &&
+		   strcmp(device, AUDIO_DEFAULT_PCM) == 0 && alsa_output_key() == route && output_takes_dop();
+}
+
 static void play_decoded_file(const char *filepath, decode_format_t format) {
 	decoder_t *dec = decoder_open(filepath, format);
 	if (!dec) {
@@ -3384,14 +3633,17 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 	// wired outputs take it as DoP, or as PCM too when "audio dsd_to_pcm" says so
 	// (HiBy's DSD output mode, D2P).
 	// And as PCM to a USB-C device that cannot turn DoP down itself. The track
-	// before is let play out first, at the level its samples were given.
+	// before is let play out first, at the level its samples were given: but for
+	// a DoP one, which has none on them and may go on into this track.
 	bool dsd = decoder_passthrough(dec);
 	bool dsd_as_pcm = dsd && (output_is_bluetooth() || config_get_bool("audio", "dsd_to_pcm", false));
 	if (dsd && !dsd_as_pcm) {
 		dsd_as_pcm = !usbaudio_takes_dop();
 	}
 	if (dsd && !dsd_as_pcm) {
-		gapless_release();
+		if (!gapless_holding_dop()) {
+			gapless_release();
+		}
 		dsd_as_pcm = !output_takes_dop();
 	}
 	dsd_as_pcm = dsd_as_pcm && decoder_dsd_to_pcm(dec);
@@ -3462,10 +3714,21 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 	playback_status = (audio_command == AUDIO_CMD_PAUSE) ? AUDIO_STATUS_PAUSED : AUDIO_STATUS_PLAYING;
 	pthread_mutex_unlock(&audio_mutex);
 
+	snd_pcm_uframes_t period_size;
+	// The previous track's PCM, if it stayed open and suits this one too: that
+	// is the whole of gapless. DoP goes on in DoP only -- see the comment above
+	// gapless_release().
+	snd_pcm_t *pcm_handle = dop_refused ? NULL : gapless_take(channels, out_rate, out_bits, passthrough, &period_size);
+	if (!pcm_handle) {
+		dop_marker = 0; // a new stream
+		dop_silence = 0;
+		dop_was_cut = false;
+	}
+
 	// The DAC has to be told before the stream starts, or the first periods
 	// reach it while it is still reading the words as PCM -- which at DoP
 	// levels is a bang.
-	if (passthrough) {
+	if (passthrough && !pcm_handle) {
 		// Any held PCM goes first: a DAC about to switch to DSD must not still
 		// have the previous track's PCM tail queued.
 		gapless_release();
@@ -3473,12 +3736,6 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			set_dac_dop(1);
 		}
 	}
-
-	snd_pcm_uframes_t period_size;
-	// The previous track's PCM, if it stayed open and suits this one too: that
-	// is the whole of gapless. Never for DoP -- see the comment above
-	// gapless_release().
-	snd_pcm_t *pcm_handle = passthrough ? NULL : gapless_take(channels, out_rate, out_bits, &period_size);
 	playback_follow(pcm_handle);
 	if (pcm_handle) {
 		pcm_device_open = true;
@@ -3553,6 +3810,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 	bool played_to_the_end = false;
 	int route_check = 0;
 	int track_route = alsa_output_key(); // the output auto_set_output just applied
+	bool write_failed = false;
 
 	// The time stretcher. Only on the 16-bit path: what it is for is
 	// audiobooks, which are AAC and so always 16-bit, and a hi-res FLAC has no
@@ -3660,7 +3918,10 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			// As in the WAV loop above: no device means no stream to flush, and
 			// asking alsa to drop a null one aborts the audio thread.
 			if (pcm_handle) {
-				seek_flush(pcm_handle, dropped_while_waiting);
+				if (!passthrough || !dop_stays_open(pcm_handle) ||
+					dop_cut(pcm_handle, channels, out_rate, period_size) < 0) {
+					seek_flush(pcm_handle, dropped_while_waiting);
+				}
 				is_paused = false;
 				bt_seek_probe_arm(pcm_handle);
 			}
@@ -3680,8 +3941,19 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			pthread_mutex_unlock(&audio_mutex);
 
 			if (entering) {
-				int64_t rewind_bytes = pause_stop_stream(pcm_handle, frame_bytes) * decim_factor;
-				if (rewind_bytes > 0) {
+				// A DoP stream goes on, in silence.
+				snd_pcm_sframes_t cut = passthrough && dop_stays_open(pcm_handle)
+											? dop_cut(pcm_handle, channels, out_rate, period_size)
+											: -1;
+				int64_t rewind_bytes =
+					cut >= 0 ? (int64_t)cut * frame_bytes : pause_stop_stream(pcm_handle, frame_bytes) * decim_factor;
+				if (cut >= 0) {
+					fprintf(stderr, "audio[%ld]: paused (the DoP stream goes on, %ld frames taken back)\n", log_ms(),
+							(long)cut);
+				}
+				// With none taken back there can still be a block that was
+				// decoded and not written when the pause came.
+				if (rewind_bytes > 0 || cut >= 0) {
 					// The frames still queued were never heard: put the decoder
 					// back over them so resuming carries on from where the
 					// sound actually stopped instead of skipping a beat.
@@ -3715,11 +3987,22 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			if (entering) {
 				paused_at_ms = log_ms();
 			}
+			bool dop_going =
+				passthrough && dop_stays_open(pcm_handle) && snd_pcm_state(pcm_handle) == SND_PCM_STATE_RUNNING;
+			if (dop_going) {
+				dop_feed_in_time(pcm_handle, channels, out_rate);
+			}
 			if (pcm_handle && (paused_release_wanted || (log_ms() - paused_at_ms) >= paused_device_close_ms())) {
+				if (dop_going) {
+					dop_stop(pcm_handle, channels, out_rate, period_size);
+				}
 				snd_pcm_close(pcm_handle);
 				pcm_handle = NULL;
 				pcm_device_open = false;
 				playback_follow(NULL);
+				if (passthrough) {
+					set_dac_dop(0); // a phone's music may be next here
+				}
 				fprintf(stderr, "audio[%ld]: device released while paused (DAC powered down)\n", log_ms());
 			}
 
@@ -3735,6 +4018,10 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			// command pending?" test and the music comes out stuttering.
 			if (audio_command == AUDIO_CMD_RESUME) {
 				audio_command = AUDIO_CMD_PLAY;
+			}
+			if (is_paused && passthrough && dop_goes_on(pcm_handle, track_route)) {
+				is_paused = false;
+				playback_status = AUDIO_STATUS_PLAYING;
 			}
 			if (is_paused) {
 				// An unpause always reopens the device from scratch -- see the
@@ -3763,6 +4050,10 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 					restart_as_pcm(filepath, (double)bytes_played / bytes_per_sec, pcm_handle, out_rate);
 					pthread_mutex_unlock(&audio_mutex);
 					break;
+				}
+				if (passthrough) {
+					release_external_output(); // PCM: gone before the DAC is told
+					set_dac_dop(1);
 				}
 				{
 					snd_pcm_uframes_t new_period = period_size;
@@ -4060,8 +4351,15 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 		}
 
 		health_lap(&health, STAGE_EFFECTS);
+		bool dop_stream = passthrough && dop_stays_open(pcm_handle);
+		if (dop_stream) {
+			dop_join(pcm_handle, (int32_t *)buffer, frames_read, channels, out_rate, period_size);
+		}
 		snd_pcm_sframes_t written =
 			pcm_write_recover(&pcm_handle, buffer, frames_read, channels, out_rate, out_bits, &period_size);
+		if (dop_stream && written > 0) {
+			dop_marker = (uint32_t)((int32_t *)buffer)[(size_t)(written - 1) * (size_t)channels] >> 24;
+		}
 		health_lap(&health, STAGE_WRITE);
 
 		if (written == -EINTR) {
@@ -4079,6 +4377,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 		}
 		if (written < 0 || !pcm_handle) {
 			fprintf(stderr, "Audio: Write failed beyond recovery: %s\n", snd_strerror((int)written));
+			write_failed = true;
 			if (retry_track_once(filepath, "write failure")) {
 				break; // the thread loop picks the queued replay up
 			}
@@ -4107,7 +4406,13 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 
 	pthread_mutex_lock(&audio_mutex);
 	mark_stopped_unless_replaced();
+	bool another = play_request;
 	pthread_mutex_unlock(&audio_mutex);
+
+	// DoP on the player's own card: held whatever ended the track, in silence
+	// unless it ended on its own.
+	bool keep_dop = passthrough && !write_failed && dop_stays_open(pcm_handle) &&
+					(played_to_the_end || dop_cut(pcm_handle, channels, out_rate, period_size) >= 0);
 
 	// The track ended on its own, gapless is on and nothing special happened:
 	// the PCM stays open with its queue inside and the next track appends to
@@ -4115,10 +4420,10 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 	// reason behind each.
 	//
 	// Over Bluetooth only while the handle is live: see bt_hold_usable().
-	bool keep_open = pcm_handle && gapless_enabled && played_to_the_end && !is_paused && !passthrough &&
-					 (!pcm_is_bluetooth(pcm_handle) || bt_hold_usable(pcm_handle));
+	bool keep_open = keep_dop || (pcm_handle && gapless_enabled && played_to_the_end && !is_paused && !passthrough &&
+								  (!pcm_is_bluetooth(pcm_handle) || bt_hold_usable(pcm_handle)));
 	if (keep_open) {
-		gapless_hold(pcm_handle, channels, out_rate, out_bits, period_size);
+		gapless_hold(pcm_handle, channels, out_rate, out_bits, keep_dop, period_size);
 		pcm_handle = NULL;
 	}
 
@@ -4175,6 +4480,8 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 	// tidy one.
 	if (!keep_open) {
 		set_dac_dop(0);
+	} else if (keep_dop && !played_to_the_end && !another) {
+		gapless_release(); // a stop: nothing comes after it
 	}
 	free(buffer);
 	speed_close(stretch);
@@ -4276,7 +4583,7 @@ static void *playback_thread_func(void *arg) {
 			// the PCM must be closed instead of sitting there holding the DAC.
 			struct timespec until;
 			clock_gettime(CLOCK_REALTIME, &until);
-			until.tv_nsec += (long)GAPLESS_HOLD_MS * 1000000L;
+			until.tv_nsec += gapless_wait_ms() * 1000000L;
 			until.tv_sec += until.tv_nsec / 1000000000L;
 			until.tv_nsec %= 1000000000L;
 
@@ -4284,7 +4591,9 @@ static void *playback_thread_func(void *arg) {
 				// Outside the lock: closing a PCM can mean waiting for the
 				// card to finish, and the interface must not queue behind that.
 				pthread_mutex_unlock(&audio_mutex);
-				gapless_release();
+				if (!gapless_feed(false)) {
+					gapless_release();
+				}
 				pthread_mutex_lock(&audio_mutex);
 			}
 		}
@@ -4303,6 +4612,7 @@ static void *playback_thread_func(void *arg) {
 		playback_context_active = true;
 		pthread_mutex_unlock(&audio_mutex);
 
+		gapless_feed(true);
 		play_file(filepath);
 		track_started(); // a track that never reached its open
 

@@ -2,7 +2,7 @@
 
 `sonix-player/` and `sonix-packer/` are [Sonix Player](https://github.com/Tartarus6/sonix-player), by M4ttiA and contributors, under the GNU General Public License, version 3. Each starts from the upstream commit named below and was changed for the players Oasis Core runs on and for Oasis Core. These are the files changed, with lines added and taken out.
 
-## `sonix-player/`, as of `7109d3e`, last changed 2026-12-26
+## `sonix-player/`, as of `a29c6e9`, last changed 2026-12-27
 
 From upstream `3f72a85` (2026-10-26).
 
@@ -166,7 +166,7 @@ From upstream `3f72a85` (2026-10-26).
 | 38 | 26 | `sonix-player/src/main.c` |
 | 355 | 25 | `sonix-player/src/system/audio/alsa-controls.c` |
 | 41 | 0 | `sonix-player/src/system/audio/alsa-controls.h` |
-| 344 | 27 | `sonix-player/src/system/audio/audio.c` |
+| 690 | 63 | `sonix-player/src/system/audio/audio.c` |
 | 6 | 0 | `sonix-player/src/system/audio/audio.h` |
 | 237 | 0 | `sonix-player/src/system/audio/darwin.c` |
 | 80 | 0 | `sonix-player/src/system/audio/darwin.h` |

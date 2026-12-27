@@ -15,7 +15,7 @@
 
 **Downloads:** [the latest release](https://github.com/hifi-dawson/oasis-core-firmware/releases/latest)
 
-> **This is a beta.** It's free, it comes as it is, and it's still being worked on. Changing a player's firmware carries risk, and you do it at your own. Read [Before you start](#before-you-start) first.
+> **Free, and as it is.** Changing a player's firmware carries risk, and you do it at your own. Read [Before you start](#before-you-start) first.
 
 ## What it is
 
@@ -229,6 +229,10 @@ Oasis Core's interface and device handling are its own, but its engine is [Sonix
 Sonix's source, as Oasis builds with it, is in `sonix-player/`, and its firmware packer in `sonix-packer/`. Both are changed from upstream for the players Oasis runs on and for Oasis, as listed in [docs/SONIX-CHANGES.md](docs/SONIX-CHANGES.md).
 
 Oasis Core is an independent project. It isn't made by or affiliated with HiBy, Hidizs or Shanling, or with the Sonix project.
+
+## Donate
+
+The firmware is free. If you enjoy it and would like to support the work, you can [leave a tip on Ko-fi](https://ko-fi.com/hifioasis). A tip is a thank-you: it doesn't unlock anything, and nothing is held back without one.
 
 ## License
 

@@ -62,6 +62,8 @@ Where a numbered decision already says it, it is linked rather than repeated. De
 
 **Commits and pushes at the user's word.** Branches are pushed and pull requests opened or merged when the user says so; merged branches are kept, not deleted.
 
+**Donations go through Ko-fi and GitHub Sponsors (the user, 2026-12-26).** People had written asking to support the work. Ko-fi is the main way, as anyone with a card or PayPal can use it; GitHub Sponsors stands beside it on the public repository. Advised with it: give nothing in return for a donation, and keep them apart from selling Pro, as Polar's rules (read 2026-12-26), like Paddle's, leave donations and sponsorship out. The public repository's button is [`public/github/FUNDING.yml`](../public/github/FUNDING.yml), as `tools/make_public_copy.py` writes `.github` from that folder at each release. On the website the link reads "Donate", since "Support" is the help page. The Ko-fi page is [ko-fi.com/hifioasis](https://ko-fi.com/hifioasis), opened 2026-12-26; the button, the public README and the website link to it. *Still to do:* GitHub Sponsors' approval, and Sponsorships ticked in the public repository's settings.
+
 ## Releases
 
 **A GitHub release's notes are the note alone, on every platform (the user, 2026-12-16).** The user's words, on the

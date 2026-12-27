@@ -26,7 +26,7 @@ body:
     id: test
     attributes:
       label: Would you help test it
-      description: Trying an early build carries more risk than the beta does.
+      description: Trying an early build carries more risk than a release does.
       options:
         - "Yes"
         - "No"

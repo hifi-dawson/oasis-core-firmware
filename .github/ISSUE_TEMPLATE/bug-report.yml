@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for trying the beta. One problem per report, please.
+        Thanks for telling us. One problem per report, please.
 
         This is for the **firmware** on a player. For Oasis Core Player on Mac or Windows, or the Android app, write to us through [Support](https://core.hifioasis.com/support).
 
@@ -27,7 +27,7 @@ body:
     attributes:
       label: Oasis Core version
       description: About, in Settings, shows it.
-      placeholder: 0.9.0 beta 3
+      placeholder: "1.0"
     validations:
       required: true
   - type: textarea
