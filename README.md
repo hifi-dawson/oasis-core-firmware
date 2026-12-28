@@ -11,7 +11,7 @@
 
 <p align="center"><sub>On a HiBy R3 Pro II, read off its own screen. <a href="#on-each-player">On each player</a> shows the same pages on the others.</sub></p>
 
-**Website:** [core.hifioasis.com](https://core.hifioasis.com/) · [The firmware](https://core.hifioasis.com/firmware) · [Support](https://core.hifioasis.com/support) · [Help test it](https://core.hifioasis.com/beta) · [HiFi Oasis](https://www.hifioasis.com/)
+**Website:** [core.hifioasis.com](https://core.hifioasis.com/) · [The firmware](https://core.hifioasis.com/firmware) · [Support](https://core.hifioasis.com/support) · [The apps](https://core.hifioasis.com/download) · [HiFi Oasis](https://www.hifioasis.com/)
 
 **Downloads:** [the latest release](https://github.com/hifi-dawson/oasis-core-firmware/releases/latest)
 
