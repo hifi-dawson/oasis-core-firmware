@@ -242,8 +242,22 @@ int sysserver_umount(const char *mount_point) {
 // The notification socket
 // ---------------------------------------------------------------------------
 
-static void (*g_listen_cb)(const char *message);
+// Each is told every message and picks out its own by the prefix. Bluetooth
+// listens from startup, AirPlay from the first time it is switched on.
+#define LISTENERS_MAX 4
+static pthread_mutex_t g_listen_lock = PTHREAD_MUTEX_INITIALIZER;
+static void (*g_listen_cbs[LISTENERS_MAX])(const char *message);
 static int g_listen_fd = -1;
+
+static void tell_listeners(const char *message) {
+	void (*cbs[LISTENERS_MAX])(const char *message);
+	pthread_mutex_lock(&g_listen_lock);
+	memcpy(cbs, g_listen_cbs, sizeof(cbs));
+	pthread_mutex_unlock(&g_listen_lock);
+	for (int i = 0; i < LISTENERS_MAX && cbs[i]; i++) {
+		cbs[i](message);
+	}
+}
 
 static void *sysserver_listen_thread(void *arg) {
 	(void)arg;
@@ -289,8 +303,8 @@ static void *sysserver_listen_thread(void *arg) {
 			while (offset < got) {
 				const char *message = buf + offset;
 				size_t length = strlen(message);
-				if (length && g_listen_cb) {
-					g_listen_cb(message);
+				if (length) {
+					tell_listeners(message);
 				}
 				offset += (ssize_t)length + 1;
 				if (!length) {
@@ -311,8 +325,26 @@ static void *sysserver_listen_thread(void *arg) {
 }
 
 void sysserver_listen(void (*cb)(const char *message)) {
-	if (g_listen_fd >= 0 || !cb || getenv("SONIX_NO_SYSSERVER")) {
+	if (!cb || getenv("SONIX_NO_SYSSERVER")) {
 		return;
+	}
+
+	pthread_mutex_lock(&g_listen_lock);
+	int at = 0;
+	while (at < LISTENERS_MAX && g_listen_cbs[at] && g_listen_cbs[at] != cb) {
+		at++;
+	}
+	bool full = at == LISTENERS_MAX;
+	if (!full) {
+		g_listen_cbs[at] = cb;
+	}
+	pthread_mutex_unlock(&g_listen_lock);
+	if (full) {
+		fprintf(stderr, "sysclient: no room for another listener\n");
+		return;
+	}
+	if (g_listen_fd >= 0) {
+		return; // the socket is there already
 	}
 
 	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -348,7 +380,6 @@ void sysserver_listen(void (*cb)(const char *message)) {
 		return;
 	}
 
-	g_listen_cb = cb;
 	g_listen_fd = fd;
 
 	pthread_t thread;

@@ -2,7 +2,7 @@
 
 `sonix-player/` and `sonix-packer/` are [Sonix Player](https://github.com/Tartarus6/sonix-player), by M4ttiA and contributors, under the GNU General Public License, version 3. Each starts from the upstream commit named below and was changed for the players Oasis Core runs on and for Oasis Core. These are the files changed, with lines added and taken out.
 
-## `sonix-player/`, as of `a29c6e9`, last changed 2026-12-27
+## `sonix-player/`, as of `a5e4a61`, last changed 2026-12-29
 
 From upstream `3f72a85` (2026-10-26).
 
@@ -172,8 +172,8 @@ From upstream `3f72a85` (2026-10-26).
 | 80 | 0 | `sonix-player/src/system/audio/darwin.h` |
 | 243 | 0 | `sonix-player/src/system/audio/darwinvol.c` |
 | 70 | 0 | `sonix-player/src/system/audio/darwinvol.h` |
-| 316 | 0 | `sonix-player/src/system/audio/es9069q.c` |
-| 68 | 0 | `sonix-player/src/system/audio/es9069q.h` |
+| 345 | 0 | `sonix-player/src/system/audio/es9069q.c` |
+| 78 | 0 | `sonix-player/src/system/audio/es9069q.h` |
 | 122 | 0 | `sonix-player/src/system/audio/filterhold.c` |
 | 20 | 0 | `sonix-player/src/system/audio/filterhold.h` |
 | 98 | 0 | `sonix-player/src/system/audio/jackpins.c` |
@@ -207,6 +207,8 @@ From upstream `3f72a85` (2026-10-26).
 | 29 | 0 | `sonix-player/src/system/device/pwmbacklight.h` |
 | 199 | 2 | `sonix-player/src/system/device/sysinfo.c` |
 | 46 | 1 | `sonix-player/src/system/device/sysinfo.h` |
+| 36 | 5 | `sonix-player/src/system/device/sysserver.c` |
+| 8 | 2 | `sonix-player/src/system/device/sysserver.h` |
 | 193 | 12 | `sonix-player/src/system/device/system.c` |
 | 8 | 0 | `sonix-player/src/system/device/system.h` |
 | 146 | 0 | `sonix-player/src/system/device/touchpanel.c` |
@@ -231,7 +233,7 @@ From upstream `3f72a85` (2026-10-26).
 | 52 | 0 | `sonix-player/src/system/net/transferserver.h` |
 | 40 | 1 | `sonix-player/src/system/net/webcgi.c` |
 | 1037 | 938 | `sonix-player/src/system/net/webpage.h` |
-| 133 | 13 | `sonix-player/src/system/net/wifi.c` |
+| 140 | 20 | `sonix-player/src/system/net/wifi.c` |
 | 115 | 8 | `sonix-player/src/system/net/wifitransfer.c` |
 | 14 | 2 | `sonix-player/src/system/net/wifitransfer.h` |
 | 733 | 29 | `sonix-player/src/system/playback/device_state.c` |
@@ -239,6 +241,8 @@ From upstream `3f72a85` (2026-10-26).
 | 51 | 2 | `sonix-player/src/system/playback/playlist.c` |
 | 6 | 0 | `sonix-player/src/system/playback/playlist.h` |
 | 2 | 3 | `sonix-player/src/system/playback/sleeptimer.h` |
+| 232 | 34 | `sonix-player/src/system/remote/airplay.c` |
+| 17 | 1 | `sonix-player/src/system/remote/airplay.h` |
 | 1 | 1 | `sonix-player/src/system/remote/sonixlink.c` |
 | 10 | 2 | `sonix-player/src/system/streaming/podcastdl.c` |
 | 1 | 0 | `sonix-player/src/system/streaming/podcastdl.h` |

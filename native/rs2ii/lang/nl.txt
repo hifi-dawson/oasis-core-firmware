@@ -1961,3 +1961,11 @@
 2033=Het spelende nummer onderaan elke pagina behalve Nu aan het spelen en Hierna. Tik of veeg omhoog om Nu aan het spelen te openen.
 2034=Een computer die voor Wi-Fi-sync is gekoppeld, heeft hier geen code nodig. Elke andere koppel je één keer, met een eigen code.
 2035=Het volume, de versterking en het filter van deze speler blijven zoals ze zijn.
+2036=Daar staan geen nummers in
+2037=Digitale uitgang
+2038=3,5 mm-aansluiting als coaxiale S/PDIF
+2039=Niet gebruikt: het geluid verlaat de speler als S/PDIF.
+2040=Stuurt het geluid als coaxiale S/PDIF uit de 3,5 mm-aansluiting, voor een versterker of DAC met coaxiale ingang.
+2041=Zolang hij aan is, blijft een koptelefoon op beide aansluitingen stil en verandert het volume niets.
+2042=DSD vraagt een DAC die DoP aankan, of DSD-uitvoer op PCM.
+2043=coaxiaal coax spdif versterker

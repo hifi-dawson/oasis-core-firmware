@@ -57,6 +57,7 @@
 #include "src/system/audio/usbaudio.h"
 #include "src/system/audio/audio.h"
 #include "src/system/audio/darwin.h"
+#include "src/system/audio/es9069q.h"
 #include "src/system/audio/eq.h"
 #include "src/system/audio/usbdac.h"
 #include "src/system/audio/headset.h"
@@ -662,6 +663,8 @@ static library_index_t *open_index(ListKind kind, int owner) {
             library_index_close(ix);
         return library_index_open(LIBRARY_LIST_TRACKS, LIBRARY_FILTER_ARTIST, r->key, LIBRARY_ORDER_ALBUM, false);
     }
+    case LIST_GENRE_TRACKS:
+        return (r = row(&genres_table, owner)) ? library_index_open(LIBRARY_LIST_TRACKS, LIBRARY_FILTER_GENRE, r->key, LIBRARY_ORDER_ALBUM, false) : NULL;
     case LIST_ALBUM_TRACKS:
         return (r = row(&albums_table, owner)) ? library_index_open(LIBRARY_LIST_TRACKS, LIBRARY_FILTER_ALBUM, r->key,
                                                               LIBRARY_ORDER_DEFAULT, false)
@@ -1299,6 +1302,23 @@ static bool es9018k2m_board(void) {
     return !alsa_board_is_darwin() && !alsa_board_is_cs43131() && !alsa_board_is_es9219() && !alsa_board_is_es9069q() &&
            !strcmp(oasis_device()->product, "F28");
 }
+/* The M1 Plus's digital output (D494): S/PDIF from the 3.5 mm socket in place of its sound. Shanling's player sends
+ * its one command whatever is plugged in or playing and looks at nothing else, so nothing is asked here either. */
+static bool digital_out_there(void) {
+#ifdef ES9069Q_HAS_DIGITAL_OUT
+    return oasis_device()->digital_out && alsa_board_is_es9069q();
+#else
+    return false;
+#endif
+}
+static bool digital_out_kept(void) { return config_get_bool("audio", "digital_out", false); }
+static void digital_out_tell(bool on) {
+#ifdef ES9069Q_HAS_DIGITAL_OUT
+    es9069q_set_digital(on);
+#else
+    (void)on;
+#endif
+}
 /* D168: gapless and the fade at a track's ends (the stock player's "Crossfade") are the engine's, under SonixOS's
  * own keys; where a last session left off, and the level a start sets, are Oasis's own keys. */
 static int play_setting(int which) {
@@ -1345,6 +1365,8 @@ static int play_setting(int which) {
 #else
         return -1;
 #endif
+    case PLAY_DIGITAL_OUT:
+        return digital_out_there() ? digital_out_kept() : -1;
     default:
         return 0;
     }
@@ -1395,6 +1417,12 @@ static void play_setting_set(int which, int value) {
         device_state_set_albums_in_order(value != 0);
 #endif
         return;
+    case PLAY_DIGITAL_OUT: /* D494: at once, under what plays, and kept */
+        if (!digital_out_there())
+            return;
+        config_set_bool("audio", "digital_out", value != 0);
+        digital_out_tell(value != 0);
+        break;
     default:
         return;
     }
@@ -2449,7 +2477,18 @@ static int items_paths(const Item *items, int count, char **out, int max) {
         n += item_paths(items[i], out + n, max - n);
     return n;
 }
-static int add_items_to_playlist(int playlist, const Item *items, int count) {
+/* Files' songs (D497): those the player can play, as far as max. */
+static int files_paths(const char *const *files, int count, char **out, int max) {
+    int n = 0;
+    for (int i = 0; i < count && n < max; i++) {
+        const char *slash = strrchr(files[i], '/');
+        if (playlist_is_playable_file(slash ? slash + 1 : files[i]) && (out[n] = copy(files[i])))
+            n++;
+    }
+    return n;
+}
+/* A selection of items, or files by path. */
+static int add_all_to_playlist(int playlist, const Item *items, const char *const *files, int count) {
     Row *r = row(&playlists_table, playlist);
     if (!r)
         return -1;
@@ -2461,7 +2500,7 @@ static int add_items_to_playlist(int playlist, const Item *items, int count) {
     }
     snprintf(job->name, sizeof(job->name), "%s", r->key);
     job->paths = paths;
-    job->count = items_paths(items, count, paths, PLAYLIST_ADD_MAX);
+    job->count = files ? files_paths(files, count, paths, PLAYLIST_ADD_MAX) : items_paths(items, count, paths, PLAYLIST_ADD_MAX);
     int n = job->count;
     pthread_t t;
     if (!n || pthread_create(&t, NULL, add_worker, job)) {
@@ -2474,6 +2513,8 @@ static int add_items_to_playlist(int playlist, const Item *items, int count) {
     pthread_detach(t);
     return n;
 }
+static int add_items_to_playlist(int playlist, const Item *items, int count) { return add_all_to_playlist(playlist, items, NULL, count); }
+static int files_to_playlist(int playlist, const char *const *paths, int count) { return add_all_to_playlist(playlist, NULL, paths, count); }
 static int add_to_playlist(int playlist, Item item) { return add_items_to_playlist(playlist, &item, 1); }
 static bool playlist_ask(SongAsk *out) {
     if (asks && out)
@@ -7031,9 +7072,9 @@ static int item_paths(Item item, char **out, int max) {
     return n;
 }
 #define ENQUEUE_MAX 500
-/* One item as far as ENQUEUE_MAX tracks; a selection (D155) as far as a playlist can be added to. */
-static int enqueue_items(const Item *items, int count, bool next) {
-    int max = count > 1 ? PLAYLIST_ADD_MAX : ENQUEUE_MAX;
+/* One item as far as ENQUEUE_MAX tracks; a selection (D155), or files by path (D497), as far as a playlist can be added to. */
+static int enqueue_all(const Item *items, const char *const *files, int count, bool next) {
+    int max = files || count > 1 ? PLAYLIST_ADD_MAX : ENQUEUE_MAX;
     char **paths = calloc((size_t)max, sizeof(char *));
     if (!paths)
         return 0;
@@ -7041,7 +7082,7 @@ static int enqueue_items(const Item *items, int count, bool next) {
         free(paths);
         return 0;
     }
-    int n = items_paths(items, count, paths, max), added = 0;
+    int n = files ? files_paths(files, count, paths, max) : items_paths(items, count, paths, max), added = 0;
     if (!playlist_count() && n) {
         /* Nothing queued yet: the selection becomes the queue, paused at its start. */
         device_state_play_list((const char *const *)paths, n, 0);
@@ -7063,6 +7104,8 @@ static int enqueue_items(const Item *items, int count, bool next) {
     refresh_soon();
     return added;
 }
+static int enqueue_items(const Item *items, int count, bool next) { return enqueue_all(items, NULL, count, next); }
+static int files_enqueue(const char *const *paths, int count, bool next) { return enqueue_all(NULL, paths, count, next); }
 static int add_to_queue(Item item, bool next) { return enqueue_items(&item, 1, next); }
 static bool play_items(const Item *items, int count) {
     if (dac_owns_output())
@@ -7753,6 +7796,8 @@ bool lib_sonix_open(const char *card_root, const char *data_dir) {
     audio_set_dre(config_get_bool("audio", "dre", true)); /* D170: the converter starts with it on */
     if (lib_sonix_kept_config) /* a guest has SonixOS's settings, as they are */
         remote_default();
+    if (digital_out_there()) /* D494: before anything powers the board, as Shanling's player says it at its start */
+        digital_out_tell(digital_out_kept());
     headset_init();
     /* audio_init() sets 40% before anything plays; the level then follows
      * Sonix's own boot: the remembered level of the socket in use, but never
@@ -9197,6 +9242,34 @@ bool lib_sonix_enqueue_selftest(void) {
     set_modes(false, REPEAT_OFF);
     add_to_queue(fourth, true);
     ENQUEUE_CHECK(queue_track(queue_current() + 1) == fourth.id, "and turned off again: the same");
+    /* Files' songs by path (D497): in their order, one the library has not got among them, what can't be played left out. */
+    {
+        char loose[700];
+        snprintf(loose, sizeof(loose), "%s/Not in the library.flac", oasis_card_root());
+        const char *const files[] = {tracks_table.rows[other.id].path, loose, "/tmp/words.txt", tracks_table.rows[one.id].path};
+        set_modes(false, REPEAT_OFF);
+        play((Item){ITEM_ALBUM, album[0]}, 0);
+        int put = files_enqueue(files, 4, true);
+        ENQUEUE_CHECK(put == 3 && queue_current() == 0 && queue_track(1) == other.id && queue_track(3) == one.id && queue_track(4) == x1 &&
+                          queue_track(2) >= 0 && !strcmp(tracks_table.rows[queue_track(2)].path, loose),
+                      "Play next on files: straight after what plays, in their order, the words left out");
+        put = files_enqueue(files, 4, false);
+        ENQUEUE_CHECK(put == 3 && queue_count() == first + 6 && queue_track(first + 3) == other.id && queue_track(first + 5) == one.id,
+                      "Add to queue on files: the end, in their order");
+        const char *name = "Oasis files check";
+        if (playlists_exists(name))
+            playlists_delete(name);
+        int made = create_playlist(name), adds = made >= 0 ? files_to_playlist(made, files, 4) : -1;
+        for (int i = 0; i < 100 && (i < 10 || playlists_count_tracks(name) < 3); i++) { /* added on a thread, told after */
+            gui_post_service();
+            usleep(20000);
+        }
+        ENQUEUE_CHECK(adds == 3 && playlists_count_tracks(name) == 3 && place_of(name, files[0]) == 0 && place_of(name, loose) == 1 &&
+                          place_of(name, files[3]) == 2,
+                      "To playlist on files: their order, the one the library has not got too");
+        if (made >= 0)
+            delete_playlist(made);
+    }
     /* Up next's rows moved, taken out and put back (D429), in the order heard, with Shuffle off and on. */
     for (int dealt = 0; dealt < 2; dealt++) {
         set_modes(dealt, REPEAT_OFF);
@@ -9313,6 +9386,8 @@ const LibBackend lib_sonix = {
     .files_paths_moved = files_paths_moved,
     .files_podcast = files_podcast,
     .file_play = file_play,
+    .files_enqueue = files_enqueue,
+    .files_to_playlist = files_to_playlist,
     .file_picture = file_picture,
     .file_album = file_album,
     .file_picture_release = file_picture_release,

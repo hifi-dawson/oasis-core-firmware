@@ -658,8 +658,7 @@ static void pk_type(int what) { /* 1: an address, 2: what to search for */
     naming_rename = naming_sound = -1;
     naming_unsplit = false;
     naming_text[0] = 0;
-    naming_shift = false;
-    naming_numbers = what == 1;
+    keys_start(false, what == 1);
     naming_shared = what;
     navigate(NAME_PLAYLIST, 0);
 }

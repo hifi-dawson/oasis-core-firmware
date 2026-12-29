@@ -20,8 +20,9 @@
 //   0x0D gain    0 low, 1 high
 //   0x1C headset 0 single-ended (3.5 mm), 1 balanced (4.4 mm): only noted,
 //                and read by the next power 2 or 100
-//   0x06 digital output: 1 powers the DAC down, 0 powers it up again; both
-//                sockets are silent with it on
+//   0x06 digital output: 1 powers the DAC down and has the FPGA send the
+//                sound out of the 3.5 mm socket as S/PDIF, 0 powers the DAC up
+//                again; both sockets' own sound is off with it on
 //   0x0A MQA flag, 0x1B DSD flag, 0x04 back to PCM
 //
 // Between power 1 and power 2 the FPGA wants its bitstream, the Gowin .fs
@@ -49,7 +50,8 @@ bool es9069q_power_up(void);
 void es9069q_power_down(void);
 
 // Whether the ES9069Q and the FPGA both acknowledge their addresses on the board's bus: 1 yes, 0 no, -1 cannot
-// tell (no bus found, no /dev/i2c-N). A bare one-byte read of each; nothing is written.
+// tell (no bus found, no /dev/i2c-N). A bare one-byte read of each; nothing is written. The FPGA alone while the
+// digital output is on, the ES9069Q having no supply then.
 int es9069q_board_answers(void);
 
 // Oasis Core's D361: the board up as far as this file knows, yet silent on its bus (as after some sleeps kept
@@ -64,5 +66,13 @@ void es9069q_set_mute(bool muted);
 void es9069q_set_filter(int filter); // 0..7
 void es9069q_set_gain(bool high);
 void es9069q_set_balanced(bool balanced);
+
+// The digital output, as the stock player's "Digital Output" switch (its mclSetLineOut): the sound out of the 3.5 mm
+// socket as coaxial S/PDIF, at full level whatever the volume, with no sound of either socket's own. The socket, the
+// volume, the filter, the gain and the mute may change while it is on and are there when it goes off. Said before the
+// board is powered it is only noted, as the stock player says it at its start, and the board comes up with it; on a
+// powered board the call takes about half a second. Oasis Core's D494.
+#define ES9069Q_HAS_DIGITAL_OUT 1
+void es9069q_set_digital(bool on);
 
 #endif /* ES9069Q_H */

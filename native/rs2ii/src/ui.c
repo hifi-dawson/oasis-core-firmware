@@ -3871,8 +3871,18 @@ static void bottom(void) {
 /* Rows ticked (D155): in the mini player's place, how many, and what can be done with them all. Below 360 wide five
  * tiles have 57 px each, too few for their words side by side in either size, and two rows of them would cover half
  * the list being ticked: the icons alone there, as a toolbar has them (D201). */
+#define TICK_TILES 5
+typedef struct {
+    int icon;
+    const char *words;
+    bool on;
+    int a, v;
+} TickTile;
+static int pick_tiles(TickTile *out, bool to_measure), files_pick_tiles(TickTile *out);
+static bool tick_tiles_fit(const TickTile *tiles, int n, int *x, int *w);
 static bool tick_words(void) {
-    return WD <= 120;
+    TickTile tiles[TICK_TILES];
+    return WD <= 120 && tick_tiles_fit(tiles, route.page == FILES ? files_pick_tiles(tiles) : pick_tiles(tiles, true), NULL, NULL);
 }
 static int tick_tile_h(void) {
     return tick_words() ? 46 + 2 * lv_font_get_line_height(tiny) : 52;
@@ -3881,72 +3891,158 @@ static int tick_bar_y(void) {
     return SCREEN_H - 8 - (56 + tick_tile_h() + 8);
 }
 #define TICK_WORDS_OVER 10 /* how far a tile's words may reach past each side of it */
-/* The widest single word of some words, as a font draws it. */
-static int widest_word(const char *text, const lv_font_t *f) {
-    int widest = 0;
-    char word[160];
-    for (const char *p = text; *p;) {
-        size_t n = strcspn(p, " ");
-        snprintf(word, sizeof(word), "%.*s", (int)n, p);
-        lv_point_t size;
-        lv_text_get_size(&size, word, f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-        widest = size.x > widest ? size.x : widest;
-        p += n + (p[n] == ' ');
+/* The narrowest a tile's words go on two lines, broken at a space or, in Chinese and Japanese, anywhere. */
+static int tile_words_need(const char *words) {
+    bool anywhere = (unsigned char)words[0] >= 0xe3 && !strchr(words, ' ');
+    int least = text_width(words, tiny);
+    char first[160];
+    for (const char *p = words + 1; words[0] && *p; p++) {
+        if (anywhere ? ((unsigned char)*p & 0xc0) == 0x80 : *p != ' ')
+            continue;
+        snprintf(first, sizeof(first), "%.*s", (int)(p - words), words);
+        least = LV_MIN(least, LV_MAX(text_width(first, tiny), text_width(anywhere ? p : p + 1, tiny)));
     }
-    return widest;
+    return least;
 }
-/* A tile of the bar: on with something ticked, faint and not to be tapped with nothing; a and v its action. */
-static void tick_tile_at(lv_obj_t *bar, int slot, int slots, int icon, const char *words, bool on, int a, int v) {
-    int w = (448 - SW) / slots, h = tick_tile_h();
-    lv_obj_t *t = quiet(button(bar, "", 4 + slot * w, 56, w, h, a, v));
-    lv_obj_set_style_radius(t, R_CONTROL, 0);
-    lv_obj_set_clickable(t, on);
-    icon_at(t, icon, (w - 32) / 2, tick_words() ? 8 : (h - 32) / 2, on ? accent : faint);
-    if (!tick_words())
-        return;
-    /* A long word may run a little past its tile, rather than break ("Следующим"); the tests see that
-     * no word breaks and no two neighbours meet. */
-    lv_obj_set_overflow_visible(t, true);
-    int width = widest_word(words, tiny) + 2;
-    width = width < w - 4 ? w - 4 : width > w + 2 * TICK_WORDS_OVER ? w + 2 * TICK_WORDS_OVER : width;
-    lv_obj_t *l = label(t, words, (w - width) / 2, 44, width, tiny, on ? ink : faint);
-    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_height(l, 2 * lv_font_get_line_height(tiny)); /* two lines at most; past that, cut short and found */
+#define TICK_WORDS_APART 6 /* the least between two tiles' words */
+/* The width given to a tile's words: the tile's, or what they need where that is a little more; and how wide they come out. */
+static int tile_words_width(const char *words, int tile) {
+    return LV_CLAMP(tile - 4, tile_words_need(words) + 2, tile + 2 * TICK_WORDS_OVER);
 }
-static void tick_tile(lv_obj_t *bar, int slot, int slots, int icon, const char *words, int a) {
-    tick_tile_at(bar, slot, slots, icon, words, ticks.ticked > 0 /* none ticked: nothing to do yet */, A_TICKS, a - A_TICK_ALL);
+static int tile_words_drawn(const char *words, int width) {
+    lv_point_t size;
+    lv_text_get_size(&size, words, tiny, 0, 0, width, LV_TEXT_FLAG_NONE);
+    return size.x;
+}
+/* The line over the tiles: how many are ticked, All or None, the way out; a with its values for the two. The library's
+ * bar and Files'. Where its words don't fit as they are, smaller and each with the room it needs; past that, the number
+ * alone (D497). */
+#define BUTTON_SIDES 20 /* what button() keeps beside its words */
+static void tick_bar_head(lv_obj_t *b, int ticked, bool every, int a, int all_v, int end_v) {
+    char count[48], number[16];
+    say(count, sizeof(count), T("%d selected"), ticked);
+    snprintf(number, sizeof(number), "%d", ticked);
+    const char *words = every ? T("None") : T("All"), *says = count;
+    /* Below 360 wide, All and None take 16 px more from the count, and each a size down where it needs it (D201). */
+    int give = SW > 120 ? 16 : 0, count_w = 210 - SW / 2 - give, all_x = 236 - SW / 2 - give, all_w = 148 - SW / 2 + give;
+    lv_font_t *count_f = SW > 120 ? fitting(count, bold, caption, count_w) : bold;
+    lv_font_t *all_f = SW > 120 ? fitting(words, normal, small, all_w - BUTTON_SIDES) : normal;
+    if (text_width(count, count_f) > count_w || text_width(words, all_f) > all_w - BUTTON_SIDES) {
+        lv_font_t *const count_fs[] = {bold, caption, tiny, tiny, caption, caption}, *const all_fs[] = {small, small, small, tiny, small, tiny};
+        for (int i = 0; i < 6; i++) {
+            says = i < 4 ? count : number;
+            count_f = count_fs[i];
+            all_f = all_fs[i];
+            all_w = LV_MAX(text_width(words, all_f) + BUTTON_SIDES, 44);
+            all_x = 396 - SW - all_w;
+            count_w = all_x - 20 - 4;
+            if (text_width(says, count_f) <= count_w)
+                break;
+        }
+    }
+    label(b, says, 20, (56 - lv_font_get_line_height(count_f)) / 2 + 2, count_w, count_f, ink);
+    lv_obj_t *all = quiet(button(b, words, all_x, 8, all_w, 44, a, all_v));
+    lv_obj_t *all_label = lv_obj_get_child(all, 0);
+    lv_obj_set_style_text_font(all_label, all_f, 0);
+    lv_obj_set_style_text_color(all_label, lv_color_hex(accent), 0);
+    lv_obj_t *close = quiet(button(b, "x", (396 - SW), 8, 48, 44, a, end_v));
+    lv_obj_set_style_radius(close, 22, 0);
+}
+/* The bar's tiles, no more than TICK_TILES: even, or where that brings the words of two together, as in German, each as
+ * wide as its words need and what is left shared out (D497). False where they don't fit at all: the icons alone, even.
+ * Asked five times as the bar is drawn, at each tick, and a player takes some ms to measure words: the last two answers
+ * are kept, by the words and what they are drawn in (the library's bar asks with Favorite and with Unfavorite). */
+static bool tick_tiles_measure(const TickTile *tiles, int n, int *x, int *w) {
+    int room = 448 - SW, need[TICK_TILES], sum = 0;
+    bool even = true;
+    for (int i = 0, before = 0; i < n; i++) {
+        const char *words = tiles[i].words;
+        need[i] = tile_words_need(words) + TICK_WORDS_APART;
+        sum += need[i];
+        int drawn = tile_words_drawn(words, tile_words_width(words, room / n));
+        even &= need[i] <= room / n + 2 * TICK_WORDS_OVER && (!i || (before + drawn + 1) / 2 + TICK_WORDS_APART <= room / n);
+        before = drawn;
+    }
+    bool fit = even || sum <= room;
+    for (int i = 0, at = 4; i < n; at += w[i++]) {
+        x[i] = at;
+        w[i] = even || !fit || WD > 120 ? room / n : need[i] + (room - sum) / n;
+    }
+    return fit;
+}
+static bool tick_tiles_fit(const TickTile *tiles, int n, int *x, int *w) {
+    static struct {
+        const char *words[TICK_TILES];
+        const lv_font_t *font;
+        int n, line, room, x[TICK_TILES], w[TICK_TILES];
+        bool fit;
+    } kept[2];
+    static int last;
+    int line = lv_font_get_line_height(tiny), at = -1;
+    for (int k = 0; k < 2 && at < 0; k++) {
+        bool same = kept[k].n == n && kept[k].font == tiny && kept[k].line == line && kept[k].room == 448 - SW;
+        for (int i = 0; same && i < n; i++)
+            same = kept[k].words[i] == tiles[i].words;
+        at = same ? k : at;
+    }
+    if (at < 0) {
+        at = last = !last;
+        for (int i = 0; i < n; i++)
+            kept[at].words[i] = tiles[i].words;
+        kept[at].font = tiny, kept[at].n = n, kept[at].line = line, kept[at].room = 448 - SW;
+        kept[at].fit = tick_tiles_measure(tiles, n, kept[at].x, kept[at].w);
+    }
+    if (x) {
+        memcpy(x, kept[at].x, sizeof(*x) * (size_t)n);
+        memcpy(w, kept[at].w, sizeof(*w) * (size_t)n);
+    }
+    return kept[at].fit;
+}
+/* Each on with something for it ticked, faint and not to be tapped with nothing. */
+static void tick_tiles(lv_obj_t *bar, const TickTile *tiles, int n) {
+    int x[TICK_TILES], w[TICK_TILES], h = tick_tile_h();
+    bool words = tick_words();
+    tick_tiles_fit(tiles, n, x, w);
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *t = quiet(button(bar, "", x[i], 56, w[i], h, tiles[i].a, tiles[i].v));
+        lv_obj_set_style_radius(t, R_CONTROL, 0);
+        lv_obj_set_clickable(t, tiles[i].on);
+        icon_at(t, tiles[i].icon, (w[i] - 32) / 2, words ? 8 : (h - 32) / 2, tiles[i].on ? accent : faint);
+        if (!words)
+            continue;
+        /* A long word may run a little past its tile, rather than break ("Следующим"); the tests see that
+         * no word breaks and no two neighbours meet. */
+        lv_obj_set_overflow_visible(t, true);
+        int width = w[i] == (448 - SW) / n ? tile_words_width(tiles[i].words, w[i]) : w[i] - TICK_WORDS_APART;
+        lv_obj_t *l = label(t, tiles[i].words, (w[i] - width) / 2, 44, width, tiny, tiles[i].on ? ink : faint);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_height(l, 2 * lv_font_get_line_height(tiny)); /* two lines at most; past that, cut short and found */
+    }
+}
+/* The library's. To measure, Favorite is whichever of its two words is wider: the bar keeps its height as it turns. */
+static int pick_tiles(TickTile *out, bool to_measure) {
+    bool on = ticks.ticked > 0; /* none ticked: nothing to do yet */
+    int n = 0;
+    out[n++] = (TickTile){IC_PLAY, T("Play"), on, A_TICKS, A_TICKED_PLAY - A_TICK_ALL};
+    out[n++] = (TickTile){IC_PLAY_NEXT, T("Play next"), on, A_TICKS, A_TICKED_NEXT - A_TICK_ALL};
+    out[n++] = (TickTile){IC_ADD_QUEUE, T("Add to queue"), on, A_TICKS, A_TICKED_QUEUE - A_TICK_ALL};
+    out[n++] = (TickTile){IC_ADD_PLAYLIST, T("To playlist"), on, A_TICKS, A_TICKED_PLAYLIST - A_TICK_ALL};
+    if (ticks.kind == LIST_PLAYLIST_TRACKS)
+        out[n++] = (TickTile){IC_CLOSE, T("Remove"), on, A_TICKS, A_TICKED_REMOVE - A_TICK_ALL};
+    else if (ticks_tracks()) {
+        bool loved = to_measure ? tile_words_need(T("Unfavorite")) > tile_words_need(T("Favorite")) : ticks_all_favorites();
+        out[n++] = (TickTile){loved ? IC_HEART_FILL : IC_HEART, loved ? T("Unfavorite") : T("Favorite"), on, A_TICKS, A_TICKED_FAVORITE - A_TICK_ALL};
+    } else if (ticks.kind == LIST_PLAYLISTS || ticks.kind == LIST_SEARCH_PLAYLISTS)
+        out[n++] = (TickTile){IC_TRASH, T("Delete"), on, A_TICKS, A_TICKED_DELETE - A_TICK_ALL};
+    return n;
 }
 static void pick_bar(void) {
     lv_obj_t *b = box(root, 12, tick_bar_y(), (456 - SW), 56 + tick_tile_h() + 8, raised);
     card_shape(b);
     tick_bar = b;
-    char count[48];
-    say(count, sizeof(count), T("%d selected"), ticks.ticked);
-    /* Below 360 wide, All and None take 16 px more from the count, and each a size down where it needs it (D201). */
-    int give = SW > 120 ? 16 : 0;
-    lv_font_t *count_f = SW > 120 ? fitting(count, bold, caption, 210 - SW / 2 - give) : bold;
-    label(b, count, 20, (56 - lv_font_get_line_height(count_f)) / 2 + 2, 210 - SW / 2 - give, count_f, ink);
-    bool every = ticks.ticked == ticks.count;
-    lv_obj_t *all = quiet(button(b, every ? T("None") : T("All"), 236 - SW / 2 - give, 8, 148 - SW / 2 + give, 44, A_TICKS, A_TICK_ALL - A_TICK_ALL));
-    if (give)
-        lv_obj_set_style_text_font(lv_obj_get_child(all, 0),
-                                   fitting(every ? T("None") : T("All"), normal, small, 148 - SW / 2 + give - 8), 0);
-    lv_obj_set_style_text_color(lv_obj_get_child(all, 0), lv_color_hex(accent), 0);
-    lv_obj_t *close = quiet(button(b, "x", (396 - SW), 8, 48, 44, A_TICKS, A_TICK_END - A_TICK_ALL));
-    lv_obj_set_style_radius(close, 22, 0);
-    bool playlists = ticks.kind == LIST_PLAYLISTS || ticks.kind == LIST_SEARCH_PLAYLISTS;
-    int slots = 4 + (playlists || ticks_tracks());
-    tick_tile(b, 0, slots, IC_PLAY, T("Play"), A_TICKED_PLAY);
-    tick_tile(b, 1, slots, IC_PLAY_NEXT, T("Play next"), A_TICKED_NEXT);
-    tick_tile(b, 2, slots, IC_ADD_QUEUE, T("Add to queue"), A_TICKED_QUEUE);
-    tick_tile(b, 3, slots, IC_ADD_PLAYLIST, T("To playlist"), A_TICKED_PLAYLIST);
-    if (ticks.kind == LIST_PLAYLIST_TRACKS)
-        tick_tile(b, 4, slots, IC_CLOSE, T("Remove"), A_TICKED_REMOVE);
-    else if (ticks_tracks()) {
-        bool loved = ticks_all_favorites();
-        tick_tile(b, 4, slots, loved ? IC_HEART_FILL : IC_HEART, loved ? T("Unfavorite") : T("Favorite"), A_TICKED_FAVORITE);
-    } else if (playlists)
-        tick_tile(b, 4, slots, IC_TRASH, T("Delete"), A_TICKED_DELETE);
+    tick_bar_head(b, ticks.ticked, ticks.ticked == ticks.count, A_TICKS, 0, A_TICK_END - A_TICK_ALL);
+    TickTile tiles[TICK_TILES];
+    tick_tiles(b, tiles, pick_tiles(tiles, false));
 }
 /* A row ticked or not: it and the bar drawn again where they are, the page left as it is. */
 static void ticks_shown(void) {
@@ -5098,6 +5194,18 @@ static int artist_head(void) {
     y += h + (POCKET ? 6 : 8);
     button(body, T("Shuffle"), 0, y, w, h, A_PLAY_SHUFFLED, 3);
     return y + h + (POCKET ? 8 : 16);
+}
+/* Over a genre's albums (D493): Play, in order, and Shuffle, side by side as a playlist's are; they scroll away with the
+ * albums. Their height. */
+static int genre_head(void) {
+    int w = 210 - WD / 2, h = POCKET ? 40 : COMPACT ? 48 : 56;
+    lv_obj_t *play = primary(button(body, T("Play"), 0, 0, w, h, A_PLAY, -1));
+    lv_obj_t *shuffle = button(body, T("Shuffle"), 222 - WD / 2, 0, w, h, A_PLAY_SHUFFLED, 4);
+    for (int i = 0; WD && i < 2; i++) { /* a size down where the word needs it, as the playlist's (D201) */
+        const char *word = i ? T("Shuffle") : T("Play");
+        lv_obj_set_style_text_font(lv_obj_get_child(i ? shuffle : play, 0), fitting(word, normal, fitting(word, small, tiny, w - 20), w - 20), 0);
+    }
+    return h + (POCKET ? 8 : 16);
 }
 static void album_browser(void) {
     int y = 0;
@@ -8767,6 +8875,7 @@ static bool file_moving_many; /* the move under way is file_many's */
 enum { FILE_OP_MOVE = 1 << 20, FILE_OP_DELETE, FILE_OP_DELETE_SURE, FILE_OP_HERE, FILE_OP_CANCEL, FILE_OP_COVER_MENU,
        FILE_OP_COVER_NONE, FILE_OP_COVER_FIRST, FILE_OP_COVER_IMAGE,
        FILE_OP_TICK_ALL, FILE_OP_TICK_END, FILE_OP_TICKED_MOVE /* the ticks' bar (D358) */,
+       FILE_OP_TICKED_NEXT, FILE_OP_TICKED_QUEUE, FILE_OP_TICKED_PLAYLIST /* its songs (D497) */,
        FILE_OP_TO_TOP /* + LIB_TOP_*: into the card's Music, Audiobooks or Podcasts (D321) */ };
 /* An episode's Delete, from its sheet (D280): the episode's number past this, its file then held as a hold in Files holds one. */
 #define FILE_OP_EPISODE (1 << 21)
@@ -8867,6 +8976,17 @@ static bool file_kept(const char *path) {
         return true;
     return file_own_name(top, strcspn(top, "/"));
 }
+/* The songs of what is ticked (D497), for the queue or while a playlist is picked for them. */
+#define FILES_SONGS_MAX 2000 /* as a selection of the library's */
+static char **files_ticked_songs;
+static int files_ticked_song_count;
+static void paths_free(char ***paths, int *count) {
+    for (int i = 0; i < *count; i++)
+        free((*paths)[i]);
+    free(*paths);
+    *paths = NULL;
+    *count = 0;
+}
 static bool files_ticking(void) {
     return files_ticks.on && route.page == FILES && route.id == files_ticks.id;
 }
@@ -8883,6 +9003,7 @@ static void files_ticks_end(void) {
     free(files_ticks.bits);
     free(files_ticks.boxes);
     memset(&files_ticks, 0, sizeof(files_ticks));
+    paths_free(&files_ticked_songs, &files_ticked_song_count);
     if (!file_moving_many)
         files_many_free();
 }
@@ -8973,27 +9094,51 @@ static bool files_take_ticked(void) {
     file_held_episode = -1;
     return k > 0;
 }
-/* The bar while ticking in Files (D358): how many, All or None, the way out, then Move and Delete. */
+/* A song or a folder is ticked: a folder is not looked into until it is asked for. */
+static bool files_ticked_playable(void) {
+    for (int i = 0; i < files_ticks.count && i < files_list.count; i++)
+        if (files_ticks.bits[i] && (files_list.entries[i].dir || files_kind(files_list.entries[i].name) == FILE_AUDIO))
+            return true;
+    return false;
+}
+/* The ticked rows' songs found, in the order listed, a folder's all the way down (D497). False, and said, with none. */
+static bool files_take_songs(void) {
+    paths_free(&files_ticked_songs, &files_ticked_song_count);
+    if (!files_ticking() || !files_ticks.ticked || !(files_ticked_songs = calloc(FILES_SONGS_MAX, sizeof(char *))))
+        return false;
+    char folder[1280], path[1600];
+    files_folder(route.id, folder, sizeof(folder));
+    for (int i = 0; i < files_ticks.count && i < files_list.count && files_ticked_song_count < FILES_SONGS_MAX; i++)
+        if (files_ticks.bits[i]) {
+            snprintf(path, sizeof(path), "%s/%s", folder, files_list.entries[i].name);
+            files_ticked_song_count += files_songs(path, files_ticked_songs + files_ticked_song_count, FILES_SONGS_MAX - files_ticked_song_count);
+        }
+    if (files_ticked_song_count)
+        return true;
+    paths_free(&files_ticked_songs, &files_ticked_song_count);
+    tell(T("No tracks in there"));
+    return false;
+}
+static int files_pick_tiles(TickTile *out) {
+    bool on = files_ticks.ticked > 0, songs = files_ticked_playable();
+    int n = 0;
+    out[n++] = (TickTile){IC_PLAY_NEXT, T("Play next"), songs, A_FILE_OPEN, FILE_OP_TICKED_NEXT};
+    out[n++] = (TickTile){IC_ADD_QUEUE, T("Add to queue"), songs, A_FILE_OPEN, FILE_OP_TICKED_QUEUE};
+    out[n++] = (TickTile){IC_ADD_PLAYLIST, T("To playlist"), songs, A_FILE_OPEN, FILE_OP_TICKED_PLAYLIST};
+    out[n++] = (TickTile){IC_FOLDER, T("Move"), on, A_FILE_OPEN, FILE_OP_TICKED_MOVE};
+    out[n++] = (TickTile){IC_TRASH, T("Delete"), on, A_FILE_OPEN, FILE_OP_DELETE};
+    return n;
+}
+/* The bar while ticking in Files (D358): how many, All or None, the way out, then what the songs ticked can be put in
+ * (D497), Move and Delete. */
 static void files_pick_bar(void) {
     lv_obj_t *b = box(root, 12, tick_bar_y(), (456 - SW), 56 + tick_tile_h() + 8, raised);
     card_shape(b);
     tick_bar = b;
-    char count[48];
-    say(count, sizeof(count), T("%d selected"), files_ticks.ticked);
-    int give = SW > 120 ? 16 : 0; /* as the library's bar, below 360 wide (D201) */
-    lv_font_t *count_f = SW > 120 ? fitting(count, bold, caption, 210 - SW / 2 - give) : bold;
-    label(b, count, 20, (56 - lv_font_get_line_height(count_f)) / 2 + 2, 210 - SW / 2 - give, count_f, ink);
-    bool every = files_ticks.ticked && files_ticks.ticked == files_tickable();
-    const char *all_words = every ? T("None") : T("All");
-    lv_obj_t *all = quiet(button(b, all_words, 236 - SW / 2 - give, 8, 148 - SW / 2 + give, 44, A_FILE_OPEN, FILE_OP_TICK_ALL));
-    if (give)
-        lv_obj_set_style_text_font(lv_obj_get_child(all, 0), fitting(all_words, normal, small, 148 - SW / 2 + give - 8), 0);
-    lv_obj_set_style_text_color(lv_obj_get_child(all, 0), lv_color_hex(accent), 0);
-    lv_obj_t *close = quiet(button(b, "x", (396 - SW), 8, 48, 44, A_FILE_OPEN, FILE_OP_TICK_END));
-    lv_obj_set_style_radius(close, 22, 0);
-    bool on = files_ticks.ticked > 0;
-    tick_tile_at(b, 0, 2, IC_FOLDER, T("Move"), on, A_FILE_OPEN, FILE_OP_TICKED_MOVE);
-    tick_tile_at(b, 1, 2, IC_TRASH, T("Delete"), on, A_FILE_OPEN, FILE_OP_DELETE);
+    tick_bar_head(b, files_ticks.ticked, files_ticks.ticked && files_ticks.ticked == files_tickable(), A_FILE_OPEN,
+                  FILE_OP_TICK_ALL, FILE_OP_TICK_END);
+    TickTile tiles[TICK_TILES];
+    tick_tiles(b, tiles, files_pick_tiles(tiles));
 }
 /* A hold on a row (D229): since D358 it ticks the row, a tick box shown on every row, and the bar at the foot holds
  * what can be done; a hold while ticking ticks or unticks as a tap does. */
@@ -9732,6 +9877,23 @@ static void files_op(int op) {
         break;
     case FILE_OP_TICKED_MOVE: /* where to: the card's own folders or another (D229, D321) */
         modal = FILE_ASK;
+        break;
+    case FILE_OP_TICKED_NEXT:
+    case FILE_OP_TICKED_QUEUE: {
+        if (!files_take_songs())
+            break;
+        int count = lib->files_enqueue((const char *const *)files_ticked_songs, files_ticked_song_count, op == FILE_OP_TICKED_NEXT);
+        files_ticks_end();
+        char msg[80];
+        say(msg, sizeof(msg), count == 1 ? T("Added 1 track to queue") : T("Added %d tracks to queue"), count);
+        tell(msg);
+        break;
+    }
+    case FILE_OP_TICKED_PLAYLIST:
+        if (files_take_songs()) {
+            picker_ticks = true;
+            modal = PLAYLIST_PICKER;
+        }
         break;
     case FILE_OP_MOVE:
         snprintf(file_moving, sizeof(file_moving), "%s", file_held);
@@ -11079,6 +11241,7 @@ static void signal_path_page(void) {
         oasis_bt->get(&bt);
         on_bt = bt.audio && bt.name[0];
     }
+    bool digital = !usb && !on_bt && lib->play_setting(PLAY_DIGITAL_OUT) == 1; /* D494 */
     int jack = lib->play_setting(PLAY_LINEOUT_BLOCK); /* 0 the 3.5 mm socket, 1 nothing in it, 2 Bluetooth, 3 the 4.4 mm one */
     if (usb)
         grow(&g, IC_LINK, T("USB-C"), output_name, END_NONE, false, NULL, 0, 0);
@@ -11088,7 +11251,9 @@ static void signal_path_page(void) {
         else
             snprintf(sub, sizeof(sub), "%s", bt.codec[0] ? bt.codec : T("Bluetooth"));
         grow(&g, IC_BLUETOOTH, bt.name, sub, END_NONE, false, NULL, 0, 0);
-    } else if (jack == 1)
+    } else if (digital) /* whatever is plugged in: neither socket has any other sound then */
+        grow(&g, IC_WAVE, T("Digital output"), T("3.5 mm jack as coaxial S/PDIF"), END_NONE, false, NULL, 0, 0);
+    else if (jack == 1)
         grow(&g, IC_VOLUME, T("Nothing plugged in"), NULL, END_NONE, false, NULL, 0, 0);
     else
         grow(&g, IC_VOLUME, jack == 3 ? T("4.4 mm jack") : T("3.5 mm jack"),
@@ -11101,7 +11266,9 @@ static void signal_path_page(void) {
     section(body, T("CONVERTER"), y);
     DarwinState d;
     DacState dac;
-    if (usb || on_bt)
+    if (digital)
+        note(T("Not used: the sound leaves the player as S/PDIF."), y + 28);
+    else if (usb || on_bt)
         note(usb ? T("Not used: the sound leaves the player over USB.") : T("Not used: the sound leaves the player over Bluetooth."), y + 28);
     else if (lib->darwin(&d)) {
         char filter[48];
@@ -11173,14 +11340,23 @@ static void filters_page(void) {
 static Item naming_item = {ITEM_TRACK, -1};
 static Item *naming_items; /* or the ticked rows' items, kept as the name is typed (D155) */
 static int naming_item_count;
+static char **naming_files; /* or the songs ticked in Files (D497) */
+static int naming_file_count;
 static int naming_rename = -1; /* the playlist being renamed, or -1 for a new one */
-static char naming_text[64];
+static char naming_text[OASIS_WIFI_KEY + 1]; /* a network's key in hexadecimal, the longest there is to type */
 static bool naming_unsplit; /* a name for Artists not to split (D116) */
 static char naming_wifi[OASIS_SSID_MAX]; /* the network a password is being typed for, or "" */
 static int naming_shared; /* 1: a library's address is being typed, 2: what to look for in one (D327) */
 static bool naming_shown; /* that password in letters, not dots: the eye at the end of its field (D221) */
 static lv_obj_t *naming_area, *naming_keys;
 static bool naming_shift = true, naming_numbers;
+static bool naming_more; /* the signs' second page, by Shift (D492) */
+/* The keyboard as a page opens with it: letters, capitals for the first of a name, or an address's numbers. */
+static void keys_start(bool capital, bool numbers) {
+    naming_shift = capital;
+    naming_numbers = numbers;
+    naming_more = false;
+}
 static char *typed_text(void) {
     return route.page == SEARCH ? search_text : route.page == SET_FIND ? find_text_now : naming_text;
 }
@@ -11190,6 +11366,10 @@ static void find_edited(void);
 #define SIGN_CHARS 26
 static const char *const SIGNS[SIGN_CHARS] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "'", "&",
                                              "(", ")", ".", ",", "!", "?", "@", "#", "+", ":", "/", "%", "\""};
+/* The second page (D492): the sixteen that a password can have and the first page doesn't, three currencies to fill their
+ * row, and the third row as it was, so what a name has most is on both. */
+static const char *const MORE_SIGNS[SIGN_CHARS] = {"[", "]", "{", "}", "<", ">", "=", "*", "^", "_", "\\", "|", "~",
+                                                  "`", "$", ";", "€", "£", "¥", "@", "#", "+", ":", "/", "%", "\""};
 static lv_obj_t *key_box[KEY_CHARS], *key_text[KEY_CHARS], *shift_key, *shift_icon, *layer_text, *delete_key;
 static int keys_w, keys_rh, keys_y[4];
 /* The keyboard's edge and the gaps between its keys. Below 360 wide both narrower, and the keyboard the screen's
@@ -11205,12 +11385,18 @@ static int letters_in(const char *row) {
         n += (*row & 0xc0) != 0x80;
     return n;
 }
+/* The layout chosen; but English's where only Latin letters will do and it has none: a network's password and a
+ * computer's address with the Russian one (D492). */
+static int key_layout(void) {
+    bool latin = route.page == NAME_PLAYLIST && (naming_wifi[0] || naming_shared == 1);
+    return latin && (KEY_LAYOUTS[oasis.keyboard].rows[0][0] & 0x80) ? 0 : oasis.keyboard;
+}
 /* What the keys say now, where they stand for it: the letters of the layout (capitals after
- * Shift), or the signs, in their own three rows (D117). */
+ * Shift), or the signs, in their own three rows (D117), on two pages with Shift between them (D492). */
 static void naming_layout(void) {
     if (!naming_keys)
         return;
-    const char *const *rows = naming_shift ? KEY_LAYOUTS[oasis.keyboard].caps : KEY_LAYOUTS[oasis.keyboard].rows;
+    const char *const *rows = naming_shift ? KEY_LAYOUTS[key_layout()].caps : KEY_LAYOUTS[key_layout()].rows;
     int counts[3];
     for (int r = 0; r < 3; r++)
         counts[r] = naming_numbers ? (r == 0 ? 10 : r == 1 ? 9 : 7) : letters_in(rows[r]);
@@ -11231,7 +11417,7 @@ static void naming_layout(void) {
             char letter[8];
             int n = 0;
             if (naming_numbers)
-                snprintf(letter, sizeof(letter), "%s", SIGNS[sign++]);
+                snprintf(letter, sizeof(letter), "%s", (naming_more ? MORE_SIGNS : SIGNS)[sign++]);
             else {
                 do
                     letter[n++] = *at++;
@@ -11246,23 +11432,34 @@ static void naming_layout(void) {
     }
     for (; k < KEY_CHARS; k++)
         lv_obj_add_flag(key_box[k], LV_OBJ_FLAG_HIDDEN);
-    bool on = naming_shift && !naming_numbers;
+    bool on = naming_numbers ? naming_more : naming_shift;
     lv_obj_set_style_bg_color(shift_key, lv_color_hex(on ? accent : key_side()), 0);
     lv_obj_set_style_image_recolor(shift_icon, lv_color_hex(on ? on_accent : ink), 0);
-    lv_obj_set_style_opa(shift_key, naming_numbers ? LV_OPA_40 : LV_OPA_COVER, 0);
     lv_label_set_text(layer_text, naming_numbers ? T("ABC") : "123");
+}
+/* The most bytes the text can have: 60, as names have been; a Wi-Fi passphrase 63, or 64 where all of it is hexadecimal,
+ * which is then the key itself (D492). */
+static size_t typed_most(const char *text, const char *add) {
+    if (route.page != NAME_PLAYLIST || !naming_wifi[0])
+        return 60;
+    static const char HEX[] = "0123456789abcdefABCDEF";
+    return !text[strspn(text, HEX)] && !add[strspn(add, HEX)] ? OASIS_WIFI_KEY : OASIS_WIFI_KEY - 1;
 }
 /* One key, as the keyboard sends it; also what the tests press. */
 static void naming_key(const char *key) {
     char *text = typed_text();
     size_t n = strlen(text);
-    bool was_shift = naming_shift, was_numbers = naming_numbers;
+    bool was_shift = naming_shift, was_numbers = naming_numbers, was_more = naming_more;
     last_key_at = lv_tick_get();
-    if (!strcmp(key, "Shift"))
-        naming_shift = !naming_shift;
-    else if (!strcmp(key, "123") || !strcmp(key, "abc"))
+    if (!strcmp(key, "Shift")) {
+        if (naming_numbers)
+            naming_more = !naming_more;
+        else
+            naming_shift = !naming_shift;
+    } else if (!strcmp(key, "123") || !strcmp(key, "abc")) {
         naming_numbers = !naming_numbers;
-    else if (!strcmp(key, "Del")) {
+        naming_more = false;
+    } else if (!strcmp(key, "Del")) {
         while (n && (text[n - 1] & 0xc0) == 0x80)
             n--;
         if (n)
@@ -11283,7 +11480,7 @@ static void naming_key(const char *key) {
         return;
     } else {
         const char *add = !strcmp(key, "Space") ? " " : key;
-        if (n + strlen(add) < 61) {
+        if (n + strlen(add) <= typed_most(text, add)) {
             strcat(text, add);
             naming_shift = false;
         }
@@ -11294,7 +11491,7 @@ static void naming_key(const char *key) {
         find_edited();
     if (naming_area)
         lv_textarea_set_text(naming_area, naming_text);
-    if (naming_keys && (naming_shift != was_shift || naming_numbers != was_numbers))
+    if (naming_keys && (naming_shift != was_shift || naming_numbers != was_numbers || naming_more != was_more))
         naming_layout();
     hint_changed = true;
 }
@@ -11428,7 +11625,7 @@ static void naming_page(void) {
           : naming_unsplit        ? T("The name to keep whole, as it's tagged.")
           : naming_sound >= 0     ? T("A name for these settings.")
           : naming_rename >= 0    ? T("A new name for the playlist.")
-          : naming_item.id >= 0 ? T("The new playlist starts with what you chose.")
+          : naming_item.id >= 0 || naming_items || naming_files ? T("The new playlist starts with what you chose.")
                                 : T("A new, empty playlist."),
           0, 0, (432 - WD), small, muted);
     /* Under 640 tall the field and the button a step shorter, both above the keyboard (D201). */
@@ -13163,7 +13360,7 @@ static void modal_ui(void) {
         icon_at(back, IC_BACK, 6, 6, ink);
         char sub[160];
         if (picker_ticks)
-            say(sub, sizeof(sub), T("%d selected"), ticks.ticked);
+            say(sub, sizeof(sub), T("%d selected"), files_ticking() ? files_ticks.ticked : ticks.ticked);
         else
             snprintf(sub, sizeof(sub), "%s · %s", item_name(context), kind(context));
         sheet_head(66, T("Add to playlist"), sub, false);
@@ -14077,13 +14274,14 @@ static void build_screen(bool activate) {
     lv_obj_set_style_text_align(countdown, POCKET ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_hidden(countdown, !time_on);
     bool dac = dac_on(); /* DAC mode says so wherever one is (D56) */
-    bool line = !dac && lib->play_setting(PLAY_LINEOUT) == 1; /* and line out (D193) */
+    bool digital = !dac && lib->play_setting(PLAY_DIGITAL_OUT) == 1; /* and the digital output (D494), which no line level reaches */
+    bool line = !dac && !digital && lib->play_setting(PLAY_LINEOUT) == 1; /* and line out (D193) */
     int left = volume_on ? 76 : 16; /* where the tag goes, then the radios */
-    if (!POCKET && (dac || line || !oasis_by_itself)) { /* on Pocket, the pull-down says them */
-        const char *tag_words = dac ? T("USB DAC") : line ? T("Line out") : oasis_session ? T("DEV") : T("DEMO");
+    if (!POCKET && (dac || digital || line || !oasis_by_itself)) { /* on Pocket, the pull-down says them */
+        const char *tag_words = dac ? T("USB DAC") : digital ? "S/PDIF" : line ? T("Line out") : oasis_session ? T("DEV") : T("DEMO");
         int tag_w = dac ? 76 : oasis_session ? 44 : 60;
         bool tag_cut = false;
-        if (line) { /* as wide as its word, up to where the time in the middle begins: "00:00", or the handle */
+        if (digital || line) { /* as wide as its word, up to where the time in the middle begins: "00:00", or the handle */
             lv_point_t size, clock;
             lv_text_get_size(&size, tag_words, tiny, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
             lv_text_get_size(&clock, "00:00", small, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
@@ -14093,11 +14291,11 @@ static void build_screen(bool activate) {
             if (tag_cut)
                 tag_w = room;
         }
-        lv_obj_t *tag = box(status, left, 8, tag_w, 20, dac || line ? accent : soft);
+        lv_obj_t *tag = box(status, left, 8, tag_w, 20, dac || digital || line ? accent : soft);
         left += tag_w + 8;
         lv_obj_set_style_radius(tag, 6, 0);
         lv_obj_set_clickable(tag, false);
-        lv_obj_t *tag_text = label(tag, tag_words, 0, 1, tag_w, tiny, dac || line ? on_accent : accent);
+        lv_obj_t *tag_text = label(tag, tag_words, 0, 1, tag_w, tiny, dac || digital || line ? on_accent : accent);
         if (tag_cut)
             lv_label_set_long_mode(tag_text, LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_align(tag_text, LV_TEXT_ALIGN_CENTER, 0);
@@ -14134,8 +14332,8 @@ static void build_screen(bool activate) {
     status_volume_show();
     if (POCKET) /* none on Pocket's line: the pull-down's tiles show them */
         status_wifi = status_bt = NULL;
-    else
-        radio_status_build(status, left);
+    else /* up to where the time in the middle begins, "00:00" as for the tag, or the handle where the time is hidden */
+        radio_status_build(status, left, time_on ? 240 - SW / 2 - text_width("00:00", small) / 2 : 218 - SW / 2);
     /* Wi-Fi and Bluetooth, on a player with them (services_pages.inc) */
     if (!oasis_by_itself) { /* a session's way out; by itself, the power menu is (D97) */
         lv_obj_t *exit = POCKET ? button(root, T("Exit"), pocket_right() + 6, (HEAD_H - 24) / 2, 44, 24, A_EXIT, 0)
@@ -14303,7 +14501,7 @@ static void build_screen(bool activate) {
         break;
     }
     case GENRE:
-        rows_build(ROWS_LIST, LIST_GENRE_ALBUMS, route.id, 0, A_ITEM, false);
+        rows_build(ROWS_LIST, LIST_GENRE_ALBUMS, route.id, lib->count(LIST_GENRE_ALBUMS, route.id) > 0 ? genre_head() : 0, A_ITEM, false);
         if (!rows.count)
             empty_state(0, T("No albums in this genre."), NULL);
         break;
@@ -14735,6 +14933,8 @@ static void render(void) {
     build_screen(true);
     if (route.page != FILE_PICTURE)
         lib->file_picture_release(); /* half a megabyte, not kept for later (D82) */
+    if (oasis_services && !(route.page == SERVICE_PAGE && route.id == SERVICE_AIRPLAY))
+        oasis_services->cover_release(); /* nor is the cover a phone sent (D496) */
     page_drawn_at = lv_tick_get();
 }
 /* Build only the immediately preceding route, with the current model/theme.
@@ -15213,7 +15413,7 @@ static void action(int a, int v) {
                 lib->set_modes(false, repeat);
         }
         bool artist = route.page == ALBUMS && route.id >= 0 && v < 0; /* their page's Play (D447) */
-        if (artist) {
+        if (artist || route.page == GENRE) { /* and a genre's (D493) */
             bool shuffle;
             int repeat;
             lib->modes(&shuffle, &repeat);
@@ -15223,6 +15423,7 @@ static void action(int a, int v) {
         bool ok = artist                   ? lib->play((Item){ITEM_ARTIST, route.id}, 0)
                   : route.page == ALBUM    ? lib->play_list(LIST_ALBUM_TRACKS, route.id, from)
                   : route.page == PLAYLIST ? lib->play_list(LIST_PLAYLIST_TRACKS, route.id, from)
+                  : route.page == GENRE ? lib->play_list(LIST_GENRE_TRACKS, route.id, from)
                   : route.page == FAVORITES ? lib->play_list(LIST_FAVORITES, -1, from)
                   : route.page == MOST_PLAYED ? lib->play_list(LIST_MOST_PLAYED, -1, from)
                   : route.page == HISTORY ? lib->play_list(LIST_HISTORY, -1, from)
@@ -15248,7 +15449,7 @@ static void action(int a, int v) {
             navigate(PLAYER, 0);
             break;
         }
-        ListKind kind = v == 1 ? LIST_TRACKS : v == 3 ? LIST_ARTIST_TRACKS : LIST_PLAYLIST_TRACKS; /* 3: an artist's page (D447) */
+        ListKind kind = v == 1 ? LIST_TRACKS : v == 3 ? LIST_ARTIST_TRACKS : v == 4 ? LIST_GENRE_TRACKS : LIST_PLAYLIST_TRACKS; /* 3: an artist's page (D447); 4: a genre's (D493) */
         int owner = v == 1 ? -1 : route.id;
         int count = lib->count(kind, owner);
         bool shuffle;
@@ -15502,8 +15703,16 @@ static void action(int a, int v) {
         free(naming_items);
         naming_items = NULL;
         naming_item_count = 0;
+        paths_free(&naming_files, &naming_file_count);
         if (picker_ticks) { /* the ticked rows go into it once it has its name */
-            naming_items = ticks_items(&naming_item_count);
+            if (files_ticking()) { /* Files' (D497) */
+                naming_files = files_ticked_songs;
+                naming_file_count = files_ticked_song_count;
+                files_ticked_songs = NULL;
+                files_ticked_song_count = 0;
+                files_ticks_end();
+            } else
+                naming_items = ticks_items(&naming_item_count);
             naming_item = (Item){ITEM_TRACK, -1};
             picker_ticks = false;
             ticks_end();
@@ -15511,7 +15720,7 @@ static void action(int a, int v) {
         naming_rename = -1;
         naming_sound = -1;
         naming_text[0] = 0;
-        naming_shift = true;
+        keys_start(true, false);
         naming_unsplit = false;
         naming_wifi[0] = 0; /* not a network's password */
         navigate(NAME_PLAYLIST, 0);
@@ -15522,7 +15731,7 @@ static void action(int a, int v) {
         naming_rename = v;
         naming_sound = -1;
         snprintf(naming_text, sizeof(naming_text), "%s", item_name((Item){ITEM_PLAYLIST, v}));
-        naming_shift = false;
+        keys_start(false, false);
         naming_unsplit = false;
         naming_wifi[0] = 0; /* not a network's password */
         navigate(NAME_PLAYLIST, 0);
@@ -15635,9 +15844,11 @@ static void action(int a, int v) {
                                    : T("Type a name first"));
             break;
         }
-        int n = naming_items ? lib->playlist_add_items(p, naming_items, naming_item_count)
+        int n = naming_files ? lib->files_to_playlist(p, (const char *const *)naming_files, naming_file_count)
+                : naming_items ? lib->playlist_add_items(p, naming_items, naming_item_count)
                 : naming_item.id >= 0 ? lib->playlist_add(p, naming_item)
                                       : 0;
+        paths_free(&naming_files, &naming_file_count);
         free(naming_items);
         naming_items = NULL;
         naming_item_count = 0;
@@ -15655,7 +15866,11 @@ static void action(int a, int v) {
                 tell(T("Could not add to that playlist"));
             break;
         }
-        if (picker_ticks) { /* the ticked rows, in their order (D155) */
+        if (picker_ticks && files_ticking()) { /* Files' (D497) */
+            n = lib->files_to_playlist(v, (const char *const *)files_ticked_songs, files_ticked_song_count);
+            picker_ticks = false;
+            files_ticks_end();
+        } else if (picker_ticks) { /* the ticked rows, in their order (D155) */
             int count = 0;
             Item *items = ticks_items(&count);
             n = count ? lib->playlist_add_items(v, items, count) : 0;
@@ -16121,7 +16336,7 @@ static void action(int a, int v) {
                     modal = LINEOUT_ASK;
             }
             lineout_seen = lib->play_setting(PLAY_LINEOUT);
-        } else if (v == PLAY_GAPLESS || v == PLAY_RESUME || ((v == PLAY_DRE || v == PLAY_REMOTE || v == PLAY_SHUFFLE_ALBUMS || v == PLAY_NEXT_IN_ORDER) && lib->play_setting(v) >= 0))
+        } else if (v == PLAY_GAPLESS || v == PLAY_RESUME || ((v == PLAY_DRE || v == PLAY_REMOTE || v == PLAY_SHUFFLE_ALBUMS || v == PLAY_NEXT_IN_ORDER || v == PLAY_DIGITAL_OUT) && lib->play_setting(v) >= 0))
             lib->play_setting_set(v, !lib->play_setting(v)); /* Shuffle albums (D407): what plays and is queued left alone */
         break;
     case A_PLAY_CHOICE: /* the open drop-down says which: the choices are drawn only while it is */
@@ -16460,12 +16675,12 @@ static void action(int a, int v) {
         break;
     case A_SEARCH:
         search_typing = !search_text[0]; /* a search kept from before shows its results */
-        naming_shift = naming_numbers = false; /* letters, small */
+        keys_start(false, false); /* letters, small */
         navigate(SEARCH, 0);
         break;
     case A_SEARCH_FIELD:
         search_typing = true;
-        naming_shift = naming_numbers = false;
+        keys_start(false, false);
         break;
     case A_SEARCH_CLEAR:
         search_text[0] = 0;
@@ -16676,7 +16891,7 @@ static void action(int a, int v) {
         naming_rename = -1;
         naming_item = (Item){ITEM_TRACK, -1};
         naming_text[0] = 0;
-        naming_shift = true;
+        keys_start(true, false);
         naming_unsplit = false;
         naming_wifi[0] = 0; /* not a network's password */
         navigate(NAME_PLAYLIST, 0);
@@ -16800,7 +17015,7 @@ static void action(int a, int v) {
         naming_sound = -1;
         naming_item = (Item){ITEM_TRACK, -1};
         naming_text[0] = 0;
-        naming_shift = true;
+        keys_start(true, false);
         naming_unsplit = true;
         naming_wifi[0] = 0; /* not a network's password */
         navigate(NAME_PLAYLIST, 0);
@@ -19604,6 +19819,27 @@ static void tap_in_sheet(const char *name) {
     lv_obj_send_event(lv_obj_get_parent(l), LV_EVENT_SHORT_CLICKED, NULL);
     oasis_update(38);
 }
+/* Files on a made-up card of one song, ticked; the card's place before given back, to be put back after. */
+static const char *files_one_ticked(void) {
+    extern const char *demo_files_root;
+    const char *was = demo_files_root;
+    demo_files_root = "/tmp/oasis-parity-files";
+    mkdir(demo_files_root, 0755);
+    FILE *song = fopen("/tmp/oasis-parity-files/01 Song.flac", "w");
+    assert(song);
+    fclose(song);
+    files_place[0] = 0;
+    depth = 0;
+    route = (Route){FILES, 0, 0, 0, 0};
+    modal = NONE;
+    drop_open = DROP_NONE;
+    render();
+    lv_obj_send_event(lv_obj_get_parent(find_text(root, "01 Song.flac")), LV_EVENT_LONG_PRESSED, NULL);
+    render();
+    lv_obj_update_layout(root);
+    assert(files_ticking() && files_ticks.ticked == 1 && tick_bar);
+    return was;
+}
 static uint64_t perf_us(void) {
     struct timespec now;
     assert(!clock_gettime(CLOCK_MONOTONIC, &now));
@@ -20040,6 +20276,93 @@ static void flow_small_test(lv_indev_t *input, void (*capture)(const char *)) {
 static int narrow_overflow_in(lv_obj_t *o, const char *page, int depth_now);
 static int low_overflow(const char *page);
 static void narrow_overflow(const char *page);
+/* The M1 Plus's digital output (D494): a switch in Volume there and on no other player, on at once with no question, as
+ * Shanling's is; its tag in the status line in every language, and before line out's; the signal path's words for it, and
+ * the sockets' own back when it goes off. Another way out takes the sound with it left on. */
+static void digital_out_here(void (*capture)(const char *)) {
+    Route kept_route = route;
+    int kept_block = lib->play_setting(PLAY_LINEOUT_BLOCK);
+    bool kept_itself = oasis_by_itself;
+    static const char *const OTHERS[] = {"RS2 II", "R1", "R3 Pro II", "AP80 Pro Max", "F28", "V1"};
+    modal = NONE;
+    for (size_t i = 0; i < sizeof(OTHERS) / sizeof(OTHERS[0]); i++) {
+        oasis_device_choose(OTHERS[i]);
+        assert(!strcmp(oasis_device()->product, OTHERS[i]) && !oasis_device()->digital_out && lib->play_setting(PLAY_DIGITAL_OUT) == -1);
+        action(A_PLAY_SWITCH, PLAY_DIGITAL_OUT); /* as a button of an older page would */
+        oasis_device_choose("M1 Plus");
+        assert(lib->play_setting(PLAY_DIGITAL_OUT) == 0);
+    }
+    oasis_by_itself = true;
+    lib->play_setting_set(PLAY_LINEOUT_BLOCK, 0);
+    route = setting_route("digital-out");
+    assert(route.page == SET_PAGE && route.id == SP_VOLUME);
+    render();
+    oasis_update(38);
+    assert(find_text(root, "Digital output") && find_text(root, "3.5 mm jack as coaxial S/PDIF") && !find_text(root, "S/PDIF"));
+    action(A_PLAY_SWITCH, PLAY_DIGITAL_OUT);
+    oasis_update(38);
+    assert(modal == NONE && lib->play_setting(PLAY_DIGITAL_OUT) == 1 && find_text(root, "S/PDIF"));
+    capture("m1plus-digital-volume.ppm");
+    lib->play_setting_set(PLAY_LINEOUT, 1); /* both on, as they may be: neither touches the other */
+    render();
+    oasis_update(38);
+    assert(find_text(root, "S/PDIF") && lib->play_setting(PLAY_DIGITAL_OUT) == 1 && lib->play_setting(PLAY_LINEOUT) == 1);
+    route = (Route){SIGNAL_PATH, -1, 0, 0, 0};
+    for (int block = 0; block <= 3; block++) { /* whatever is in the sockets */
+        lib->play_setting_set(PLAY_LINEOUT_BLOCK, block);
+        render();
+        oasis_update(38);
+        assert(find_text(root, "Digital output") && find_text(root, "3.5 mm jack as coaxial S/PDIF") &&
+               find_text(root, "Not used: the sound leaves the player as S/PDIF.") && !find_text(root, "3.5 mm jack") &&
+               !find_text(root, "4.4 mm jack") && !find_text(root, "Nothing plugged in") && !find_text(root, "DAC"));
+    }
+    capture("m1plus-digital-signal-path.ppm");
+    oasis_output("USB DAC"); /* the sound is on USB-C, and the switch stays on */
+    render();
+    oasis_update(38);
+    assert(find_text(root, "USB DAC") && !find_text(root, "Digital output") && lib->play_setting(PLAY_DIGITAL_OUT) == 1 &&
+           find_text(root, "Not used: the sound leaves the player over USB."));
+    oasis_output(NULL);
+    lib->play_setting_set(PLAY_LINEOUT, 0);
+    for (int large = 0; large < 4; large++)
+        for (int l = -1; l < WORD_LANGUAGE_COUNT; l++) { /* the tag whole, in every language and size of text */
+            word_language = l < 0 ? NULL : &WORD_LANGUAGES[l];
+            oasis.large_text = large & 1;
+            oasis.large_controls = large & 2;
+            route = setting_route("digital-out");
+            render();
+            oasis_update(38);
+            lv_obj_t *tag = find_text(root, "S/PDIF");
+            if (!tag)
+                printf("OASIS_DIGITAL_OUT tag cut: %s, larger %d, volume shown %d\n", l < 0 ? "en" : word_language->code, large, oasis.status_volume && status_volume >= 0);
+            assert(tag);
+            lv_point_t size;
+            lv_text_get_size(&size, "S/PDIF", lv_obj_get_style_text_font(tag, 0), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            assert(size.x <= lv_obj_get_width(tag));
+            const char *line = T("3.5 mm jack as coaxial S/PDIF"), *five = strchr(line, '5'); /* "3.5" on one line: a line may end at its point */
+            lv_obj_t *words = find_text(root, line);
+            char start[80];
+            assert(words && five && (size_t)(five - line) < sizeof(start) - 1);
+            snprintf(start, sizeof(start), "%.*s", (int)(five - line) + 1, line);
+            lv_text_get_size(&size, start, lv_obj_get_style_text_font(words, 0), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            assert(size.x <= lv_obj_get_width(words));
+        }
+    word_language = NULL;
+    oasis.large_text = oasis.large_controls = false;
+    action(A_PLAY_SWITCH, PLAY_DIGITAL_OUT);
+    route = (Route){SIGNAL_PATH, -1, 0, 0, 0};
+    lib->play_setting_set(PLAY_LINEOUT_BLOCK, 3);
+    render();
+    oasis_update(38);
+    assert(lib->play_setting(PLAY_DIGITAL_OUT) == 0 && !find_text(root, "S/PDIF") && !find_text(root, "Digital output") &&
+           find_text(root, "4.4 mm jack") && find_text(root, "DAC"));
+    lib->play_setting_set(PLAY_LINEOUT_BLOCK, kept_block);
+    oasis_by_itself = kept_itself;
+    route = kept_route;
+    render();
+    oasis_update(38);
+    puts("OASIS_DIGITAL_OUT_OK");
+}
 /* A player's own screen with the slider on (D413): the stage with the bar and without, regular and Immersive. */
 static void flow_slider_here(void (*capture)(const char *), const char *prefix) {
     Route kept = route;
@@ -22141,9 +22464,9 @@ static int cut_labels(lv_obj_t *o, const char *where) {
     return cut;
 }
 /* The ticked rows' tiles (D155): each word whole on its line, and the words of two tiles side by side
- * kept apart, as their words may run past their tiles. */
+ * kept apart, as their words may run past their tiles, and inside the bar. */
 static int tick_words_cut(const char *where) {
-    int cut = 0, before = -1;
+    int cut = 0, before = 0;
     for (uint32_t i = 0; tick_bar && i < lv_obj_get_child_count(tick_bar); i++) {
         lv_obj_t *t = lv_obj_get_child(tick_bar, (int32_t)i);
         if (lv_obj_get_style_y(t, 0) < 56 || !lv_obj_get_child_count(t))
@@ -22152,18 +22475,22 @@ static int tick_words_cut(const char *where) {
         const lv_font_t *f = lv_obj_get_style_text_font(l, 0);
         const char *text = lv_label_get_text(l);
         int width = lv_obj_get_style_width(l, 0), tile = lv_obj_get_style_width(t, 0);
-        if (widest_word(text, f) > width) {
+        if (tile_words_need(text) > width) {
             printf("OASIS_CUT %s: %s (a word broken)\n", where, text);
             cut++;
         }
         lv_point_t lines;
         lv_text_get_size(&lines, text, f, 0, 0, width, LV_TEXT_FLAG_NONE);
-        int half = lines.x / 2;
-        if (before >= 0 && before + half > tile - 6) {
-            printf("OASIS_CUT %s: %s (meets the tile beside it)\n", where, text);
+        if (lines.y > 2 * lv_font_get_line_height(f)) {
+            printf("OASIS_CUT %s: %s (more than two lines)\n", where, text);
             cut++;
         }
-        before = half;
+        int left = lv_obj_get_style_x(t, 0) + (tile - lines.x) / 2;
+        if (left < before || left + lines.x > lv_obj_get_style_width(tick_bar, 0)) {
+            printf("OASIS_CUT %s: %s (meets %s)\n", where, text, left < before ? "the tile beside it" : "the bar's edge");
+            cut++;
+        }
+        before = left + lines.x + 6;
     }
     return cut;
 }
@@ -22359,6 +22686,97 @@ static void saver_fits_here(void (*capture)(const char *), const char *tag) {
     modal = kept_modal;
     render();
     oasis_update(38);
+}
+static void tag_wifi_get(OasisWifi *w) {
+    oasis_wifi_demo.get(w);
+    w->state = WIFI_CONNECTED;
+    w->bars = 3;
+}
+static void tag_bt_get(OasisBt *b) {
+    oasis_bt_demo.get(b);
+    b->on = true;
+    b->state = BT_CONNECTED;
+}
+/* A tag in the status line and the radios beside it (D494): on a narrow screen there is no room for both before the time
+ * in the middle, and a radio that would run into it is not shown. The tag is, and so are both radios without one. */
+static void status_tag_here(void (*capture)(const char *), const char *tag) {
+    if (POCKET) /* no tag and no radios on its line */
+        return;
+    Route kept_route = route;
+    Model kept = oasis;
+    int kept_depth = depth, kept_volume = status_volume, kept_line = lib->play_setting(PLAY_LINEOUT);
+    int kept_digital = lib->play_setting(PLAY_DIGITAL_OUT), radios = 0, met = 0;
+    const OasisWifiOps *kept_wifi = oasis_wifi;
+    const OasisBtOps *kept_bt = oasis_bt;
+    bool kept_12h = oasis_clock_12h, kept_itself = oasis_by_itself;
+    oasis_by_itself = true;
+    OasisWifiOps joined = oasis_wifi_demo; /* both connected, whatever the checks before left them */
+    OasisBtOps linked = oasis_bt_demo;
+    joined.get = tag_wifi_get;
+    linked.get = tag_bt_get;
+    oasis_wifi = &joined;
+    oasis_bt = &linked;
+    test_time = 12 * 60 + 44;
+    depth = 0;
+    route = (Route){HOME, -1, 0, 0, 0};
+    modal = NONE;
+    for (int which = 0; which < 3; which++) { /* no tag, line out's, the digital output's where there is one */
+        if (which == 2 && kept_digital < 0)
+            continue;
+        lib->play_setting_set(PLAY_LINEOUT, which == 1);
+        if (kept_digital >= 0)
+            lib->play_setting_set(PLAY_DIGITAL_OUT, which == 2);
+        for (int way = 0; way < 16; way++) {
+            oasis.large_text = way & 1;
+            oasis.status_time = !(way & 2);
+            oasis_clock_12h = way & 4;
+            oasis.status_volume = true;
+            status_volume = way & 8 ? 100 : -1;
+            render();
+            oasis_update(38);
+            lv_obj_update_layout(root);
+            lv_area_t middle;
+            lv_obj_get_coords(oasis.status_time ? countdown : status_handle, &middle);
+            if (oasis.status_time)
+                middle.x1 = (middle.x1 + middle.x2 + 1 - text_width(lv_label_get_text(countdown), small)) / 2;
+            lv_obj_t *icons[] = {status_wifi, status_bt};
+            for (int i = 0; i < 2; i++) {
+                if (!icons[i] || lv_obj_is_hidden(icons[i])) {
+                    if (!which && way == 8) /* nothing but the volume before them: never without them */
+                        met++, printf("OASIS_CUT %s radio %d not shown with no tag\n", tag, i);
+                    continue;
+                }
+                lv_area_t a;
+                lv_obj_get_coords(icons[i], &a);
+                radios++;
+                if (a.x2 >= middle.x1)
+                    met++, printf("OASIS_CUT %s radio %d meets the %s, tag %d, way %d\n", tag, i, oasis.status_time ? "time" : "handle", which, way);
+            }
+            if (which && way == 12) {
+                char name[64];
+                snprintf(name, sizeof(name), "%s-tag-%s.ppm", tag, which == 1 ? "line" : "digital");
+                capture(name);
+            }
+        }
+    }
+    printf("OASIS_STATUS_TAG %s radios=%d met=%d\n", tag, radios, met);
+    assert(!met && radios);
+    lib->play_setting_set(PLAY_LINEOUT, kept_line);
+    if (kept_digital >= 0)
+        lib->play_setting_set(PLAY_DIGITAL_OUT, kept_digital);
+    test_time = -1;
+    oasis = kept;
+    oasis_clock_12h = kept_12h;
+    oasis_by_itself = kept_itself;
+    oasis_wifi = kept_wifi;
+    oasis_bt = kept_bt;
+    status_volume = kept_volume;
+    route = kept_route;
+    depth = kept_depth;
+    render();
+    oasis_update(38);
+    notice[0] = 0; /* "Line out off", said of the check's own switch, would lie over the next check's page */
+    render();
 }
 /* The time with its half of the day (D416), on the player the checks are at: in the status line clear of all that is
  * beside it, whatever is shown there, and the screensaver's whole on the screen. In every language on the PC. */
@@ -22873,6 +23291,14 @@ static int words_in_full(void) {
             ticks_end();
         }
         lib->set_favorite(first, loved);
+        { /* and Files' (D358, D497) */
+            extern const char *demo_files_root;
+            const char *was = files_one_ticked();
+            snprintf(where, sizeof(where), "ticked rows, Files%s", size ? ", larger text" : "");
+            cut += cut_labels(tick_bar, where) + tick_words_cut(where);
+            files_ticks_end();
+            demo_files_root = was;
+        }
         /* Same song check's question, each way it is asked (D461), its names as long as they are shown: words in full, and
          * the sheet on the screen. */
         static const SongAsk ASKED[] = {
@@ -24162,6 +24588,135 @@ static void test_shade_foot(void) {
     assert(32 + SHADE_HEIGHT <= SCREEN_H);
 }
 #include "parity_checks.inc"
+/* What is ticked in Files queued and added to playlists (D497), on the card the checks of Files made: Album with two
+ * songs, a picture and words in it, Many with 200 songs. */
+static void files_tile_hold(const char *name, bool more) {
+    lv_obj_send_event(lv_obj_get_parent(find_text(root, name)), more ? LV_EVENT_SHORT_CLICKED : LV_EVENT_LONG_PRESSED, NULL);
+    oasis_update(38);
+}
+static bool files_tile_on(const char *words) {
+    lv_obj_t *l = tick_bar ? find_text(tick_bar, words) : NULL;
+    return l && lv_obj_is_clickable(lv_obj_get_parent(l));
+}
+static void files_songs_test(void (*capture)(const char *)) {
+    extern const char *demo_files_root;
+    extern int demo_files_count, demo_files_list, demo_playlist_made;
+    extern char demo_files_first[], demo_files_last[];
+    char path[600];
+    int list = lib->at(LIST_PLAYLISTS, -1, 1);
+    /* No song among what is ticked: three tiles off, Move and Delete on. */
+    files_tile_hold("notes.txt", false);
+    assert(files_ticking() && find_text(tick_bar, "Play next") && !files_tile_on("Play next") && !files_tile_on("Add to queue") &&
+           !files_tile_on("To playlist") && files_tile_on("Move") && files_tile_on("Delete"));
+    /* A folder with it: its songs, in their order. */
+    files_tile_hold("Album", true);
+    assert(files_ticks.ticked == 2 && files_tile_on("Play next") && files_tile_on("Add to queue") && files_tile_on("To playlist"));
+    capture("files-ticked-songs.ppm");
+    tap_text("Play next");
+    oasis_update(38);
+    snprintf(path, sizeof(path), "%s/Album/01 Song.flac", demo_files_root);
+    assert(demo_files_list == -1 && demo_files_count == 2 && !strcmp(demo_files_first, path));
+    snprintf(path, sizeof(path), "%s/Album/02 Other.mp3", demo_files_root);
+    assert(!strcmp(demo_files_last, path) && !strcmp(notice, "Added 2 tracks to queue") && !files_ticking() && !tick_bar &&
+           route.page == FILES && !route.id);
+    /* Everything, to the end of the queue: folder after folder as listed. */
+    files_tile_hold("Album", false);
+    action(A_FILE_OPEN, FILE_OP_TICK_ALL);
+    oasis_update(38);
+    tap_text("Add to queue");
+    oasis_update(38);
+    snprintf(path, sizeof(path), "%s/Album/01 Song.flac", demo_files_root);
+    assert(demo_files_list == -2 && demo_files_count == 202 && !strcmp(demo_files_first, path));
+    snprintf(path, sizeof(path), "%s/Many/199.flac", demo_files_root);
+    assert(!strcmp(demo_files_last, path) && !strcmp(notice, "Added 202 tracks to queue"));
+    /* A folder with no songs: said, and still ticked. */
+    snprintf(path, sizeof(path), "%s/Empty", demo_files_root);
+    mkdir(path, 0755);
+    render();
+    demo_files_count = 0;
+    for (int to_list = 0; to_list < 2; to_list++) {
+        files_tile_hold("Empty", false);
+        tap_text(to_list ? "To playlist" : "Play next");
+        oasis_update(38);
+        assert(modal == NONE && !demo_files_count && files_ticking() && !strcmp(notice, "No tracks in there"));
+        action(A_FILE_OPEN, FILE_OP_TICK_END);
+        oasis_update(38);
+    }
+    rmdir(path);
+    render();
+    /* One song into a playlist: the picker's own way back leaves it ticked. */
+    action(A_FILE_OPEN, 0);
+    oasis_update(38);
+    finish_test_slide();
+    oasis_update(38);
+    files_tile_hold("02 Other.mp3", false);
+    for (int again = 0; again < 2; again++) {
+        tap_text("To playlist");
+        oasis_update(38);
+        assert(modal == PLAYLIST_PICKER && find_text(sheet, "1 selected") && !demo_files_count);
+        if (!again) {
+            capture("files-picker.ppm");
+            action(A_CLOSE, 0);
+            oasis_update(38);
+            assert(modal == NONE && files_ticking() && files_ticks.ticked == 1);
+        }
+    }
+    action(A_ADD_PLAYLIST, list);
+    oasis_update(38);
+    snprintf(path, sizeof(path), "%s/Album/02 Other.mp3", demo_files_root);
+    assert(demo_files_list == list && demo_files_count == 1 && !strcmp(demo_files_first, path) && modal == NONE && !files_ticking() &&
+           route.page == FILES && route.id == 1);
+    /* And a new one: named, then given them; back in the folder after. */
+    demo_files_count = 0;
+    files_tile_hold("01 Song.flac", false);
+    files_tile_hold("02 Other.mp3", true);
+    tap_text("To playlist");
+    oasis_update(38);
+    tap_text("New playlist");
+    oasis_update(38);
+    finish_test_slide();
+    oasis_update(38);
+    assert(route.page == NAME_PLAYLIST && !files_ticks.on && !demo_files_count);
+    assert(find_text(root, "The new playlist starts with what you chose."));
+    snprintf(naming_text, sizeof(naming_text), "Road");
+    demo_playlist_made = list;
+    action(A_CREATE_PLAYLIST, 0);
+    demo_playlist_made = -1;
+    oasis_update(38);
+    finish_test_slide();
+    oasis_update(38);
+    assert(demo_files_list == list && demo_files_count == 2 && !strcmp(demo_files_last, path) && route.page == FILES && route.id == 1);
+    /* Given up at the name: nothing is added, and none of it goes into the next playlist made. */
+    demo_files_count = 0;
+    files_tile_hold("01 Song.flac", false);
+    tap_text("To playlist");
+    oasis_update(38);
+    tap_text("New playlist");
+    oasis_update(38);
+    finish_test_slide();
+    action(A_BACK, 0);
+    oasis_update(38);
+    finish_test_slide();
+    context = (Item){ITEM_TRACK, -1};
+    action(A_PICK_PLAYLIST, 0);
+    action(A_NEW_PLAYLIST, 0);
+    oasis_update(38);
+    finish_test_slide();
+    snprintf(naming_text, sizeof(naming_text), "Road");
+    demo_playlist_made = list;
+    action(A_CREATE_PLAYLIST, 0);
+    demo_playlist_made = -1;
+    oasis_update(38);
+    finish_test_slide();
+    oasis_update(38);
+    assert(!demo_files_count && route.page == FILES && route.id == 1);
+    action(A_BACK, 0);
+    oasis_update(38);
+    finish_test_slide();
+    oasis_update(38);
+    assert(route.page == FILES && !route.id);
+    notice[0] = 0;
+}
 void oasis_offscreen_test(void (*capture)(const char *)) {
     settings_remember_first();
     if (getenv("OASIS_PARITY_ONLY")) {
@@ -25632,6 +26187,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     saver_away_here(capture, ""); /* D409 */
     clock_places_here(capture, "rs2ii"); /* D410 */
     clock_half_here(capture, "rs2ii"); /* D416 */
+    status_tag_here(capture, "rs2ii");
     saver_fits_here(capture, "rs2ii"); /* D417 */
     { /* The screensaver and the boot logo (D118). */
         Route kept_route = route;
@@ -29457,6 +30013,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
                 lib->music_default_set(false);
                 lib->scan_list_set(NULL, 0);
                 assert(route.page == FILES && !route.id);
+                files_songs_test(capture);
                 lv_obj_send_event(lv_obj_get_parent(find_text(root, "notes.txt")), LV_EVENT_LONG_PRESSED, NULL);
                 oasis_update(38);
                 /* D358: a hold ticks the row, a box on every row and the bar at the foot, no sheet */
@@ -32444,9 +33001,44 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(oasis_services->get(SERVICE_AIRPLAY, &s) && s.on && find_text(root, "Angel") &&
                find_text(root, "Massive Attack · Mezzanine"));
         capture("airplay.ppm");
+        /* The phone's cover (D496): over the words, square and whole on the screen with them; the next song's in its
+         * place; and with none, or one not made yet, the page as it was. */
+        lv_obj_t *art = service_art;
+        assert(art && lv_obj_is_visible(art) && lv_image_get_src(art) == oasis_services->cover(SERVICE_AIRPLAY, lv_obj_get_width(art)));
+        lv_area_t at_art, at_title, at_line;
+        lv_obj_get_coords(art, &at_art);
+        lv_obj_get_coords(find_text(root, "Angel"), &at_title);
+        lv_obj_get_coords(find_text(root, "Massive Attack · Mezzanine"), &at_line);
+        assert(lv_obj_get_width(art) == lv_obj_get_height(art) && lv_obj_get_width(art) >= 200);
+        assert(at_art.y2 < at_title.y1 && at_title.y2 < at_line.y1 && at_line.y2 < SCREEN_H);
+        assert(oasis_services_demo_covers == 1);
+        OasisService next = {.on = true, .running = true, .connected = true, .playing = true, .title = "Karmacoma",
+                             .artist = "Massive Attack", .album = "Protection", .cover = 2};
+        const void *was = lv_image_get_src(art);
+        oasis_services_demo_say(SERVICE_AIRPLAY, &next);
+        oasis_update(38);
+        oasis_update(38);
+        assert(find_text(root, "Karmacoma") && service_art && lv_image_get_src(service_art) != was);
+        next.cover = 0;
+        oasis_services_demo_say(SERVICE_AIRPLAY, &next);
+        oasis_update(38);
+        oasis_update(38);
+        assert(find_text(root, "Karmacoma") && !service_art);
+        next.cover = 3;
+        oasis_services_demo_cover_late = true;
+        oasis_services_demo_say(SERVICE_AIRPLAY, &next);
+        oasis_update(38);
+        oasis_update(38);
+        assert(find_text(root, "Karmacoma") && !service_art);
+        oasis_services_demo_cover_late = false;
+        oasis_services_demo_say(SERVICE_AIRPLAY, &next); /* ready: its serial moves */
+        oasis_update(38);
+        oasis_update(38);
+        assert(service_art);
         action(A_BACK, 0);
         oasis_update(38);
         assert(route.page == SET_PAGE && route.id == SP_RECEIVER && oasis_services->get(SERVICE_AIRPLAY, &s) && s.on); /* stays on, as SonixOS's */
+        assert(!oasis_services_demo_covers); /* and its cover is not kept for a page that is gone */
         bool was_playing = lib->playing();
         if (!was_playing)
             action(A_TOGGLE_PLAY, 0);
@@ -33572,6 +34164,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         saver_away_here(capture, "ap80"); /* D409 */
         clock_places_here(capture, "ap80"); /* D410 */
         clock_half_here(capture, "ap80"); /* D416 */
+        status_tag_here(capture, "ap80");
         mqa_here(capture, "ap80"); /* D423 */
         saver_fits_here(capture, "ap80"); /* D417 */
         screen_pass("OASIS_AP80_PASS", "ap80pass", "AP80_PASS", capture);
@@ -33813,6 +34406,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         assert(!ticking());
         clock_places_here(capture, "m1plus"); /* D410 */
         clock_half_here(capture, "m1plus"); /* D416 */
+        status_tag_here(capture, "m1plus");
         mqa_here(capture, "m1plus"); /* D423 */
         saver_fits_here(capture, "m1plus"); /* D417 */
         screen_pass("OASIS_M1PLUS_PASS", "m1pluspass", "M1PLUS_PASS", capture);
@@ -33852,6 +34446,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
             assert(lib->dac(&dc) && dc.filter == 7);
             action(A_CONV_FILTER, 3);
         }
+        digital_out_here(capture); /* D494 */
         list_changes_here(capture, "m1plus"); /* D266, D267 */
         episodes_and_covers_here(capture, "m1plus"); /* D280, D281 */
         named_backups_here(capture, "m1plus"); /* D458 */
@@ -34281,6 +34876,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         named_backups_here(capture, "v1"); /* D458 */
         clock_places_here(capture, "v1"); /* D410 */
         clock_half_here(capture, "v1"); /* D416 */
+        status_tag_here(capture, "v1");
         screen_pass("OASIS_V1_PASS", "v1pass", "V1_PASS", capture);
         modal = NONE;
         demo_as_r3p2 = false;
@@ -34799,6 +35395,15 @@ void oasis_backend_test(void (*capture)(const char *), void (*service)(void)) {
     if (!albums || !tracks_all) /* said, as an assert's line is not read by whoever runs the check */
         puts("OASIS_LIBRARY_EMPTY the check needs a scanned library on the card: scan it in Oasis first");
     assert(albums > 0 && tracks_all > 0);
+    /* What a genre's Play plays (D493): a track or more for each of its albums, each one there to read, never more than are
+     * on those albums. Of the first few genres. */
+    for (int g = 0; g < 5 && g < lib->count(LIST_GENRES, -1); g++) {
+        int id = lib->at(LIST_GENRES, -1, g), of_it = lib->count(LIST_GENRE_TRACKS, id), records = lib->count(LIST_GENRE_ALBUMS, id), on_them = 0;
+        for (int i = 0; i < records; i++)
+            on_them += lib->count(LIST_ALBUM_TRACKS, lib->at(LIST_GENRE_ALBUMS, id, i));
+        printf("OASIS_GENRE %d albums=%d tracks=%d of=%d\n", g, records, of_it, on_them);
+        assert(records > 0 && of_it >= records && of_it <= on_them && lib->at(LIST_GENRE_TRACKS, id, 0) >= 0 && lib->at(LIST_GENRE_TRACKS, id, of_it - 1) >= 0);
+    }
     /* Search on the card: how long the four lists take to come back. */
     {
         uint64_t t = perf_us();

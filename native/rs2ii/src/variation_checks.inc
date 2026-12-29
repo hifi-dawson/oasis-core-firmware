@@ -152,6 +152,13 @@ static void variation_page(void (*capture)(const char *), const char *look, cons
     variation_pages++;
     lv_obj_t *seen = modal != NONE && sheet ? sheet : root; /* a sheet's own: what is under it has its own turn */
     variation_look(seen, where, page);
+    if (service_art && strstr(page, "airplay-cover") && !strstr(page, "title")) { /* its words are seen with it (D496) */
+        lv_area_t words, page_at;
+        lv_obj_get_coords(lv_obj_get_child(lv_obj_get_parent(service_art), -1), &words); /* the last line on its card */
+        lv_obj_get_coords(body, &page_at);
+        if (words.y2 > page_at.y2)
+            variation_fault("PAST", where, page, "the words under the cover");
+    }
     int past = narrow_overflow_in(seen, where, 1) + narrow_overflow_in(lv_layer_top(), where, 0) + low_overflow_in(seen, where, seen == root ? 0 : 1);
     if (past > variation_capitals(seen))
         variation_fault("PAST", where, page, "past the screen's edge");
@@ -176,6 +183,9 @@ static const struct {
     {"transfer-no-name", SERVICE_TRANSFER, {.on = true, .running = true, .address = "http://192.168.100.200"}},
     {"airplay-waiting", SERVICE_AIRPLAY, {.on = true, .running = true}},
     {"airplay-connected", SERVICE_AIRPLAY, {.on = true, .running = true, .connected = true}},
+    {"airplay-cover", SERVICE_AIRPLAY, {.on = true, .running = true, .connected = true, .playing = true, .cover = 2,
+                                        .title = "Safe from Harm", .artist = "Massive Attack", .album = "Blue Lines"}},
+    {"airplay-cover-title", SERVICE_AIRPLAY, {.on = true, .running = true, .connected = true, .cover = 1, .title = "Angel"}},
     {"airplay-error", SERVICE_AIRPLAY, {.on = true, .running = true, .error = "The track could not be fetched from the controller"}},
     {"dlna-waiting", SERVICE_DLNA, {.on = true, .running = true}},
     {"dlna-fetching", SERVICE_DLNA, {.on = true, .running = true, .busy = true}},
@@ -189,6 +199,8 @@ static const struct {
                        {"home-tiles", HOME, false, true, false},      {"music-list", MUSIC, false, false, false},
                        {"music-tiles", MUSIC, false, true, false},    {"sleeves", COVER_FLOW_PAGE, true, false, false},
                        {"sleeves-slider", COVER_FLOW_PAGE, true, false, true}};
+/* A network's password being typed: letters, the signs, and their second page (D492). */
+static const char *const VARIATION_KEYS[] = {"password", "password-signs", "password-more-signs"};
 static void variation_checks(void (*capture)(const char *)) {
     const char *player = getenv("OASIS_VARIATIONS");
     if (!player)
@@ -230,12 +242,82 @@ static void variation_checks(void (*capture)(const char *)) {
                 variation_page(capture, look, VARIATION_LOOKS[i].name);
             }
             oasis = kept;
+            if (lib->play_setting(PLAY_DIGITAL_OUT) >= 0) { /* on, with its tag in the status line (D494) */
+                static const struct {
+                    const char *name;
+                    int page, id;
+                } DIGITAL[] = {{"digital-volume", SET_PAGE, SP_VOLUME}, {"digital-signal-path", SIGNAL_PATH, -1}, {"digital-home", HOME, -1}, {"digital-now-playing", PLAYER, -1}};
+                lib->play_setting_set(PLAY_DIGITAL_OUT, 1);
+                for (size_t i = 0; i < sizeof(DIGITAL) / sizeof(DIGITAL[0]); i++) {
+                    const OasisBtOps *bt = oasis_bt;
+                    if (DIGITAL[i].page == SIGNAL_PATH) /* its own words, which headphones connected take the place of */
+                        oasis_bt = NULL;
+                    parity_at(DIGITAL[i].page, DIGITAL[i].id);
+                    variation_page(capture, look, DIGITAL[i].name);
+                    oasis_bt = bt;
+                }
+                lib->play_setting_set(PLAY_DIGITAL_OUT, 0);
+            }
             for (size_t i = 0; oasis_services && i < sizeof(VARIATION_SERVICES) / sizeof(VARIATION_SERVICES[0]); i++) {
                 oasis_services_demo_say(VARIATION_SERVICES[i].which, &VARIATION_SERVICES[i].says);
                 parity_at(SERVICE_PAGE, VARIATION_SERVICES[i].which);
                 assert(wifi_joined() && !find_text(root, "This needs a Wi-Fi network joined."));
                 variation_page(capture, look, VARIATION_SERVICES[i].name);
             }
+            { /* Files with a song ticked, and the playlists it can go into (D497) */
+                const char *was = files_one_ticked();
+                variation_page(capture, look, "files-ticked");
+                for (int l = -1; !(v & ~2) && l < WORD_LANGUAGE_COUNT; l++) { /* the bar in each language, by Larger text */
+                    char in[120];
+                    word_language = l < 0 ? NULL : &WORD_LANGUAGES[l];
+                    snprintf(in, sizeof(in), "%s, Files' bar in %s", look, l < 0 ? "en" : word_language->code);
+                    for (int all = 0; all < 2; all++) {
+                        action(A_FILE_OPEN, FILE_OP_TICK_ALL);
+                        render();
+                        lv_obj_update_layout(root);
+                        if (cut_labels(tick_bar, in) + (tick_words() ? tick_words_cut(in) : 0))
+                            variation_fault("CUT", in, "files-ticked", "the bar's words");
+                    }
+                }
+                files_ticks_end();
+                parity_at(TRACKS, -1);
+                assert(ticks_start(0));
+                for (int l = -1; !(v & ~2) && l < WORD_LANGUAGE_COUNT; l++) { /* and the library's */
+                    char in[120];
+                    word_language = l < 0 ? NULL : &WORD_LANGUAGES[l];
+                    snprintf(in, sizeof(in), "%s, tracks' bar in %s", look, l < 0 ? "en" : word_language->code);
+                    for (int all = 0; all < 2; all++) {
+                        action(A_TICKS, 0);
+                        render();
+                        lv_obj_update_layout(root);
+                        if (cut_labels(tick_bar, in) + (tick_words() ? tick_words_cut(in) : 0))
+                            variation_fault("CUT", in, "tracks-ticked", "the bar's words");
+                    }
+                }
+                ticks_end();
+                word_language = NULL;
+                files_one_ticked();
+                action(A_FILE_OPEN, FILE_OP_TICKED_PLAYLIST);
+                oasis_update(38);
+                assert(modal == PLAYLIST_PICKER && sheet);
+                lv_anim_delete(sheet, sheet_y);
+                lv_obj_set_y(sheet, sheet_top_now);
+                variation_page(capture, look, "sheet-files-picker");
+                picker_ticks = false;
+                modal = NONE;
+                files_ticks_end();
+                demo_files_root = was;
+            }
+            for (int i = 0; oasis_wifi && i < 3; i++) {
+                parity_at(HOME, -1);
+                wifi_ask_password("Lakeside 5G");
+                naming_numbers = i > 0;
+                naming_more = i > 1;
+                oasis_update(38);
+                assert(key_with(i > 1 ? "$" : i ? "1" : "q"));
+                variation_page(capture, look, VARIATION_KEYS[i]);
+            }
+            naming_wifi[0] = 0;
             for (size_t i = 0; i < sizeof(PASS_SHEETS) / sizeof(PASS_SHEETS[0]); i++) {
                 parity_at(HOME, -1);
                 context = (Item){ITEM_TRACK, 0};

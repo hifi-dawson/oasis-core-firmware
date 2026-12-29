@@ -1970,3 +1970,11 @@
 2033=La pista en curso al pie de cada página salvo Reproduciendo y Siguientes. Toca o desliza arriba para abrir Reproduciendo.
 2034=Un ordenador emparejado para la sincronización Wi-Fi no necesita código aquí. Cualquier otro se empareja una vez, con un código propio.
 2035=El volumen, la ganancia y el filtro de este reproductor se quedan como están.
+2036=No hay pistas ahí
+2037=Salida digital
+2038=Jack de 3,5 mm como S/PDIF coaxial
+2039=Sin usar: el sonido sale del reproductor como S/PDIF.
+2040=Envía el sonido por el jack de 3,5 mm como S/PDIF coaxial, para un amplificador o DAC con entrada coaxial.
+2041=Mientras está activa, los auriculares no suenan en ninguna de las dos tomas y el volumen no la cambia.
+2042=El DSD necesita un DAC que acepte DoP, o la salida DSD en PCM.
+2043=coaxial coax spdif amplificador

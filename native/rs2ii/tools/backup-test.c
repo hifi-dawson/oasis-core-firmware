@@ -284,7 +284,7 @@ static void another_models(void) {
         {"player", "volume"}, {"player", "volume_balanced"}, {"player", "volume_usb"}, {"player", "start_volume"},
         {"wireless", "bt_volume"}, {"audio", "volume_scale"}, {"audio", "volume_limit"}, {"audio", "volume_limit_phones"},
         {"audio", "volume_limit_balanced"}, {"audio", "volume_limit_usb"}, {"audio", "high_gain"}, {"audio", "dsd_gain"},
-        {"audio", "dac_filter"}, {"audio", "dac_nos"}, {"audio", "dac_dre"}, {"audio", "dre"}, {"darwin", "gain"},
+        {"audio", "dac_filter"}, {"audio", "dac_nos"}, {"audio", "dac_dre"}, {"audio", "dre"}, {"audio", "digital_out"}, {"darwin", "gain"},
         {"darwin", "filter"}, {"darwin", "nos"}, {"darwin", "dsd_gain"}, {"darwin", "harmonic"}, {"darwin", "harmonic_level"}};
     enum { OWNS = sizeof(OWN) / sizeof(OWN[0]) };
     /* The rest, some of it named much alike */

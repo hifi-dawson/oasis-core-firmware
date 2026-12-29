@@ -62,6 +62,10 @@ typedef struct {
     /* No line out at all, said when it is asked for (D384): the F28, whose output table has headset, balance and spdif
      * alone. HiBy's for the R1 has none either, but Oasis has it there at the user's word (D193). Set by name. */
     bool no_lineout;
+    /* The 3.5 mm socket gives coaxial S/PDIF too, in place of the headphones' sound, when Digital output is on (D494):
+     * the M1 Plus, by Shanling's own command through Sonix's es9069q.c. Only where the engine drives it; the F28 and
+     * the R3 II 2025 have an S/PDIF output that nothing here does. Set by name. */
+    bool digital_out;
     /* No DAC mode for a computer: none of its row, tile or Home entry (D226). Sonix's (usbdac.c) makes a second USB
      * gadget with HiBy's uac_sa function; the M1 Plus's kernel takes one gadget at a time and has the standard UAC2
      * instead. Set by name. */

@@ -5,6 +5,7 @@
 #include "wireless.h"
 #include "device.h"
 #include "wifi_rest.h"
+#include "lib.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -387,6 +388,7 @@ static void sv_set(int which, bool on) {
         snprintf(s->title, sizeof(s->title), "Angel");
         snprintf(s->artist, sizeof(s->artist), "Massive Attack");
         snprintf(s->album, sizeof(s->album), "Mezzanine");
+        s->cover = 1;
     }
     if (on && which == SERVICE_TRANSFER) {
         snprintf(s->url, sizeof(s->url), "http://hiby-r1.local");
@@ -422,7 +424,16 @@ static bool sv_key(int which, int key) {
         sv_asked_prev++;
     return true;
 }
-const OasisServicesOps oasis_services_demo = {sv_get, sv_set, sv_tick, sv_accent, sv_command, sv_key};
+bool oasis_services_demo_cover_late;
+int oasis_services_demo_covers;
+static const void *sv_cover(int which, int side) {
+    if (!services[which].cover || oasis_services_demo_cover_late)
+        return NULL;
+    oasis_services_demo_covers = 1;
+    return lib_demo.cover((int)services[which].cover % 4, side);
+}
+static void sv_cover_release(void) { oasis_services_demo_covers = 0; }
+const OasisServicesOps oasis_services_demo = {sv_get, sv_set, sv_tick, sv_accent, sv_command, sv_key, sv_cover, sv_cover_release};
 
 const OasisBtOps oasis_bt_demo = {bt_get, bt_paired, bt_found, bt_set_on, bt_scan, bt_visible_set, bt_pair, bt_connect,
                                   bt_disconnect, bt_forget, bt_codecs, bt_set_codec, bt_set_volume_sync, bt_done,

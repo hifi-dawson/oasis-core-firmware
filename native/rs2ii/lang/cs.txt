@@ -1964,3 +1964,11 @@
 2033=Hrající skladba dole na každé stránce kromě Právě hraje a Další. Klepnutím nebo přejetím nahoru otevřete Právě hraje.
 2034=Počítač spárovaný pro Sync přes Wi-Fi tu kód nepotřebuje. Jiný se páruje jednou, vlastním kódem.
 2035=Hlasitost, zesílení a filtr tohoto přehrávače zůstanou, jak jsou.
+2036=Nejsou tam žádné skladby
+2037=Digitální výstup
+2038=Jack 3,5 mm jako koaxiální S/PDIF
+2039=Nepoužívá se: zvuk opouští přehrávač jako S/PDIF.
+2040=Posílá zvuk z jacku 3,5 mm jako koaxiální S/PDIF, pro zesilovač nebo DAC s koaxiálním vstupem.
+2041=Dokud je zapnutý, jsou sluchátka v obou konektorech potichu a hlasitost ho nemění.
+2042=DSD potřebuje DAC, který umí DoP, nebo výstup DSD nastavený na PCM.
+2043=koaxiální koax coax spdif zesilovač

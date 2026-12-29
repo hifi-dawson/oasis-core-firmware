@@ -139,7 +139,7 @@ static void about_sheet(int height) {
 static Findable find_every[FIND_MAX];
 static int find_count, find_places[FIND_SHOWN], find_n;
 static void find_open(const Findable *f);
-static bool naming_shift, naming_numbers;
+static void keys_start(bool capital, bool numbers);
 static lv_obj_t *search_field(int fh, bool typing, int a, int v);
 static void search_field_show(void);
 /* Settings' own actions, A_SERVICE_PAGE's values from SE_ACT on. */
@@ -150,7 +150,7 @@ static void settings_action(int v) {
         if (v != SE_FIND_FIELD)
             find_text_now[0] = 0; /* asked afresh each time it is opened */
         find_typing = true;
-        naming_shift = naming_numbers = false; /* letters, small */
+        keys_start(false, false); /* letters, small */
         if (v == SE_FIND)
             navigate(SET_FIND, 0);
     } else if (v >= SE_FOUND && v < SE_FOUND + find_n)
@@ -178,6 +178,7 @@ static void set_facts(SetFacts *f) {
     f->dac = dac_board() && lib->dac(&dac);
     f->dsd_fixed = f->dac && dac.es9018k2m; /* D277: Sonix always sends its DSD as PCM */
     f->no_lineout = d->no_lineout;
+    f->digital_out = lib->play_setting(PLAY_DIGITAL_OUT) >= 0;
     f->mseb = d->hiby_os;
     f->shuffle_albums = lib->play_setting(PLAY_SHUFFLE_ALBUMS) >= 0;
     f->next_in_order = lib->play_setting(PLAY_NEXT_IN_ORDER) >= 0;
@@ -468,6 +469,8 @@ static void set_row(Group *g, const char *key, const SetFacts *f) {
         way(g, IC_SLIDERS, T("Channel balance"), on ? text : T("Off"), A_PAGE, BALANCE_PAGE);
     } else if (IS("lineout")) /* D193: asked about before it goes on */
         SWITCH(IC_SPEAKER, "Line out", lib->play_setting(PLAY_LINEOUT) == 1, A_PLAY_SWITCH, PLAY_LINEOUT);
+    else if (IS("digital-out")) /* D494: at once, as Shanling's own switch */
+        SWITCH(IC_WAVE, "Digital output", lib->play_setting(PLAY_DIGITAL_OUT) == 1, A_PLAY_SWITCH, PLAY_DIGITAL_OUT);
     else if (IS("rg"))
         way(g, IC_LEVELS, T("Replay gain"), T(REPLAY_GAINS[lib->replay_gain()]), A_PAGE, REPLAY_GAIN_PAGE);
     else if (IS("gapless"))

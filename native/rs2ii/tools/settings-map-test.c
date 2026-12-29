@@ -24,7 +24,7 @@ static const Player PLAYERS[] = {
     {"AP80 Pro Max", {EVERY, ALONE, RADIOS, .wifi_rests = true, .dac = true, .dac_mode = true}},
     {"V1", {EVERY, ALONE, RADIOS, .dac = true, .dac_mode = true, .pocket = true}},
     /* its image has neither AirPlay nor DLNA (D306) */
-    {"M1 Plus", {ALONE, RADIOS_NO_CAST, .home_player = true, .shuffle_albums = true, .next_in_order = true, .clock = true, .detailed = true, .bottom_player = true, .next_bar = true, .dac = true}},
+    {"M1 Plus", {ALONE, RADIOS_NO_CAST, .home_player = true, .shuffle_albums = true, .next_in_order = true, .clock = true, .detailed = true, .bottom_player = true, .next_bar = true, .dac = true, .digital_out = true}},
     {"F28", {EVERY, ALONE, .bluetooth = true, .dac = true, .dsd_fixed = true, .no_lineout = true, .dac_mode = true}},
 };
 #define PLAYER_COUNT ((int)(sizeof(PLAYERS) / sizeof(PLAYERS[0])))
@@ -81,6 +81,7 @@ static void pages_are_as_planned(void) {
     expect(SP_EQUALIZERS, r1, "EQUALIZERS: eq peq mseb");
     expect(SP_EQUALIZERS, player("M1 Plus"), "EQUALIZERS: eq peq");
     expect(SP_VOLUME, r1, "VOLUME: volume-limit volume-start balance lineout | REPLAY GAIN: rg");
+    expect(SP_VOLUME, player("M1 Plus"), "VOLUME: volume-limit volume-start balance lineout digital-out | REPLAY GAIN: rg"); /* D494 */
     expect(SP_PLAYING, r1, "BETWEEN TRACKS: gapless crossfade | ALBUMS: albums-in-order shuffle-albums next-album-in-order | "
                            "STARTING AND SKIPPING: resume skip-paused");
     expect(SP_SPEECH, r1, "AUDIOBOOKS: book-back book-ahead book-rewind | PODCASTS: pod-back pod-ahead pod-rewind");
@@ -775,7 +776,7 @@ static void the_list_is_whole(const SetFacts *f) {
     }
 }
 static void other_words_are_of_settings(void) {
-    static const char *const KEYS[] = {"eq", "theme", "brightness", "volume-limit", "darwin", "dac", "mseb", "lineout", "volume-start", "wifisync",
+    static const char *const KEYS[] = {"eq", "theme", "brightness", "volume-limit", "darwin", "dac", "mseb", "lineout", "digital-out", "volume-start", "wifisync",
                                        "transfer", "picks", "usb-transfer", "usb-dac", "power", "check-card", "format-card", "p-controls"};
     for (size_t i = 0; i < sizeof(KEYS) / sizeof(KEYS[0]); i++)
         if (!also_of(KEYS[i]))

@@ -36,6 +36,7 @@ Music settings	row	Replay gain	Off		-	102	63
 Music settings	row	Channel balance	Off		-	102	61
 Music settings	row	Volume limit	Off		-	102	62
 Music settings	row	Line out	The jack at a fixed full level, for an amplifier		n	56	6
+Music settings	row	Digital output	3.5 mm jack as coaxial S/PDIF		n	56	12
 Music settings	row	Volume at start	Last used		-	121	16
 Music settings	words	PLAYBACK
 Music settings	row	Gapless playback			y	56	0

@@ -14,12 +14,14 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "src/system/audio/audio.h"
 #include "src/system/core/config.h"
 #include "src/system/core/utils.h"
 #include "src/system/device/sysserver.h"
+#include "src/system/net/wifi.h"
 
 // ---------------------------------------------------------------------------
 // The two sockets, and what the firmware puts on them
@@ -45,8 +47,7 @@
 //               AIRPLAY:TITLE:<decimal length>:<utf-8 text>
 //               AIRPLAY:COVER:<path to a file shairport just wrote>
 //           and the three flag messages AIRPLAY:CONNECT, AIRPLAY:NO_COVER and
-//           AIRPLAY:SERVER_CLOSE carry nothing at all. The artwork is ignored:
-//           see handle_meta().
+//           AIRPLAY:SERVER_CLOSE carry nothing at all.
 //
 // The stock player trusts the declared length and strncpy()s it into a 260
 // byte stack buffer. This code takes the shorter of the declared length, what
@@ -160,10 +161,27 @@ static unsigned state_serial;
 static int64_t last_audio_ms;
 
 static pthread_mutex_t ctl_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t ctl_cond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t ctl_cond; // waits by the monotonic clock: see ctl_wait()
 static bool ctl_thread_started;
-static bool desired_on;
-static bool actual_on;
+static bool desired_on; // the switch
+static bool actual_on;	// shairport has been asked for, and the servers are up
+
+// What the control thread goes by while the switch is on. All under ctl_lock.
+static bool link_lost;		   // sys_server said Wi-Fi went, and has not said it is back
+static bool receiver_gone;	   // shairport went without being asked to
+static int64_t start_after_ms; // not started again before this
+static char served_address[64]; // what shairport found when it started
+
+// How long the stock player leaves a shairport that went by itself before it
+// starts another.
+#define AIRPLAY_RETRY_MS 5000
+
+// How long a shairport that has been asked to go is waited for. It takes about
+// half a second, and until then the port is its own.
+#define AIRPLAY_LEAVE_MS 2000
+
+// How often the address is looked at while the switch is on. One ioctl.
+#define AIRPLAY_ADDRESS_MS 1000
 
 static volatile bool stopping = true;
 static pthread_t pcm_thread;
@@ -197,15 +215,97 @@ static int64_t now_ms(void) {
 	return (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
 }
 
+// For anything that has to last a given time. Joining a network is when the
+// player's clock is set, sometimes by years, and now_ms() goes with it.
+static int64_t steady_ms(void) {
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
 // ---------------------------------------------------------------------------
 // state, and who is allowed to touch it
 // ---------------------------------------------------------------------------
+
+// The cover, all under state_lock.
+//
+// shairport writes each one to /tmp/cover-<md5>.jpg (or .png), says so, and
+// deletes every /tmp/*.jpg before it writes the next. So a cover is taken by
+// renaming it out of the way the moment it is announced.
+//
+// It says nothing at all for a song that has no picture, and the last one's
+// would stay up. So a new album that no picture comes with takes the old one
+// down. One that came just before the words, and with no other album's, is the
+// new album's too. A new song of the same album takes nothing down: not every
+// sender sends the same picture again.
+#define COVER_FROM "/tmp/cover-"
+#define COVER_GRACE_MS 3000
+static unsigned cover_count;
+static int64_t cover_came_ms;
+static bool cover_claimed;		 // it came with an album that has been named
+static int64_t album_changed_ms; // 0 once its picture has come, or been given up on
+
+static void cover_drop_locked(void) {
+	album_changed_ms = 0;
+	if (state.cover) {
+		unlink(AIRPLAY_COVER_PATH);
+		state.cover = 0;
+		state_serial++;
+	}
+}
+
+static void cover_drop(void) {
+	pthread_mutex_lock(&state_lock);
+	cover_drop_locked();
+	pthread_mutex_unlock(&state_lock);
+}
+
+static void cover_take(const char *path) {
+	// Only what shairport names itself: this is a file about to be moved.
+	size_t prefix = sizeof(COVER_FROM) - 1;
+	if (strncmp(path, COVER_FROM, prefix) != 0 || strchr(path + prefix, '/') != NULL) {
+		return;
+	}
+
+	pthread_mutex_lock(&state_lock);
+	struct stat st;
+	if (stat(path, &st) == 0 && st.st_size > 0 && rename(path, AIRPLAY_COVER_PATH) == 0) {
+		if (++cover_count == 0) {
+			cover_count = 1;
+		}
+		state.cover = cover_count;
+		state_serial++;
+		cover_came_ms = steady_ms();
+		cover_claimed = album_changed_ms != 0;
+		album_changed_ms = 0;
+	} else {
+		cover_drop_locked(); // an empty file is a sender's way of saying none
+	}
+	pthread_mutex_unlock(&state_lock);
+}
+
+static void cover_tick(void) {
+	pthread_mutex_lock(&state_lock);
+	if (album_changed_ms && steady_ms() - album_changed_ms >= COVER_GRACE_MS) {
+		cover_drop_locked();
+	}
+	pthread_mutex_unlock(&state_lock);
+}
+
+static void album_changed_locked(void) {
+	if (state.cover && !cover_claimed && steady_ms() - cover_came_ms < COVER_GRACE_MS) {
+		cover_claimed = true;
+	} else {
+		album_changed_ms = steady_ms();
+	}
+}
 
 // End of a session: shairport has gone, or has said it is going. Clearing the
 // last track's name keeps it from being shown under "waiting for a
 // connection".
 static void session_clear(void) {
 	pthread_mutex_lock(&state_lock);
+	cover_drop_locked();
 	memset(&state, 0, sizeof(state));
 	last_audio_ms = 0;
 	state_serial++;
@@ -247,6 +347,10 @@ static void state_set_text(char *field, size_t field_size, const char *value) {
 		memcpy(field, value, len);
 		field[len] = '\0';
 		state_serial++;
+		// With no album to go by, each song is on its own.
+		if (field == state.album || (field == state.title && !state.album[0])) {
+			album_changed_locked();
+		}
 	}
 	pthread_mutex_unlock(&state_lock);
 }
@@ -527,6 +631,22 @@ static size_t ring_pop(uint8_t *out, size_t max) {
 }
 
 // ---------------------------------------------------------------------------
+// a shairport that has gone
+// ---------------------------------------------------------------------------
+
+// Told by the two threads that can see it go. Neither can tell whether it was
+// asked to, so the control thread, which asks, sorts that out in ctl_worker().
+static void note_receiver_gone(void) {
+	pthread_mutex_lock(&ctl_lock);
+	if (!receiver_gone) {
+		receiver_gone = true;
+		start_after_ms = steady_ms() + AIRPLAY_RETRY_MS;
+		pthread_cond_signal(&ctl_cond);
+	}
+	pthread_mutex_unlock(&ctl_lock);
+}
+
+// ---------------------------------------------------------------------------
 // the socket-draining thread
 //
 // Its whole job is to never be busy with anything else.
@@ -573,6 +693,7 @@ static void *pcm_worker(void *unused) {
 		// once, in init(), and never again -- so losing it means the process
 		// is gone, not that a track ended.
 		session_clear();
+		note_receiver_gone();
 	}
 	return NULL;
 }
@@ -747,24 +868,30 @@ static void handle_meta(const char *msg, size_t msg_len) {
 	} else if (strncmp(msg, "AIRPLAY:TITLE", 13) == 0) {
 		handle_text(msg, msg_len, "AIRPLAY:TITLE", state.title, sizeof(state.title));
 	} else if (strncmp(msg, "AIRPLAY:COVER", 13) == 0) {
-		// The artwork is deliberately ignored. shairport writes it to
-		// /tmp/cover-<md5>.jpg and then deletes /tmp/*.jpg before every new
-		// one, so keeping it means racing that -- and the receiver's screen
-		// does not show a picture, so there is nothing to race it for.
+		// The one message with no length in it: the path is the rest.
+		if (msg[13] == ':') {
+			cover_take(msg + 14);
+		}
 	} else if (strncmp(msg, "AIRPLAY:CONNECT", 15) == 0) {
 		// Sent once per accepted RTSP connection, not once per session, so
 		// duplicates are normal and mean nothing beyond "somebody is there".
 		state_set_connected(true);
 	} else if (strncmp(msg, "AIRPLAY:NO_COVER", 16) == 0) {
-		// ...and likewise nothing to forget.
+		// Said only when it could not write the file it was sent.
+		cover_drop();
 	} else if (strncmp(msg, "AIRPLAY:OT_CLOSE", 16) == 0) {
+		// The stock player empties its screen here and leaves it up.
 		state_set_playing(false);
+		state_set_text(state.title, sizeof(state.title), "");
+		state_set_text(state.artist, sizeof(state.artist), "");
+		state_set_text(state.album, sizeof(state.album), "");
+		cover_drop();
 	} else if (strncmp(msg, "AIRPLAY:SERVER_OPEN", 19) == 0) {
 		// Nothing to do -- and nothing in this firmware sends it either.
 	} else if (strncmp(msg, "AIRPLAY:SERVER_CLOSE", 20) == 0) {
-		// shairport is on its way out: this is the last thing it sends before
-		// closing the audio socket.
-		session_clear();
+		// Nothing to do: it is the last thing shairport says, after closing the
+		// audio socket, and pcm_worker() goes by that. Said late, this could be
+		// the last one's, and the next one is there already.
 	} else {
 		printf("airplay: unrecognised metadata '%s'\n", msg);
 	}
@@ -774,6 +901,7 @@ static void *meta_worker(void *unused) {
 	(void)unused;
 
 	while (!stopping) {
+		cover_tick();
 		int fd = accept_poll(meta_listen_fd);
 		if (fd < 0) {
 			continue;
@@ -803,7 +931,7 @@ static void *meta_worker(void *unused) {
 // sysserver_request() blocks, and shairport takes a moment to come and go.
 // ---------------------------------------------------------------------------
 
-static void service_start(void) {
+static bool service_start(void) {
 	session_clear();
 	ring_reset();
 	stream_live = false;
@@ -827,7 +955,7 @@ static void service_start(void) {
 			unlink(META_SOCKET);
 		}
 		stopping = true;
-		return;
+		return false;
 	}
 
 	pcm_thread_live = pthread_create(&pcm_thread, NULL, pcm_worker, NULL) == 0;
@@ -843,16 +971,23 @@ static void service_start(void) {
 	char reply[64] = {0};
 	sysserver_request(command, reply, sizeof(reply));
 	printf("airplay: '%s' -> %s\n", command, reply[0] ? reply : "(no reply)");
+	return true;
 }
 
 static void service_stop(void) {
 	// Ask first, then tear down. shairport_off.sh sends a plain SIGTERM,
-	// which shairport turns into a clean shutdown: its deinit sends
-	// AIRPLAY:SERVER_CLOSE and closes the audio socket, so by the time the
-	// threads are joined they have usually already noticed.
+	// which shairport turns into a clean shutdown: its deinit closes the audio
+	// socket and sends AIRPLAY:SERVER_CLOSE.
 	char reply[64] = {0};
 	sysserver_request("SHAIRPORT:TURN_OFF", reply, sizeof(reply));
 	printf("airplay: turn off -> %s\n", reply[0] ? reply : "(no reply)");
+
+	// The answer comes before shairport has gone. One started meanwhile would
+	// find its port taken.
+	int64_t until_ms = steady_ms() + AIRPLAY_LEAVE_MS;
+	while (stream_live && steady_ms() < until_ms) {
+		usleep(20 * 1000);
+	}
 
 	stopping = true;
 
@@ -892,26 +1027,74 @@ static void service_stop(void) {
 	session_clear();
 }
 
+// What sys_server pushes when Wi-Fi goes and comes, on its listener thread. It
+// is what the stock player goes by, and it reads it the same way: COMPLETED is
+// joined, with DHCP already run, and anything else is not.
+static void on_notice(const char *message) {
+	if (strncmp(message, "WIFI:STATUS:", 12) != 0) {
+		return;
+	}
+	pthread_mutex_lock(&ctl_lock);
+	link_lost = strstr(message, "COMPLETED") == NULL;
+	if (!link_lost) {
+		start_after_ms = 0; // a network joined is reason enough to try at once
+	}
+	pthread_cond_signal(&ctl_cond);
+	pthread_mutex_unlock(&ctl_lock);
+}
+
+// Until something is said, or for a second at the most while the switch is on.
+// The address is looked at as well as the notices, because Sonix asks for one
+// itself (wifi.c, request_dhcp()), and of that sys_server knows nothing.
+static void ctl_wait(void) {
+	if (!desired_on) {
+		pthread_cond_wait(&ctl_cond, &ctl_lock);
+		return;
+	}
+	int64_t until_ms = steady_ms() + AIRPLAY_ADDRESS_MS;
+	struct timespec until = {.tv_sec = until_ms / 1000, .tv_nsec = (until_ms % 1000) * 1000000};
+	pthread_cond_timedwait(&ctl_cond, &ctl_lock, &until);
+}
+
 static void *ctl_worker(void *unused) {
 	(void)unused;
 
+	pthread_mutex_lock(&ctl_lock);
 	for (;;) {
-		pthread_mutex_lock(&ctl_lock);
-		while (desired_on == actual_on) {
-			pthread_cond_wait(&ctl_cond, &ctl_lock);
-		}
-		bool want = desired_on;
-		pthread_mutex_unlock(&ctl_lock);
+		char address[sizeof(served_address)] = "";
+		bool network = desired_on && !link_lost && wifi_interface_address(address, sizeof(address));
 
-		if (want) {
-			service_start();
-		} else {
-			service_stop();
+		if (actual_on) {
+			const char *why = !desired_on								  ? "switched off"
+							  : !network								  ? "the network is gone"
+							  : receiver_gone							  ? "shairport is gone"
+							  : strcmp(address, served_address) != 0 ? "the address is another"
+																		  : NULL;
+			if (why) {
+				bool by_itself = receiver_gone;
+				pthread_mutex_unlock(&ctl_lock);
+				printf("airplay: stopping: %s\n", why);
+				service_stop();
+				pthread_mutex_lock(&ctl_lock);
+				actual_on = false;
+				receiver_gone = false;
+				if (!by_itself) {
+					start_after_ms = 0; // it went because it was asked to
+				}
+				continue;
+			}
+		} else if (network && steady_ms() >= start_after_ms) {
+			snprintf(served_address, sizeof(served_address), "%s", address);
+			pthread_mutex_unlock(&ctl_lock);
+			bool up = service_start();
+			pthread_mutex_lock(&ctl_lock);
+			actual_on = up;
+			if (!up) {
+				start_after_ms = steady_ms() + AIRPLAY_RETRY_MS;
+			}
+			continue;
 		}
-
-		pthread_mutex_lock(&ctl_lock);
-		actual_on = want;
-		pthread_mutex_unlock(&ctl_lock);
+		ctl_wait();
 	}
 	return NULL;
 }
@@ -920,10 +1103,19 @@ void airplay_set_enabled(bool on) {
 	// Registered here rather than at startup: this is the first moment there is
 	// anything to hand back, and it costs nothing to set again.
 	audio_set_external_release_cb(airplay_release_output);
+	if (on) {
+		sysserver_listen(on_notice);
+	}
 
 	pthread_mutex_lock(&ctl_lock);
 
 	if (!ctl_thread_started) {
+		pthread_condattr_t attr;
+		pthread_condattr_init(&attr);
+		pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+		pthread_cond_init(&ctl_cond, &attr);
+		pthread_condattr_destroy(&attr);
+
 		pthread_t t;
 		if (pthread_create(&t, NULL, ctl_worker, NULL) == 0) {
 			pthread_detach(t);
@@ -935,6 +1127,12 @@ void airplay_set_enabled(bool on) {
 		}
 	}
 
+	if (on && !desired_on) {
+		// The switch looks for itself: whether there is an address, whatever was
+		// or was not said while it was off.
+		link_lost = false;
+		start_after_ms = 0;
+	}
 	desired_on = on;
 	pthread_cond_signal(&ctl_cond);
 	pthread_mutex_unlock(&ctl_lock);
@@ -970,7 +1168,7 @@ bool airplay_release_output(void) {
 
 bool airplay_running(void) {
 	pthread_mutex_lock(&ctl_lock);
-	bool up = desired_on && actual_on;
+	bool up = desired_on && actual_on && !receiver_gone;
 	pthread_mutex_unlock(&ctl_lock);
 	return up;
 }

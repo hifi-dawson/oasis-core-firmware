@@ -142,7 +142,7 @@ static const struct {
 } STAYS[] = {{"player", "volume"}, {"player", "volume_balanced"}, {"player", "volume_usb"}, {"player", "start_volume"},
              {"wireless", "bt_volume"}, {"audio", "volume_scale"}, {"audio", "volume_limit*"}, {"audio", "high_gain"},
              {"audio", "dsd_gain*"}, {"audio", "dac_filter"}, {"audio", "dac_nos"}, {"audio", "dac_dre"}, {"audio", "dre"},
-             {"darwin", "*"}};
+             {"audio", "digital_out"}, {"darwin", "*"}};
 #define STAY_COUNT (sizeof(STAYS) / sizeof(STAYS[0]))
 static const char *const STAY_SECTIONS[] = {"player", "wireless", "audio", "darwin"};
 enum { STAY_SECTION_COUNT = sizeof(STAY_SECTIONS) / sizeof(STAY_SECTIONS[0]) };

@@ -35,6 +35,9 @@ char *files_text(const char *path, bool *cut);
 /* Changes (D229). How many files there are at path, all the way down (a file is one), counting no further than
  * limit; -1 when it can't be read. */
 int files_count(const char *path, int limit);
+/* The songs at path as Files lists them (D497): one itself, or a folder's, its folders' first and all the way down.
+ * Their paths in out, each to free(), no more than max; how many. */
+int files_songs(const char *path, char **out, int max);
 /* The folder has a folder in it. */
 bool files_has_folders(const char *folder);
 /* Gone for good: a file, or a folder with everything in it, what a desktop left there included. False when any of it

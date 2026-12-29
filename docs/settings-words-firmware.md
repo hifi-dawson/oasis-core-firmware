@@ -53,6 +53,7 @@ The other eleven languages' words are Claude's translations, not read by a nativ
 | Section | Setting | The line before | The line now | Behind the "i" |
 | --- | --- | --- | --- | --- |
 | Volume | Line out | The jack at a fixed full level, for an amplifier *(RS2 II, R1, R3 Pro II, AP80 Pro Max, V1, M1 Plus)*<br>No line out on this player *(F28)* | Fixed full level, for an amplifier | Puts the jack at a fixed full level, for an amplifier. |
+| Volume | Digital output *(M1 Plus, D494)* |  | 3.5 mm jack as coaxial S/PDIF | Sends the sound out of the 3.5 mm jack as coaxial S/PDIF, for an amplifier or DAC with a coaxial input.<br>Headphones are silent in both jacks while it is on, and the volume doesn't change it.<br>DSD needs a DAC that takes DoP, or DSD output set to PCM. |
 
 ## Music playback
 

@@ -11,7 +11,7 @@ typedef enum {
 } SetPage;
 /* What the pages change with: the player and its engine, what Oasis alone has, and settings that others depend on. */
 typedef struct {
-    bool darwin, dac, dsd_fixed, no_lineout, mseb, shuffle_albums, next_in_order;
+    bool darwin, dac, dsd_fixed, no_lineout, digital_out, mseb, shuffle_albums, next_in_order;
     bool wifi, bluetooth, airplay, dlna, transfer, wifi_sync, last_sync, picks, dac_mode, pocket;
     bool alone, clock, backups, card_check, card_format;
     bool detailed, bottom_player, home_player, next_bar, reduced_motion, guest, demo;

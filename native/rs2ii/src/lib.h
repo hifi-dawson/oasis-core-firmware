@@ -59,7 +59,8 @@ typedef enum {
     LIST_EPISODES_LATEST,
     LIST_EPISODES_STARTED,
     LIST_RECENT_ALBUMS, /* every album, the newest on the card first by its first file, whatever order Albums is in (D323) */
-    LIST_ARTIST_TRACKS /* owner = artist id: what play() of the artist plays, counted for their page (D447) */
+    LIST_ARTIST_TRACKS, /* owner = artist id: what play() of the artist plays, counted for their page (D447) */
+    LIST_GENRE_TRACKS /* owner = genre id: the tracks of that genre and no others on its albums, each record in turn (D493) */
 } ListKind;
 #define LIST_IS_BOOKS(kind) ((kind) >= LIST_BOOKS && (kind) <= LIST_SERIES_BOOKS)
 #define LIST_IS_PODCASTS(kind) ((kind) >= LIST_SHOWS && (kind) <= LIST_EPISODES_STARTED)
@@ -226,9 +227,11 @@ enum { LIB_OUTPUT_PHONES, LIB_OUTPUT_BALANCED, LIB_OUTPUT_USB, LIB_OUTPUTS };
  * USB-C. PLAY_REMOTE: the buttons on the headphones' cable (D390), 1 on, as it is until turned off, 0 off, -1 on a player that
  * cannot read them. PLAY_SHUFFLE_ALBUMS (D407): when an album or a Files folder ends, another at random, 1 on, 0 off
  * (as it is until turned on), -1 where the engine has none; the engine's own key, kept as gapless is. PLAY_NEXT_IN_ORDER
- * (D450): the next in the Album order, or the next folder, in the same way; turning either on turns the other off. */
+ * (D450): the next in the Album order, or the next folder, in the same way; turning either on turns the other off.
+ * PLAY_DIGITAL_OUT (D494): the sound out of the 3.5 mm socket as coaxial S/PDIF, 1 on, 0 off (as it is until turned on),
+ * -1 on a player without; kept over a start, as Shanling keeps it, and whatever is plugged in or the sound goes to. */
 enum { PLAY_GAPLESS, PLAY_CROSSFADE, PLAY_RESUME, PLAY_START_VOLUME, PLAY_DRE, PLAY_DSD_PCM, PLAY_LINEOUT, PLAY_LINEOUT_BLOCK,
-       PLAY_REMOTE, PLAY_SHUFFLE_ALBUMS, PLAY_NEXT_IN_ORDER, PLAY_DSD_SENT, PLAY_SETTINGS };
+       PLAY_REMOTE, PLAY_SHUFFLE_ALBUMS, PLAY_NEXT_IN_ORDER, PLAY_DSD_SENT, PLAY_DIGITAL_OUT, PLAY_SETTINGS };
 #define LIB_BALANCE_MOST 200 /* tenths of a dB */
 /* What a track's file says about it, a line at a time (D113). */
 #define LIB_DETAILS_MAX 16
@@ -379,6 +382,10 @@ typedef struct {
     const char *(*second_root)(void);
     bool (*second_waiting)(void);
     bool (*file_play)(const char *folder, const char *const *names, int count, int place);
+    /* Songs ticked in Files (D497), by path and in their order, in the library or not: queued, or added to a playlist.
+     * They count as enqueue_items and playlist_add_items do; what the player can't play is passed over. */
+    int (*files_enqueue)(const char *const *paths, int count, bool next);
+    int (*files_to_playlist)(int playlist, const char *const *paths, int count);
     int (*file_picture)(const char *path, int w, int h, const lv_image_dsc_t **out);
     /* The album a file on the card is filed under in the music library (D406), as album_of gives it for its track, or
      * song_art for a song of none (D469); -1 when the library does not know the file. A look in the library's index, never

@@ -223,11 +223,11 @@ if grep -q CAP_SET_MV "$SONIX/src/system/device/axpcharge.c"; then
 else
   echo "charger-test: skipped, $SONIX has no charge limit of D341"
 fi
-# The M1 Plus's two sockets (D388): Sonix's own es9069q.c against a made-up driver that does what Shanling's does with
+# The M1 Plus's two sockets (D388) and its digital output (D494): Sonix's own es9069q.c against a made-up driver that does what Shanling's does with
 # each command. Only where the Sonix checkout has the fork's m1plus-balanced: an older one has no sound at 4.4 mm.
 if grep -q DAC_HEADSET "$SONIX/src/system/audio/es9069q.c"; then
   gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$SONIX" "$HERE/tools/es9069q-socket-test.c" \
-    "$SONIX/src/system/audio/es9069q.c" -lpthread -Wl,--wrap=open -Wl,--wrap=ioctl -Wl,--wrap=fopen \
+    "$SONIX/src/system/audio/es9069q.c" -lpthread -Wl,--wrap=open,--wrap=ioctl,--wrap=fopen,--wrap=opendir \
     -o "$OUT/es9069q-socket-test" && "$OUT/es9069q-socket-test" > "$OUT/es9069q-socket-test.log" 2>&1 ||
     { cat "$OUT/es9069q-socket-test.log"; rc=1; }
   tail -1 "$OUT/es9069q-socket-test.log"
@@ -332,6 +332,16 @@ if [ -f "$SONIX/src/system/audio/filterhold.c" ]; then
 else
   echo "filter-hold-test: skipped, $SONIX has no filterhold.c of D387"
 fi
+# A network's password and name as they were typed, quotes and backslashes too (D491): Sonix's own wifi.c, with the test as
+# wpa_cli. Where the checkout escapes nothing (the fork's wifi-password).
+if grep -q "Nothing inside is escaped" "$SONIX/src/system/net/wifi.c"; then
+  gcc -std=gnu11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-format-truncation -Wno-unused-function -fsanitize=address,undefined -I "$SONIX" \
+    "$HERE/tools/wifi-password-test.c" -lpthread -o "$OUT/wifi-password-test" && rm -rf "$OUT/wifi-password" && mkdir -p "$OUT/wifi-password" &&
+    "$OUT/wifi-password-test" "$OUT/wifi-password" > "$OUT/wifi-password-test.log" 2>&1 || { cat "$OUT/wifi-password-test.log"; rc=1; }
+  tail -1 "$OUT/wifi-password-test.log"
+else
+  echo "wifi-password-test: skipped, $SONIX escapes a password's quotes (D491)"
+fi
 # Numbers in names ordered as numbers (D412): Sonix's own library.c on the SQLite its checkout carries, the stored key held
 # against the order, and a library from before having its keys written again. Where the checkout has it (the fork's
 # natural-order).
@@ -352,6 +362,24 @@ if [ -f "$SONIX/src/system/bluetooth/btformat.h" ]; then
 else
   echo "bt-format-test: skipped, $SONIX has no btformat.h of D398"
 fi
+# AirPlay's covers, and AirPlay back after a network went (D495, D496): Sonix's own airplay.c and sysserver.c with a
+# made-up sys_server and shairport on their sockets, each half in half a minute; and the cover made into the page's picture.
+if grep -q AIRPLAY_COVER_PATH "$SONIX/src/system/remote/airplay.h"; then
+  gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$SONIX" "$HERE/tools/airplay-returns-test.c" -lpthread \
+    -o "$OUT/airplay-returns-test" && {
+    for half in network cover; do
+      ("$OUT/airplay-returns-test" "$OUT/airplay-$half" $half > "$OUT/airplay-$half.log" 2>&1 || echo "FAILED: airplay-returns-test $half" >> "$OUT/airplay-$half.log") &
+    done
+    wait
+  } || rc=1
+  for half in network cover; do
+    tail -1 "$OUT/airplay-$half.log" | grep 'checks passed' || { cat "$OUT/airplay-$half.log"; rc=1; }
+  done
+else
+  echo "airplay-returns-test: skipped, $SONIX keeps no cover from AirPlay (D496)"
+fi
+gcc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -DLV_CONF_INCLUDE_SIMPLE=1 -I "$HERE/src" -I "$SONIX" -I "$SONIX/lvgl" \
+  "$HERE/tools/phone-cover-test.c" "$HERE/src/phone_cover.c" -lpthread -o "$OUT/phone-cover-test" && "$OUT/phone-cover-test" || rc=1
 # Bluetooth's radio put down when nothing uses it (bt_radio.c, D296), against a made-up rfkill switch and /proc.
 gcc -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -I "$HERE/src" "$HERE/tools/bt-radio-test.c" \
   "$HERE/src/bt_radio.c" -Wl,--wrap=fopen -o "$OUT/bt-radio-test" && "$OUT/bt-radio-test" "$OUT/bt-radio" || rc=1

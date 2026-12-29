@@ -120,6 +120,7 @@ int set_sections(SetPage page, const SetFacts *f, SetSection *out, int max) {
         row(&s, "volume-start", f->alone); /* a guest starts at SonixOS's level */
         row(&s, "balance", true);
         row(&s, "lineout", true);
+        row(&s, "digital-out", f->digital_out);
         head(&s, W("REPLAY GAIN"), W("Replay gain"));
         row(&s, "rg", true);
         break;

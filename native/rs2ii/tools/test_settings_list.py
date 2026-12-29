@@ -113,6 +113,7 @@ FIRST = {
     ("Music playback", "Crossfade"): "Off", ("Music playback", "Resume where you left off"): "on",
     ("Music playback", "Shuffle albums"): "off", ("Music playback", "Next album in order"): "off",
     ("Volume and replay gain", "Volume at start"): "Last used", ("Volume and replay gain", "Line out"): "off",
+    ("Volume and replay gain", "Digital output"): "off",
     ("Buttons", "Headphone remote"): "on",  # remote_default.c (D390)
     # alsa-controls.c:1183, 1186; eq.c:259, 261; replaygain.c:25, 47
     ("Volume and replay gain", "Volume limit"): "Off", ("Volume limit", "Volume limit"): "off",

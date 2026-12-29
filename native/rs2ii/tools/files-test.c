@@ -6,6 +6,7 @@
 #include "files.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -64,6 +65,44 @@ int main(int argc, char **argv) {
     check("a file is one", files_count(b, 100) == 1);
     snprintf(b, sizeof(b), "%s/Nothing", card);
     check("nothing there: -1", files_count(b, 100) == -1);
+
+    /* The songs a ticked row stands for (D497), as Files lists them. */
+    {
+        static const char *const WANT[] = {"Music/Artist/Album/CD 2/01 Three.flac", "Music/Artist/Album/01 One.flac",
+                                           "Music/Artist/Album/02 Two.flac"};
+        char *songs[8] = {0};
+        snprintf(a, sizeof(a), "%s/Music", card);
+        int n = files_songs(a, songs, 8), right = n == 3;
+        for (int i = 0; i < n; i++) {
+            snprintf(b, sizeof(b), "%s/%s", card, i < 3 ? WANT[i] : "");
+            right = right && !strcmp(songs[i], b);
+            free(songs[i]);
+        }
+        check("a folder's songs: its folders' first, by name, the picture and the desktop's files left out", right);
+        n = files_songs(a, songs, 2);
+        check("no more than asked for", n == 2);
+        for (int i = 0; i < n; i++)
+            free(songs[i]);
+        snprintf(b, sizeof(b), "%s/Music/Artist/Album/02 Two.flac", card);
+        n = files_songs(b, songs, 8);
+        check("a song is itself", n == 1 && !strcmp(songs[0], b));
+        for (int i = 0; i < n; i++)
+            free(songs[i]);
+        snprintf(b, sizeof(b), "%s/Music/Artist/Album/cover.jpg", card);
+        check("a picture is none", files_songs(b, songs, 8) == 0);
+        snprintf(b, sizeof(b), "%s/Elsewhere", card);
+        check("a folder without songs has none", files_songs(b, songs, 8) == 0);
+        snprintf(b, sizeof(b), "%s/Nothing", card);
+        check("nothing there: none", files_songs(b, songs, 8) == 0);
+        folder(card, "Named.flac"); /* a folder may be called anything */
+        put(card, "Named.flac/In it.mp3");
+        snprintf(b, sizeof(b), "%s/Named.flac", card);
+        n = files_songs(b, songs, 8);
+        check("a folder with a song's name: what is in it", n == 1 && strstr(songs[0], "Named.flac/In it.mp3"));
+        for (int i = 0; i < n; i++)
+            free(songs[i]);
+        files_delete(b);
+    }
 
     /* By name, folders first, the numbers in names as numbers (D412). */
     {

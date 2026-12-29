@@ -112,7 +112,7 @@ static void wifi_ask_password(const char *ssid) {
     naming_sound = -1;
     naming_unsplit = false;
     naming_text[0] = 0;
-    naming_shift = false;
+    keys_start(false, false);
     navigate(NAME_PLAYLIST, 0);
 }
 static void wifi_action(int a, int v) {

@@ -1,6 +1,7 @@
 /* The demonstration library behind lib.h: the fixture in library.inc and the
  * simulated queue in model.c. No audio, no card. */
 #include "lib.h"
+#include "device.h"
 #include "flow.h"
 #include "name_order.h"
 #include "same_song.h"
@@ -238,6 +239,11 @@ static int list(ListKind kind, int owner, int *ids) {
         for (int i = 0; i < ALBUM_COUNT; i++)
             if (i % 3 == owner)
                 ids[n++] = i;
+        return n;
+    case LIST_GENRE_TRACKS: /* of a record of more than one, its last is tagged with no genre */
+        for (int i = 0; i < ALBUM_COUNT; i++)
+            for (int k = 0; i % 3 == owner && k < library[i].count - (library[i].count > 1); k++)
+                ids[n++] = library[i].first + k;
         return n;
     case LIST_RECENT_ALBUMS: /* the fixture's albums came onto the card in their order: the last the newest (D288) */
         for (; n < ALBUM_COUNT; n++)
@@ -683,9 +689,10 @@ static int remove_places(int p, const int *places, int count) {
     free(order);
     return removed;
 }
+int demo_playlist_made = -1; /* what making one gives, for a check: the fixture's are fixed */
 static int create_playlist(const char *name) {
     (void)name;
-    return -1; /* the fixture's playlists are fixed */
+    return demo_playlist_made;
 }
 static bool favorite(int t) {
     return t >= 0 && t < TRACK_COUNT && oasis.favorite[t];
@@ -1327,6 +1334,8 @@ static int demo_play_settings[PLAY_SETTINGS] = {[PLAY_GAPLESS] = 1, [PLAY_RESUME
 static int play_setting(int which) {
     if (which == PLAY_DRE && !demo_as_r1 && !demo_as_r3p2) /* DRE is the R1's converter's, and the R3 Pro II's (D236) */
         return -1;
+    if (which == PLAY_DIGITAL_OUT && !oasis_device()->digital_out) /* D494 */
+        return -1;
     if (which == PLAY_DSD_SENT && demo_play_settings[PLAY_DSD_PCM]) /* and as set: a USB-C DAC with no volume control (D483) */
         return 1;
     return which >= 0 && which < PLAY_SETTINGS ? demo_play_settings[which] : 0;
@@ -1384,6 +1393,15 @@ static bool play_list(ListKind kind, int owner, int position) {
         return play((Item){ITEM_ALBUM, owner}, position);
     case LIST_PLAYLIST_TRACKS:
         return play((Item){ITEM_PLAYLIST, owner}, position);
+    case LIST_GENRE_TRACKS: { /* all of them, one after another */
+        int n = count(kind, owner);
+        if (position < 0 || position >= n || !play((Item){ITEM_TRACK, at(kind, owner, 0)}, 0))
+            return false;
+        for (int i = 1; i < n; i++)
+            enqueue(&oasis, (Item){ITEM_TRACK, at(kind, owner, i)}, false);
+        oasis.current = position;
+        return true;
+    }
     default: {
         /* The fixture plays one track from the flat lists, as it always has. */
         int t = at(kind, owner, position);
@@ -1916,6 +1934,18 @@ static bool file_play(const char *folder, const char *const *names, int count, i
     demo_file_count = count;
     return true;
 }
+/* Files' songs queued or added (D497): what was asked for, the last time. */
+int demo_files_count, demo_files_list; /* -1 played next, -2 to the queue's end, or the playlist */
+char demo_files_first[600], demo_files_last[600];
+static int files_asked(int list, const char *const *paths, int count) {
+    demo_files_list = list;
+    demo_files_count = count;
+    snprintf(demo_files_first, sizeof(demo_files_first), "%s", count ? paths[0] : "");
+    snprintf(demo_files_last, sizeof(demo_files_last), "%s", count ? paths[count - 1] : "");
+    return count;
+}
+static int files_enqueue(const char *const *paths, int count, bool next) { return files_asked(next ? -1 : -2, paths, count); }
+static int files_to_playlist(int p, const char *const *paths, int count) { return files_asked(p, paths, count); }
 static int file_picture(const char *path, int w, int h, const lv_image_dsc_t **out) {
     (void)path;
     /* As Sonix's: a box with no size is refused (cover.c's make_scaled), and the size first asked for a path is the
@@ -2053,6 +2083,8 @@ const LibBackend lib_demo = {
     .files_paths_moved = files_paths_moved,
     .files_podcast = files_podcast,
     .file_play = file_play,
+    .files_enqueue = files_enqueue,
+    .files_to_playlist = files_to_playlist,
     .file_picture = file_picture,
     .file_album = file_album,
     .file_picture_release = file_picture_release,

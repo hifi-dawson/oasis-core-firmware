@@ -44,6 +44,12 @@
 
 #define AIRPLAY_TEXT_MAX 256
 
+// The cover of what is playing, while airplay_state_t's `cover` is not 0: a
+// JPEG or a PNG as the sender sent it. It is replaced by a rename, so a reader
+// that has opened it reads one whole picture. Decode it off the interface
+// thread.
+#define AIRPLAY_COVER_PATH "/tmp/airplay-cover"
+
 typedef struct {
 	bool connected; // a sender has claimed the stream
 	bool playing;	// ...and audio is arriving
@@ -51,6 +57,7 @@ typedef struct {
 	char artist[AIRPLAY_TEXT_MAX];
 	char album[AIRPLAY_TEXT_MAX];
 	char genre[AIRPLAY_TEXT_MAX];
+	unsigned cover; // another number for each picture that arrives; 0 for none
 } airplay_state_t;
 
 // True when the firmware carries shairport and the daemon that starts it.
@@ -63,12 +70,21 @@ bool airplay_available(void);
 // Local playback is paused for you, when and only when a sender actually
 // starts: switching the receiver on is not the same as using it, and there is
 // no reason to stop the music for a phone that never connects.
+//
+// While it is on, shairport follows the network, as it does under the stock
+// player: stopped when Wi-Fi goes, started when it is back, and started again
+// 5 s after it has gone by itself. It cannot do that for itself. It reads its
+// address once, as it starts, and goes on advertising that one, so after a
+// change of address senders list the player and cannot reach it; and started
+// with no network it exits.
 void airplay_set_enabled(bool on);
 bool airplay_get_enabled(void);
 
 // True once the sockets are up and shairport has been asked for. There is a
 // moment between the switch and this: sys_server queues the request and only
-// looks at its queue once a second, and starting the servers comes first.
+// looks at its queue once a second, and starting the servers comes first. False
+// too while the switch is on and shairport is not there: no network, or it has
+// gone by itself and has not been started again yet.
 bool airplay_running(void);
 
 // What the receiver is doing right now. Safe to call from the interface thread;

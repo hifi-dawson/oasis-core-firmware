@@ -2033,3 +2033,11 @@ Not on Now Playing or Up next
 The track playing along the foot of every page but Now Playing and Up next. A tap or a swipe up opens Now Playing.
 A computer paired for Wi-Fi sync needs no code here. Any other pairs once, with a code of its own.
 This player keeps its own volume, gain and filter.
+No tracks in there
+Digital output
+3.5 mm jack as coaxial S/PDIF
+Not used: the sound leaves the player as S/PDIF.
+Sends the sound out of the 3.5 mm jack as coaxial S/PDIF, for an amplifier or DAC with a coaxial input.
+Headphones are silent in both jacks while it is on, and the volume doesn't change it.
+DSD needs a DAC that takes DoP, or DSD output set to PCM.
+coaxial coax spdif amplifier

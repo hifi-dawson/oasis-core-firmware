@@ -1969,3 +1969,11 @@
 2033=Le titre en lecture au bas de chaque page sauf En lecture et À suivre. Touchez ou balayez vers le haut pour ouvrir En lecture.
 2034=Un ordinateur associé pour la synchro Wi-Fi n'a pas besoin de code ici. Tout autre s'associe une fois, avec son propre code.
 2035=Le volume, le gain et le filtre de ce lecteur restent tels quels.
+2036=Aucun titre là-dedans
+2037=Sortie numérique
+2038=Prise 3,5 mm en S/PDIF coaxial
+2039=Non utilisé : le son quitte le baladeur en S/PDIF.
+2040=Envoie le son par la prise 3,5 mm en S/PDIF coaxial, pour un amplificateur ou un DAC à entrée coaxiale.
+2041=Tant qu'elle est active, le casque reste muet sur les deux prises et le volume n'y change rien.
+2042=Le DSD demande un DAC qui accepte le DoP, ou la sortie DSD réglée sur PCM.
+2043=coaxial coax spdif amplificateur

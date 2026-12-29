@@ -6,6 +6,7 @@
 static const char *const SERVICE_TITLES[SERVICES] = {"AirPlay", "Wi-Fi transfer", "DLNA"};
 static OasisService service_shown, services_listed[SERVICES]; /* what the page, and Settings, were built from */
 static uint32_t service_ticked_at;
+static lv_obj_t *service_art; /* the cover on the page, or NULL */
 #define SERVICE_TICK_MS 1000
 
 static int service_icon(int which) {
@@ -45,9 +46,45 @@ static int service_address(lv_obj_t *card, const char *address, int x, int y, in
     label(card, address, x, y, w, fits, color);
     return lv_font_get_line_height(fits);
 }
+/* What a phone plays, with the cover it sent (D496): the picture as wide as the card has room for, or as leaves the words
+ * under it on the screen without a scroll. Where that is less than 120 (the V1's 240x320) it takes the icon's place, the
+ * words beside it as ever. False where the card is still to be written. */
+#define SERVICE_ART_MIN 120
+static bool service_art_at(lv_obj_t *card, int x, int y, int side) {
+    const void *picture = oasis_services->cover(route.id, side);
+    if (!picture)
+        return false;
+    service_art = lv_image_create(card);
+    lv_image_set_src(service_art, picture);
+    lv_obj_set_size(service_art, side, side);
+    lv_obj_set_pos(service_art, x, y);
+    lv_obj_set_clickable(service_art, false);
+    return true;
+}
+static bool service_cover_card(lv_obj_t *card, int card_y, const OasisService *s, const char *line, int *height) {
+    int title_h = lv_font_get_line_height(bold), line_h = line[0] ? 6 + lv_font_get_line_height(small) : 0;
+    lv_obj_update_layout(body);
+    int side = lv_obj_get_height(body) - card_y - 20 - 16 - title_h - line_h - 20;
+    side = LV_MIN(side, 392 - WD);
+    if (side < SERVICE_ART_MIN) {
+        service_art_at(card, 20, 22, 56);
+        return false;
+    }
+    if (!service_art_at(card, (432 - WD - side) / 2, 20, side))
+        return false;
+    int y = 20 + side + 16;
+    const char *title = s->title[0] ? s->title : s->playing ? T("Playing") : T("Connected");
+    label(card, title, 20, y, (392 - WD), bold, ink);
+    y += title_h;
+    if (line[0])
+        label(card, line, 20, y + 6, (392 - WD), small, muted);
+    *height = y + line_h + 20;
+    return true;
+}
 static void service_page(void) {
     int which = route.id;
     OasisService s;
+    service_art = NULL;
     if (which < 0 || which >= SERVICES || !oasis_services->get(which, &s))
         return;
     service_shown = s;
@@ -71,12 +108,18 @@ static void service_page(void) {
         lv_obj_t *card = box(body, 0, y, (432 - WD), 10, surface);
         card_shape(card);
         lv_obj_set_clickable(card, false);
-        lv_obj_t *mark = box(card, 20, 22, 56, 56, s.connected || s.running ? accent : raised);
-        lv_obj_set_style_radius(mark, 16, 0);
-        icon_at(mark, service_icon(which), 12, 12, s.connected || s.running ? on_accent : accent);
         int cy = 26;
-        char words[200];
-        if (which == SERVICE_TRANSFER) {
+        char words[280] = "";
+        if (s.connected && (s.artist[0] || s.album[0]))
+            snprintf(words, sizeof(words), "%s%s%s", s.artist, s.artist[0] && s.album[0] ? " · " : "", s.album);
+        bool art = s.connected && s.cover && !s.busy && service_cover_card(card, y, &s, words, &cy);
+        if (!service_art) {
+            lv_obj_t *mark = box(card, 20, 22, 56, 56, s.connected || s.running ? accent : raised);
+            lv_obj_set_style_radius(mark, 16, 0);
+            icon_at(mark, service_icon(which), 12, 12, s.connected || s.running ? on_accent : accent);
+        }
+        if (art) {
+        } else if (which == SERVICE_TRANSFER) {
             const char *says = s.running ? T("Open in a browser") : T("Starting");
             bool named = s.url[0] && strcmp(s.url, s.address);
             if (!WD) {
@@ -109,10 +152,8 @@ static void service_page(void) {
             cy += 76;
         } else if (s.connected) {
             label(card, s.title[0] ? s.title : s.playing ? T("Playing") : T("Connected"), 92, cy, (320 - WD), bold, ink);
-            if (s.artist[0] || s.album[0]) {
-                snprintf(words, sizeof(words), "%s%s%s", s.artist, s.artist[0] && s.album[0] ? " · " : "", s.album);
+            if (words[0])
                 label(card, words, 92, cy + 36, (320 - WD), small, muted);
-            }
             cy += 76;
         } else {
             label(card, T("Waiting"), 92, cy, (320 - WD), bold, ink);
@@ -275,7 +316,7 @@ static void services_poll(void) {
  * on a player with a radio. */
 static lv_obj_t *status_wifi, *status_bt;
 static int status_wifi_shown = -2, status_bt_shown = -2; /* bars or 0 on 1 connected, -1 hidden; -2 not yet drawn */
-static int status_radios_x;
+static int status_radios_x, status_radios_end; /* where they start, and what they stop before: the time */
 static void radio_status_show(void) {
     int wifi_now = -1, bt_now = -1;
     if (oasis_wifi) {
@@ -284,12 +325,16 @@ static void radio_status_show(void) {
         if (w.state == WIFI_CONNECTED)
             wifi_now = w.bars;
     }
+    if (status_radios_x + 24 > status_radios_end) /* no room after a tag on a narrow screen: the pull-down has it (D494) */
+        wifi_now = -1;
     if (oasis_bt) {
         OasisBt b;
         oasis_bt->get(&b);
         if (b.on || b.state != BT_OFF)
             bt_now = b.state == BT_CONNECTED;
     }
+    if (status_radios_x + (wifi_now >= 0 ? 26 : 0) + 24 > status_radios_end)
+        bt_now = -1;
     bool wifi_moved = (wifi_now < 0) != (status_wifi_shown < 0);
     if (status_wifi && wifi_now != status_wifi_shown) {
         lv_obj_set_hidden(status_wifi, wifi_now < 0);
@@ -304,13 +349,14 @@ static void radio_status_show(void) {
         status_bt_shown = bt_now;
     }
 }
-static void radio_status_build(lv_obj_t *status, int x) { /* x: where they start, after the volume and any tag */
+static void radio_status_build(lv_obj_t *status, int x, int end) { /* x: where they start, after the volume and any tag; end: what they stop before */
     status_wifi = status_bt = NULL;
     if (!oasis_wifi && !oasis_bt)
         return;
     status_wifi = small_icon(status, IC_WIFI, x, 5, muted);
     status_bt = small_icon(status, IC_BLUETOOTH, x + 26, 5, muted);
     status_radios_x = x;
+    status_radios_end = end;
     status_wifi_shown = status_bt_shown = -2;
     radio_status_show();
 }

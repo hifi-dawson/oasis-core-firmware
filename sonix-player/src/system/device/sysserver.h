@@ -113,8 +113,14 @@ int sysserver_umount(const char *mount_point);
 //
 // `cb` is called on the listener thread, once per message, with a
 // NUL-terminated string. It must not block for long and must not touch LVGL.
-// Calling this twice is a no-op; it fails quietly when the socket cannot be
-// created (another player already owns it, or a read-only /var/run).
+// Every listener is told every message; asking twice for the same one is a
+// no-op. It fails quietly when the socket cannot be created (another player
+// already owns it, or a read-only /var/run).
+//
+// Wi-Fi comes this way too, from the daemon's own watch on wpa_supplicant:
+//
+//     WIFI:STATUS:COMPLETED:<bssid>              joined, and DHCP has been run
+//     WIFI:STATUS:DISCONNECTED:<bssid>:reason=<n>
 void sysserver_listen(void (*cb)(const char *message));
 
 #endif /* SYSSERVER_H */

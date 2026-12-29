@@ -1965,3 +1965,11 @@
 2033=Il brano in riproduzione in fondo a ogni pagina tranne In riproduzione e A seguire. Tocca o scorri su per aprire In riproduzione.
 2034=Un computer associato per la sincronia Wi-Fi qui non richiede codice. Ogni altro si associa una volta, con un codice proprio.
 2035=Il volume, il guadagno e il filtro di questo lettore restano come sono.
+2036=Lì non ci sono brani
+2037=Uscita digitale
+2038=Presa 3,5 mm come S/PDIF coassiale
+2039=Non usato: il suono esce dal lettore come S/PDIF.
+2040=Manda il suono dalla presa 3,5 mm come S/PDIF coassiale, per un amplificatore o DAC con ingresso coassiale.
+2041=Finché è attiva, le cuffie sono mute in entrambe le prese e il volume non la cambia.
+2042=Il DSD richiede un DAC che accetti DoP, o l'uscita DSD su PCM.
+2043=coassiale coax spdif amplificatore

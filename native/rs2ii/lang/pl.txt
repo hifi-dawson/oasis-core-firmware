@@ -1965,3 +1965,11 @@
 2033=Grany utwór u dołu każdej strony oprócz Teraz grane i Następne. Dotknij lub przesuń w górę, by otworzyć Teraz grane.
 2034=Komputer sparowany do synchronizacji przez Wi-Fi nie potrzebuje tu kodu. Każdy inny paruje się raz, własnym kodem.
 2035=Głośność, wzmocnienie i filtr tego odtwarzacza pozostają bez zmian.
+2036=Nie ma tam utworów
+2037=Wyjście cyfrowe
+2038=Gniazdo 3,5 mm jako koaksjalne S/PDIF
+2039=Nieużywany: dźwięk opuszcza odtwarzacz jako S/PDIF.
+2040=Wysyła dźwięk z gniazda 3,5 mm jako koaksjalne S/PDIF, do wzmacniacza lub DAC z wejściem koaksjalnym.
+2041=Gdy jest włączone, słuchawki milczą w obu gniazdach, a głośność go nie zmienia.
+2042=DSD wymaga DAC obsługującego DoP albo wyjścia DSD ustawionego na PCM.
+2043=koaksjalne koncentryczne coax spdif wzmacniacz

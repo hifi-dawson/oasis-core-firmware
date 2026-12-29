@@ -1379,6 +1379,217 @@ static void genre_held(void (*capture)(const char *)) {
     }
     puts("OASIS_GENRE_HELD_OK");
 }
+/* The keyboard's signs (D492): every character a password can have, on 123's two pages, Shift between them; Latin letters
+ * for a password and an address whatever the layout; and a password as long as they come. */
+static lv_obj_t *key_with(const char *text) {
+    for (int k = 0; k < KEY_CHARS; k++)
+        if (!lv_obj_has_flag(key_box[k], LV_OBJ_FLAG_HIDDEN) && !strcmp(lv_label_get_text(key_text[k]), text))
+            return key_box[k];
+    return NULL;
+}
+static void key_tap(lv_obj_t *key) {
+    assert(key);
+    lv_obj_send_event(key, LV_EVENT_SHORT_CLICKED, NULL);
+}
+static void keys_typed(const char *text) { /* on the page that is up */
+    for (; *text; text++)
+        key_tap(key_with((char[]){*text, 0}));
+}
+/* What the keys say now, each inside the panel, clear of the next, wide enough, and in a font that has it. */
+static int keys_look(bool have[128]) {
+    int shown = 0, ends[3] = {0, 0, 0};
+    lv_obj_update_layout(naming_keys);
+    for (int k = 0; k < KEY_CHARS; k++) {
+        if (lv_obj_has_flag(key_box[k], LV_OBJ_FLAG_HIDDEN))
+            continue;
+        const char *text = lv_label_get_text(key_text[k]);
+        int x = lv_obj_get_x(key_box[k]), y = lv_obj_get_y(key_box[k]), w = lv_obj_get_width(key_box[k]), r = y == keys_y[0] ? 0 : y == keys_y[1] ? 1 : 2;
+        assert(text[0] && x >= ends[r] && x + w <= KEYBOARD_W);
+        ends[r] = x + w;
+        lv_font_glyph_dsc_t glyph;
+        const unsigned char *u = (const unsigned char *)text; /* one letter, of three bytes at most */
+        uint32_t letter = u[0] < 0x80 ? u[0] : u[0] < 0xE0 ? (u[0] & 0x1Fu) << 6 | (u[1] & 0x3Fu) : (u[0] & 0x0Fu) << 12 | (u[1] & 0x3Fu) << 6 | (u[2] & 0x3Fu);
+        assert(lv_font_get_glyph_dsc(lv_obj_get_style_text_font(key_text[k], 0), &glyph, letter, 0) && !glyph.is_placeholder);
+        if (have && !text[1])
+            have[(int)text[0]] = true;
+        shown++;
+    }
+    return shown;
+}
+static char keys_joined[128];
+static void keys_join(const char *ssid, const char *password) {
+    (void)ssid;
+    snprintf(keys_joined, sizeof(keys_joined), "%s", password ? password : "");
+}
+static void parity_keys(void (*capture)(const char *)) {
+    lv_obj_t *layer;
+    char file[80];
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        oasis.keyboard = 0;
+        parity_at(HOME, -1);
+        wifi_ask_password("Lakeside 5G");
+        oasis_update(38);
+        assert(route.page == NAME_PLAYLIST && naming_wifi[0] && key_with("q"));
+        layer = lv_obj_get_parent(layer_text);
+        bool have[128] = {false};
+        keys_look(have);
+        key_tap(shift_key);
+        keys_look(have);
+        key_tap(shift_key);
+        key_tap(layer);
+        assert(keys_look(have) == SIGN_CHARS && key_with("1") && !key_with("$"));
+        assert(lv_obj_get_style_opa(shift_key, 0) == LV_OPA_COVER); /* there is something behind it */
+        snprintf(file, sizeof(file), "parity-%s-keys-signs.ppm", PARITY_ON[d].name);
+        capture(file);
+        key_tap(shift_key);
+        assert(keys_look(have) == SIGN_CHARS && key_with("$") && !key_with("1"));
+        assert(lv_color_to_u32(lv_obj_get_style_bg_color(shift_key, 0)) == lv_color_to_u32(lv_color_hex(accent)));
+        for (int c = 33; c < 127; c++)
+            if (!have[c]) {
+                printf("OASIS_KEYS %s: no key for %c\n", PARITY_ON[d].name, c);
+                assert(have[c]);
+            }
+        /* The page stays for more than one of them, and goes back by Shift. */
+        keys_typed("$_\\");
+        assert(!strcmp(naming_text, "$_\\") && key_with("|"));
+        snprintf(file, sizeof(file), "parity-%s-keys-more-signs.ppm", PARITY_ON[d].name);
+        capture(file);
+        key_tap(shift_key);
+        assert(key_with("1") && !key_with("$") && lv_color_to_u32(lv_obj_get_style_bg_color(shift_key, 0)) != lv_color_to_u32(lv_color_hex(accent)));
+        keys_typed("7\"");
+        key_tap(shift_key);
+        key_tap(layer); /* to the letters from the second page: small ones, and 123 starts at its first page again */
+        assert(key_with("q") && !key_with("Q"));
+        keys_typed("qz");
+        key_tap(layer);
+        assert(key_with("1"));
+        assert(!strcmp(naming_text, "$_\\7\"qz"));
+        /* Left on the second page, the keyboard starts with letters where it comes up next. */
+        key_tap(shift_key);
+        action(A_BACK, 0);
+        oasis_update(38);
+        action(A_NEW_PLAYLIST, 0);
+        oasis_update(38);
+        assert(route.page == NAME_PLAYLIST && !naming_wifi[0] && key_with("Q"));
+        for (int i = 0; i < 70; i++)
+            naming_key("x");
+        assert(strlen(naming_text) == 60); /* a name, as before */
+        action(A_BACK, 0);
+        oasis_update(38);
+        /* A passphrase of 63, the most there is; 64 only as the key itself, in hexadecimal. All of it goes to the radio. */
+        static OasisWifiOps told;
+        const OasisWifiOps *kept_wifi = oasis_wifi;
+        char longest[65];
+        for (int hex = 0; hex < 2; hex++) {
+            told = oasis_wifi_demo;
+            told.join = keys_join;
+            keys_joined[0] = 0;
+            wifi_ask_password("Lakeside 5G");
+            oasis_update(38);
+            for (int i = 0; i < 70; i++)
+                naming_key(hex ? "a" : i % 2 ? "x" : "a");
+            memset(longest, 0, sizeof(longest));
+            for (int i = 0; i < (hex ? 64 : 63); i++)
+                longest[i] = hex || i % 2 == 0 ? 'a' : 'x';
+            assert(!strcmp(naming_text, longest) && !strcmp(lv_textarea_get_text(naming_area), longest));
+            oasis_wifi = &told;
+            naming_key("Done");
+            oasis_wifi = kept_wifi;
+            assert(!strcmp(keys_joined, longest) && !naming_text[0]);
+            oasis_update(38);
+        }
+        /* Russian letters for a name; Latin ones for a password and for a computer's address, which have no others. */
+        oasis.keyboard = 6;
+        action(A_NEW_PLAYLIST, 0);
+        oasis_update(38);
+        assert(key_with("Й") && !key_with("Q"));
+        action(A_BACK, 0);
+        oasis_update(38);
+        wifi_ask_password("Lakeside 5G");
+        oasis_update(38);
+        assert(key_with("q") && !key_with("й") && keys_look(NULL) == 26);
+        keys_typed("latin");
+        assert(!strcmp(naming_text, "latin"));
+        snprintf(file, sizeof(file), "parity-%s-keys-russian-password.ppm", PARITY_ON[d].name);
+        capture(file);
+        action(A_BACK, 0);
+        oasis_update(38);
+        pk_type(1);
+        oasis_update(38);
+        assert(key_with("1"));
+        key_tap(lv_obj_get_parent(layer_text));
+        assert(key_with("q") && !key_with("й"));
+        action(A_BACK, 0);
+        oasis_update(38);
+        action(A_SEARCH, 0); /* and Search is the library's, whose names are in any alphabet */
+        oasis_update(38);
+        assert(key_with("й"));
+        action(A_BACK, 0);
+        oasis_update(38);
+        oasis.keyboard = 0;
+    }
+    puts("OASIS_KEYS_OK");
+}
+/* A genre's page (D493): Play and Shuffle over its albums, going away with them; what they play is the tracks of that
+ * genre, not every track on those albums. */
+static void parity_genre(void (*capture)(const char *)) {
+    char file[80];
+    int cut = 0;
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        for (int genre = 0; genre < lib->count(LIST_GENRES, -1); genre++) {
+            int tracks_n = lib->count(LIST_GENRE_TRACKS, genre), on_albums = 0;
+            for (int i = 0; i < lib->count(LIST_GENRE_ALBUMS, genre); i++)
+                on_albums += lib->count(LIST_ALBUM_TRACKS, lib->at(LIST_GENRE_ALBUMS, genre, i));
+            assert(tracks_n > 1 && tracks_n < on_albums); /* an album with a track of another genre on it */
+            parity_at(GENRE, genre);
+            assert(rows.on && rows.count == lib->count(LIST_GENRE_ALBUMS, genre) && rows.top > 0 && row_item(0).type == ITEM_ALBUM);
+            lv_area_t play, shuffle, first;
+            lv_obj_get_coords(lv_obj_get_parent(find_text(body, "Play")), &play);
+            lv_obj_get_coords(lv_obj_get_parent(find_text(body, "Shuffle")), &shuffle);
+            lv_obj_get_coords(rows.row[0], &first);
+            assert(play.y1 >= HEAD_H && play.y1 == shuffle.y1 && play.y2 == shuffle.y2 && play.x2 < shuffle.x1 && shuffle.x2 < SCREEN_W && shuffle.y2 < first.y1);
+            if (!genre) {
+                snprintf(file, sizeof(file), "parity-%s-genre.ppm", PARITY_ON[d].name);
+                narrow_overflow(file);
+                capture(file);
+            }
+            bool shuffled;
+            int repeat;
+            for (int shuffle_it = 0; shuffle_it < 2; shuffle_it++) {
+                lib->set_modes(!shuffle_it, REPEAT_ALL); /* the other way about: each button says which it is, and leaves repeat */
+                parity_at(GENRE, genre);
+                tap_text(shuffle_it ? "Shuffle" : "Play");
+                lib->modes(&shuffled, &repeat);
+                assert(shuffled == shuffle_it && repeat == REPEAT_ALL && route.page == PLAYER && lib->queue_count() == tracks_n);
+                assert(shuffle_it || lib->now_track() == lib->at(LIST_GENRE_TRACKS, genre, 0));
+                for (int q = 0; q < tracks_n; q++) {
+                    bool of_it = false;
+                    for (int i = 0; i < tracks_n && !of_it; i++)
+                        of_it = lib->queue_track(q) == lib->at(LIST_GENRE_TRACKS, genre, i);
+                    assert(of_it);
+                }
+            }
+            lib->set_modes(false, REPEAT_OFF);
+        }
+        for (int l = 0; l < (getenv("OASIS_TEST_ALL_WORDS") ? WORD_LANGUAGE_COUNT : 0); l++) {
+            word_language = &WORD_LANGUAGES[l];
+            for (int larger = 0; larger < 2; larger++) {
+                oasis.large_text = larger;
+                parity_at(GENRE, 0);
+                snprintf(file, sizeof(file), "genre %s %s%s", PARITY_ON[d].name, WORD_LANGUAGES[l].code, larger ? " larger" : "");
+                cut += cut_of(body, PARITY_MUSIC_WORDS, PARITY_MUSIC_COUNT, file);
+            }
+            oasis.large_text = false;
+        }
+        word_language = NULL;
+        parity_at(GENRE, 99); /* one that has gone: no buttons with nothing to play */
+        assert(!find_text(body, "Play") && !find_text(body, "Shuffle") && find_text(body, "No albums in this genre."));
+    }
+    assert(!cut);
+    puts("OASIS_GENRE_OK");
+}
 #include "settings_checks.inc"
 #include "variation_checks.inc"
 static const struct {
@@ -1397,6 +1608,8 @@ static const struct {
     {"undone", lock_undone},
     {"said", lock_said},
     {"genre", genre_held},
+    {"genres", parity_genre},
+    {"keys", parity_keys},
     {"restore", restore_said},
     {"settings", settings_checks},
     {"variations", variation_checks},

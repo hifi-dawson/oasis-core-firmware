@@ -14,6 +14,7 @@
 
 #define OASIS_SSID_MAX 64
 #define OASIS_WIFI_NETS 40
+#define OASIS_WIFI_KEY 64 /* a network's key in hexadecimal; a passphrase is 8 to 63 */
 
 enum { WIFI_OFF, WIFI_ON, WIFI_CONNECTING, WIFI_CONNECTED };
 /* What came of the last thing asked, told once. */
@@ -167,6 +168,7 @@ typedef struct {
     bool playing;     /* and it is playing here */
     bool busy;        /* fetching what it was asked to play */
     char title[128], artist[128], album[128];
+    unsigned cover;   /* the picture sent with it: another number for each, 0 for none */
     char name[64];    /* how other devices see this player */
     char url[128], address[64]; /* where to find it */
     char error[128];
@@ -187,6 +189,8 @@ typedef struct {
     void (*accent)(unsigned rgb);  /* the colour of Wi-Fi transfer's page in the browser */
     bool (*command)(int which, OasisRemote *out); /* the next thing its controller asked, until false */
     bool (*key)(int which, int key); /* next (1) or previous (2) while its controller owns what plays: asked of it */
+    const void *(*cover)(int which, int side); /* the picture sent, for lv_image_set_src: NULL for none, or none yet */
+    void (*cover_release)(void);     /* it is on no page now */
 } OasisServicesOps;
 /* A track ended on its own: true when it was a controller's, which has been told, and the player's own
  * queue is not to move on (Sonix build). */
@@ -197,6 +201,8 @@ void oasis_services_demo_reset(void);
 void oasis_services_demo_say(int which, const OasisService *s); /* what it says from now on */
 void oasis_services_demo_command(const OasisRemote *c); /* as if DLNA's controller had asked it */
 int oasis_services_demo_asked(int key);                 /* how often next (1) or previous (2) went to it */
+extern bool oasis_services_demo_cover_late;             /* its picture is still being made */
+extern int oasis_services_demo_covers;                  /* whether one is held for a page (D496) */
 /* Wi-Fi sync (D297): Oasis Core on a computer syncs this player's card over the network, as a card in a reader
  * (wifi_sync.h). The switch is the setting wifi_sync; the session starts and stops the service by it, where the card
  * is there to serve. NULL where there is no radio, and in a guest session. */

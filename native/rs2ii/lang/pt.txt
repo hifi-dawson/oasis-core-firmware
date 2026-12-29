@@ -1970,3 +1970,11 @@
 2033=A faixa tocando no pé de todas as páginas, menos Tocando agora e A seguir. Toque ou deslize para cima para abrir Tocando agora.
 2034=Um computador pareado para a sincronia Wi-Fi não precisa de código aqui. Qualquer outro pareia uma vez, com um código próprio.
 2035=O volume, o ganho e o filtro deste player ficam como estão.
+2036=Não há faixas ali
+2037=Saída digital
+2038=Saída 3,5 mm como S/PDIF coaxial
+2039=Sem uso: o som sai do player como S/PDIF.
+2040=Envia o som pela saída 3,5 mm como S/PDIF coaxial, para um amplificador ou DAC com entrada coaxial.
+2041=Enquanto está ligada, os fones ficam mudos nos dois conectores e o volume não a altera.
+2042=O DSD precisa de um DAC que aceite DoP, ou da saída DSD em PCM.
+2043=coaxial coax spdif amplificador

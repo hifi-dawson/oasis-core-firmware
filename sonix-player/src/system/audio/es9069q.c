@@ -33,10 +33,10 @@ static bool powered;
 
 // What the DAC has been told, so a repeat is free and the log says only what
 // changed. -1: not yet.
-static int cur_volume = -1, cur_filter = -1, cur_gain = -1, cur_balanced = -1, cur_mute = -1;
+static int cur_volume = -1, cur_filter = -1, cur_gain = -1, cur_balanced = -1, cur_mute = -1, cur_digital = -1;
 // What the player last asked for, kept across a power-down (es9069q_power_down()): the board comes back up with
 // these rather than the module's defaults. -1: not asked yet.
-static int want_volume = -1, want_filter = -1, want_gain = -1, want_balanced = -1, want_mute = -1;
+static int want_volume = -1, want_filter = -1, want_gain = -1, want_balanced = -1, want_mute = -1, want_digital = -1;
 
 bool es9069q_applies(void) {
 	static int answer = -1;
@@ -114,18 +114,26 @@ bool es9069q_power_up(void) {
 	}
 	// The socket before power 2, which is where the module reads it: 4.4 mm only when that was asked for last.
 	int balanced = want_balanced > 0 ? 1 : 0;
+	// The digital output before power 1, where the stock player says it: only noted, and power 2 then leaves the
+	// converter off.
+	int digital = want_digital > 0 ? 1 : 0;
+	if (digital) {
+		put(DAC_DIGITAL, 1, "digital output");
+	}
 	bool ok = put(DAC_POWER, 1, "power") && load_bitstream() && put(DAC_HEADSET, balanced, "balanced") && put(DAC_POWER, 2, "power");
 	if (ok) {
 		powered = true;
 		// power 2 wrote the module's own defaults for these: what was asked
 		// for is written again just below.
-		cur_volume = cur_filter = cur_gain = cur_balanced = cur_mute = -1;
+		cur_volume = cur_filter = cur_gain = cur_balanced = cur_mute = cur_digital = -1;
 		// Back up after a power-down (or with the first setter's value at the first power-up): what was asked for
-		// before, the digital output off first, as it re-powers the DAC, and the volume last before the mute. Off is
-		// written though it starts off: the module outlives the player, and a build before this one left it on for
-		// the 4.4 mm socket. It also has a module that was powered already take the socket above.
-		if (put(DAC_DIGITAL, 0, "digital output")) {
+		// before, the digital output first, as it re-powers the DAC, and the volume last before the mute. Off is
+		// written though it starts off: the module outlives the player, and may have been left with it on. On is
+		// written again: a module that was powered already took no notice of the power commands above, and the FPGA
+		// just loaded has to be told. Either also has such a module take the socket above.
+		if (put(DAC_DIGITAL, digital, "digital output")) {
 			cur_balanced = balanced;
+			cur_digital = digital;
 		}
 		if (want_filter >= 0 && put(DAC_FILTER, want_filter, "filter")) {
 			cur_filter = want_filter;
@@ -145,7 +153,7 @@ bool es9069q_power_up(void) {
 		if (put(DAC_MUTE, mute, "mute")) {
 			cur_mute = mute;
 		}
-		printf("es9069q: powered up, the %s socket\n", balanced ? "4.4 mm" : "3.5 mm");
+		printf("es9069q: powered up, the %s socket%s\n", balanced ? "4.4 mm" : "3.5 mm", digital ? ", digital output on" : "");
 	} else {
 		fprintf(stderr, "es9069q: power-up failed; no sound from the board\n");
 	}
@@ -160,7 +168,7 @@ void es9069q_power_down(void) {
 	pthread_mutex_lock(&lock);
 	if (powered && put(DAC_POWER, 0, "power")) {
 		powered = false;
-		cur_volume = cur_filter = cur_gain = cur_balanced = cur_mute = -1;
+		cur_volume = cur_filter = cur_gain = cur_balanced = cur_mute = cur_digital = -1;
 		printf("es9069q: powered down\n");
 	}
 	pthread_mutex_unlock(&lock);
@@ -220,7 +228,13 @@ static int chip_answers(int fd, int addr) {
 // with neither the ES9069Q (0x48) nor the FPGA (0x0f) acknowledging on its bus, though every power line still reads
 // on. Every write the codec driver makes then fails with EIO and the stream never starts ("device wedged"): silence
 // until the player is switched off. Only a power-down and up again (the stock bring-up) brings it back.
+//
+// With the digital output on the module has cut the ES9069Q's supply, so its silence says nothing and only the FPGA
+// is asked: else the board would be powered down and up again before every stream.
 int es9069q_board_answers(void) {
+	pthread_mutex_lock(&lock);
+	bool digital = want_digital > 0;
+	pthread_mutex_unlock(&lock);
 	int bus = find_board_bus();
 	if (bus < 0) {
 		return -1;
@@ -231,7 +245,7 @@ int es9069q_board_answers(void) {
 	if (fd < 0) {
 		return -1;
 	}
-	int dac = chip_answers(fd, 0x48);
+	int dac = digital ? 1 : chip_answers(fd, 0x48);
 	int fpga = dac < 0 ? -1 : chip_answers(fd, 0x0f);
 	close(fd);
 	if (dac < 0 || fpga < 0) {
@@ -251,7 +265,7 @@ bool es9069q_revive_if_silent(void) {
 	pthread_mutex_lock(&lock);
 	put(DAC_POWER, 0, "power"); // whatever it says: what follows is a power-up from cold
 	powered = false;
-	cur_volume = cur_filter = cur_gain = cur_balanced = cur_mute = -1;
+	cur_volume = cur_filter = cur_gain = cur_balanced = cur_mute = cur_digital = -1;
 	pthread_mutex_unlock(&lock);
 	bool ok = es9069q_power_up();
 	int now = ok ? es9069q_board_answers() : 0;
@@ -311,6 +325,21 @@ void es9069q_set_balanced(bool balanced) {
 	if (cur_balanced != value && put(DAC_HEADSET, value, "balanced") && put(DAC_POWER, 100, "power")) {
 		cur_balanced = value;
 		printf("es9069q: balanced %d\n", value);
+	}
+	pthread_mutex_unlock(&lock);
+}
+
+// The digital output, as the stock app turns it on and off (mclSetLineOut: 0x06 alone). On a powered board the module
+// does the rest itself: the converter's supply off and the FPGA told to send S/PDIF, or the converter back up with the
+// volume, filter, gain, socket and mute it keeps. On one not powered it is only noted here, and power-up says it: a
+// start with it on never brings the converter up.
+void es9069q_set_digital(bool on) {
+	int value = on ? 1 : 0;
+	pthread_mutex_lock(&lock);
+	want_digital = value;
+	if (powered && cur_digital != value && put(DAC_DIGITAL, value, "digital output")) {
+		cur_digital = value;
+		printf("es9069q: digital output %d\n", value);
 	}
 	pthread_mutex_unlock(&lock);
 }

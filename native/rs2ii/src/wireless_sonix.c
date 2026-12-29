@@ -8,6 +8,7 @@
 #include "wifi_sync.h"
 #include "fds.h"
 #include "device.h"
+#include "phone_cover.h"
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -305,6 +306,10 @@ static bool services_get(int which, OasisService *out) {
         snprintf(out->artist, sizeof(out->artist), "%s", s.artist);
         snprintf(out->album, sizeof(out->album), "%s", s.album);
         snprintf(out->name, sizeof(out->name), "%s", airplay_name());
+#ifdef AIRPLAY_COVER_PATH /* D496 */
+        out->cover = s.cover;
+        out->serial += phone_cover_serial(); /* and once it can be drawn */
+#endif
         return true;
     }
     case SERVICE_TRANSFER: {
@@ -400,7 +405,21 @@ static void services_set(int which, bool on) {
     } else if (which == SERVICE_DLNA)
         dlna_set_enabled(on);
 }
+/* The cover a phone sent (D496), where Sonix's code keeps it. */
+static const void *services_cover(int which, int side) {
+#ifdef AIRPLAY_COVER_PATH
+    if (which == SERVICE_AIRPLAY) {
+        airplay_state_t s;
+        airplay_get_state(&s);
+        return phone_cover(s.cover, AIRPLAY_COVER_PATH, side);
+    }
+#endif
+    (void)which, (void)side;
+    return NULL;
+}
 static void services_tick(int which) {
+    if (which == SERVICE_AIRPLAY)
+        phone_cover_rest(); /* the page has been drawn since the one before was replaced */
     if (which == SERVICE_TRANSFER && wifitransfer_get_enabled())
         wifitransfer_watchdog();
     /* DLNA: where the track is, for the controller's own bar, as SonixOS's pump does (gui/wireless/dlna.c);
@@ -474,7 +493,7 @@ static bool services_key(int which, int key) {
     return true;
 }
 static const OasisServicesOps sonix_services = {services_get, services_set, services_tick, services_accent,
-                                                services_command, services_key};
+                                                services_command, services_key, services_cover, phone_cover_release};
 bool oasis_wireless_track_ended(void) {
     if (!oasis_services || !dlna_available() || !dlna_owns_playback())
         return false;

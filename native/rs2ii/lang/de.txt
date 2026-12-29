@@ -1968,3 +1968,11 @@
 2033=Der laufende Titel unten auf jeder Seite außer Jetzt läuft und Nächste. Tippen oder nach oben wischen öffnet Jetzt läuft.
 2034=Ein für den WLAN-Sync gekoppelter Computer braucht hier keinen Code. Jeder andere wird einmal mit einem eigenen Code gekoppelt.
 2035=Lautstärke, Verstärkung und Filter dieses Players bleiben, wie sie sind.
+2036=Darin sind keine Titel
+2037=Digitalausgang
+2038=3,5-mm-Buchse als koaxiales S/PDIF
+2039=Nicht benutzt: Der Klang verlässt den Player als S/PDIF.
+2040=Gibt den Klang als koaxiales S/PDIF aus der 3,5-mm-Buchse aus, für einen Verstärker oder DAC mit Koaxialeingang.
+2041=Solange er an ist, sind Kopfhörer an beiden Buchsen stumm, und die Lautstärke ändert nichts daran.
+2042=DSD braucht einen DAC, der DoP annimmt, oder die DSD-Ausgabe auf PCM.
+2043=koaxial koax coax spdif verstärker

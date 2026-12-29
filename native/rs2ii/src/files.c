@@ -254,6 +254,33 @@ static int count_in(const char *path, int limit, int depth) {
 int files_count(const char *path, int limit) {
     return count_in(path, limit > 0 ? limit : 1, 0);
 }
+static int songs_in(const char *folder, char **out, int max, int depth) {
+    FileList list;
+    if (depth > 64 || !files_read(folder, &list))
+        return 0;
+    int n = 0;
+    char sub[1600];
+    for (int i = 0; i < list.count && n < max; i++) {
+        const FileEntry *e = &list.entries[i];
+        if ((!e->dir && files_kind(e->name) != FILE_AUDIO) || snprintf(sub, sizeof(sub), "%s/%s", folder, e->name) >= (int)sizeof(sub))
+            continue;
+        if (e->dir)
+            n += songs_in(sub, out + n, max - n, depth + 1);
+        else if ((out[n] = strdup(sub)))
+            n++;
+    }
+    files_free(&list);
+    return n;
+}
+int files_songs(const char *path, char **out, int max) {
+    int kind = path_kind(path);
+    if (kind == 1)
+        return songs_in(path, out, max, 0);
+    const char *slash = strrchr(path, '/');
+    if (kind || max < 1 || files_kind(slash ? slash + 1 : path) != FILE_AUDIO || !(out[0] = strdup(path)))
+        return 0;
+    return 1;
+}
 bool files_has_folders(const char *folder) {
     DIR *d = opendir(folder);
     if (!d)

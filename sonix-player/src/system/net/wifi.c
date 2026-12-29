@@ -820,10 +820,13 @@ static int saved_network_id(const char *ssid) {
 // literally includes the double quotes. This is another reason the call goes
 // through execv and never through a shell.
 //
-// The quotes are closed here, which means a value carrying one of its own has
-// to be escaped: `set_network 0 psk "ab"cd"` is not a passphrase with a
-// quote in it, it is a syntax error, and wpa_supplicant answers FAIL. Same for
-// a backslash. `out` needs room for twice the value plus the two quotes.
+// Nothing inside is escaped, a quote or a backslash of its own included.
+// wpa_supplicant takes a value from its first quote to its last, as it stands
+// (wpa_config_parse_psk and wpa_config_parse_string, 2.0 to 2.10): it finds the
+// end with strrchr and undoes no backslash, in what wpa_cli sends and in its own
+// file alike. An escaped passphrase was stored with the backslashes in it and
+// turned down as a wrong one. `out` needs room for the value, the two quotes
+// and the end.
 static void quoted(const char *value, char *out, size_t size) {
 	size_t at = 0;
 	if (size < 3) {
@@ -834,9 +837,6 @@ static void quoted(const char *value, char *out, size_t size) {
 	}
 	out[at++] = '"';
 	for (const char *p = value; *p && at + 2 < size; p++) {
-		if (*p == '"' || *p == '\\') {
-			out[at++] = '\\';
-		}
 		out[at++] = *p;
 	}
 	out[at++] = '"';

@@ -44,6 +44,11 @@ static void sound(Words *w) {
     in(w, "volume/Volume", W("VOLUME"), W("Volume"));
     if (!f->no_lineout)
         say(w, "lineout", W("Line out"), W("Fixed full level, for an amplifier"), W("Puts the jack at a fixed full level, for an amplifier."), NULL, NULL);
+    if (f->digital_out)
+        say(w, "digital-out", W("Digital output"), W("3.5 mm jack as coaxial S/PDIF"),
+            W("Sends the sound out of the 3.5 mm jack as coaxial S/PDIF, for an amplifier or DAC with a coaxial input."),
+            W("Headphones are silent in both jacks while it is on, and the volume doesn't change it."),
+            W("DSD needs a DAC that takes DoP, or DSD output set to PCM."));
     in(w, "balance/Channel balance", W("CHANNEL BALANCE"), W("Channel balance"));
     whole(w, W("Leaning one way turns the other side down, so nothing clips."), NULL, NULL);
     in(w, "limit/Volume limit", W("VOLUME LIMIT"), W("Volume limit"));
