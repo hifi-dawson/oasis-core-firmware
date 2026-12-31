@@ -2,8 +2,8 @@
 # The R1's image with Oasis in it (D166): SonixOS's own r1.upt, the 1.3.0 the user's R1 runs, with
 # Oasis put in /usr/oasis, oasis_boot_key in /usr/bin, this folder's sonix_player.sh for the boot
 # choice, its S91adb_always for ADB from boot, the boot screen (D270), strace and btmon taken out for room, and
-# HiBy's ota_compatibility.in beside the update list (D405). Nothing else changes: the kernel is carried across
-# as it is, and the system image is unpacked, changed and packed again with the Sonix packer's own
+# HiBy's ota_compatibility.in (D405) and ota_release.in (D519) beside the update list. Nothing else changes: the kernel
+# is carried across as it is, and the system image is unpacked, changed and packed again with the Sonix packer's own
 # options and chunks (its write_chunks), so it can be compared file by file with the one it came from.
 #
 #   image-r1/make-image.sh [--oasis-only] SOURCE.upt OUT.upt
@@ -52,6 +52,10 @@ OTA="$W/iso/ota_v0" # which player is read from the system below
 cp -f "$HERE/image-r1/ota_compatibility.in" "$OTA/ota_compatibility.in"
 [ "$(md5sum < "$OTA/ota_compatibility.in" | cut -d' ' -f1)" = f934af74df8393f8ab84f4c95afc41de ] ||
 	die "image-r1/ota_compatibility.in is not HiBy's line"
+# HiBy's release file (D519), as HiByOS 2.1 carries it, for R1s that come with 2.1 and may ask for it.
+cp -f "$HERE/image-r1/ota_release.in" "$OTA/ota_release.in"
+[ "$(md5sum < "$OTA/ota_release.in" | cut -d' ' -f1)" = 2687e81815c37e6d2e29a93f37b8513c ] ||
+	die "image-r1/ota_release.in is not HiBy's file"
 ROOT_MD5="$(grep -A 3 'img_name=rootfs.squashfs' "$OTA/ota_update.in" | grep img_md5 | cut -d= -f2 | tr -d '\r ')"
 X_SIZE="$(grep -A 3 'img_name=xImage' "$OTA/ota_update.in" | grep img_size | cut -d= -f2 | tr -d '\r ')"
 X_MD5="$(grep -A 3 'img_name=xImage' "$OTA/ota_update.in" | grep img_md5 | cut -d= -f2 | tr -d '\r ')"

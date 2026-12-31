@@ -532,6 +532,175 @@ static void given_back_at_the_end(void) {
     CHECK(restores == 2);
 }
 
+/* --- Charging held while the player is a USB DAC (D513) ------------------------------------------------------------ */
+/* As HiBy's app with its "USB current limited" on: 100 from the cable, which the driver takes as no charging, and 0
+ * into the battery. */
+static void dac_hold_on_a_computer(void) {
+    rs2ii();
+    plug_computer();
+    run(10);
+    CHECK(charger_can_hold() && !charger_holding() && charging());
+    charger_dac_hold(true);
+    run(1);
+    CHECK(input() == 100 && current() == 0 && cell_ma() == 0 && !charging() && charger_holding());
+    run(30); /* Sonix's tick switches charging on every 5 s with its limit off */
+    CHECK(input() == 100 && current() == 0 && !charging() && charger_holding());
+    charger_dac_hold(false);
+    run(1);
+    CHECK(input() == 500 && current() == 500 && charging() && !charger_holding());
+}
+static void dac_hold_r1(void) {
+    r1();
+    plug_computer();
+    run(10);
+    charger_dac_hold(true);
+    run(1);
+    CHECK(input() == 100 && current() == 0 && !charging() && charger_holding());
+    charger_dac_hold(false);
+    run(1);
+    CHECK(input() == 500 && current() == 500 && charging() && !charger_holding());
+}
+/* A cable is a phone's or a computer's until it has shown itself a wall charger's. */
+static void dac_hold_cable_not_known(void) {
+    rs2ii();
+    charger_dac_hold(true);
+    plug_charger();
+    run(1);
+    CHECK(input() == 100 && current() == 0 && !charging() && charger_holding());
+    run(20);
+    CHECK(input() == 2000 && current() == 2000 && charging() && !charger_holding());
+}
+static void dac_hold_wall_charger(void) {
+    rs2ii();
+    plug_charger();
+    run(20);
+    int before = driver_writes;
+    charger_dac_hold(true);
+    run(20);
+    CHECK(input() == 2000 && current() == 2000 && charging() && !charger_holding() && driver_writes == before);
+}
+static void dac_hold_unplugged(void) {
+    rs2ii();
+    plug_computer();
+    charger_dac_hold(true);
+    run(5);
+    CHECK(!charging() && charger_holding());
+    unplug();
+    run(1);
+    CHECK(input() == 500 && current() == 500 && charging() && !charger_holding());
+    plug_computer();
+    run(1);
+    CHECK(input() == 100 && current() == 0 && !charging() && charger_holding());
+}
+/* The 80 % limit's own stop is there again once DAC mode's has gone, the driver having switched charging on. */
+static void dac_hold_keeps_the_limit(void) {
+    rs2ii();
+    put_number("/sys/class/power_supply/battery/voltage_now", 4336000);
+    charger_switches(true, false);
+    plug_computer();
+    run(5);
+    CHECK(!charging());
+    charger_dac_hold(true);
+    run(2);
+    CHECK(input() == 100 && current() == 0 && !charging());
+    charger_dac_hold(false);
+    for (int i = 0; i < 10; i++) {
+        run(1);
+        CHECK(!charging());
+    }
+    CHECK(input() == 500 && current() == 500);
+}
+/* Under the limit's voltage charging comes back, the limit still on. */
+static void dac_hold_under_the_limit(void) {
+    rs2ii();
+    charger_switches(true, false);
+    plug_computer();
+    run(5);
+    CHECK(charging());
+    charger_dac_hold(true);
+    run(12);
+    CHECK(!charging());
+    charger_dac_hold(false);
+    run(1);
+    CHECK(charging() && input() == 500 && current() == 500);
+}
+/* Two reasons to hold: the end of one leaves the other's. */
+static void dac_hold_and_heat(void) {
+    rs2ii();
+    plug_computer();
+    put_number(TEMP, 510);
+    charger_dac_hold(true);
+    run(3);
+    CHECK(!charging() && charger_holding());
+    charger_dac_hold(false);
+    run(3);
+    CHECK(!charging() && charger_holding() && input() == 100);
+    charger_dac_hold(true);
+    put_number(TEMP, 450);
+    run(3);
+    CHECK(!charging() && charger_holding() && input() == 100);
+    charger_dac_hold(false);
+    run(1);
+    CHECK(charging() && !charger_holding() && input() == 500 && current() == 500);
+}
+/* On its own battery while the charge is held, with the cable in: the low battery is told, and an empty one ends it. */
+static void held_is_on_battery(void) {
+    rs2ii();
+    CHECK(charger_on_battery(false, false) && !charger_on_battery(true, false) && !charger_on_battery(false, true));
+    plug_computer();
+    run(3);
+    CHECK(charging() && !charger_on_battery(true, true));
+    charger_dac_hold(true);
+    run(1);
+    CHECK(!charging() && charger_holding() && charger_on_battery(true, true));
+    charger_dac_hold(false);
+    run(1);
+    CHECK(charging() && !charger_on_battery(true, true));
+    put_number(TEMP, 510); /* and at the stop for heat, where nothing goes in either */
+    run(3);
+    CHECK(!charging() && charger_holding() && charger_on_battery(true, true));
+    unplug();
+    run(1);
+    CHECK(!charger_holding() && charger_on_battery(false, false));
+}
+static void dac_hold_with_the_500_switch(void) {
+    rs2ii();
+    charger_switches(false, true);
+    plug_computer();
+    charger_dac_hold(true);
+    run(5);
+    CHECK(!charging() && current() == 0);
+    charger_switches(false, false); /* a switch of the Power page's moved while it holds */
+    run(2);
+    CHECK(!charging() && input() == 100 && current() == 0);
+    charger_dac_hold(false);
+    run(1);
+    CHECK(charging() && input() == 500 && current() == 500);
+}
+static void dac_hold_unmanaged(void) {
+    fresh();
+    charger_setup(root, 0, false, false, NULL);
+    charger_switches(false, false);
+    CHECK(!charger_can_hold());
+    plug_computer();
+    charger_dac_hold(true);
+    run(10);
+    CHECK(driver_writes == 0 && input() == 500 && current() == 780 && !charger_holding());
+}
+/* The heat's stop is a hold too: a cable in, and nothing going in. */
+static void heat_stop_holds(void) {
+    rs2ii();
+    plug_charger();
+    run(20);
+    CHECK(!charger_holding());
+    put_number(TEMP, 500);
+    run(1);
+    CHECK(charger_holding());
+    unplug();
+    run(1);
+    CHECK(!charger_holding());
+}
+
 /* --- The R3 Pro II, as HiBy's 1.6 charges it (D467) ---------------------------------------------------------------- */
 #define CHECK_CABLE(ok) \
     do { \
@@ -846,6 +1015,70 @@ static void level_no_such_file(void) {
     run(20);
     CHECK_CABLE(from_cable() == -1 && !kept);
 }
+/* DAC mode's hold (D513): HiBy's own 10,000 for it, the battery's steps left until it is over. */
+static void level_dac_hold(void) {
+    r3p2_charging(false, 30, 25);
+    CHECK_CABLE(from_cable() == 500000 && charger_can_hold() && !charger_holding());
+    charger_dac_hold(true);
+    run(1);
+    CHECK_CABLE(from_cable() == 10000 && charger_holding());
+    int writes = cable_writes;
+    for (int percent = 30; percent < 90; percent += 10) {
+        battery(percent, 25);
+        run(6);
+    }
+    CHECK_CABLE(from_cable() == 10000 && cable_writes == writes && charger_holding());
+    battery(30, 25);
+    charger_dac_hold(false);
+    run(1);
+    CHECK_CABLE(from_cable() == 500000 && !charger_holding() && cable_writes == writes + 1);
+}
+static void level_dac_hold_cable_not_known(void) {
+    r3p2();
+    charger_dac_hold(true);
+    plug_charger();
+    put(STATUS, "Charging\n");
+    battery(30, 25);
+    run(1);
+    CHECK_CABLE(from_cable() == 10000 && charger_holding());
+    run(11);
+    CHECK_CABLE(from_cable() == 1732500 && !charger_holding());
+}
+static void level_dac_hold_wall_charger(void) {
+    r3p2_charging(true, 30, 25);
+    int writes = cable_writes;
+    charger_dac_hold(true);
+    run(10);
+    CHECK_CABLE(from_cable() == 1732500 && !charger_holding() && cable_writes == writes);
+}
+static void level_dac_hold_unplugged(void) {
+    r3p2_charging(false, 30, 25);
+    charger_dac_hold(true);
+    run(2);
+    unplug();
+    put(STATUS, "Discharging\n");
+    run(1);
+    CHECK_CABLE(from_cable() == 10000 && !charger_holding());
+}
+static void level_held_is_on_battery(void) {
+    r3p2_charging(false, 30, 25);
+    CHECK_CABLE(!charger_on_battery(true, true));
+    charger_dac_hold(true);
+    run(1);
+    CHECK_CABLE(charger_holding() && charger_on_battery(true, true));
+    charger_dac_hold(false);
+    run(1);
+    CHECK_CABLE(!charger_holding() && !charger_on_battery(true, true) && charger_on_battery(false, false));
+}
+/* With no guardian to put the driver's 2 A back, 10,000 is never left there: no hold, and no switch for it. */
+static void level_dac_hold_no_guardian(void) {
+    r3p2_with(NULL);
+    CHECK_CABLE(!charger_can_hold());
+    plug_computer();
+    charger_dac_hold(true);
+    run(10);
+    CHECK_CABLE(from_cable() == 500000 && !charger_holding());
+}
 
 int main(int argc, char **argv) {
     static const struct {
@@ -877,6 +1110,18 @@ int main(int argc, char **argv) {
         {"a refused write tried again", refused_is_tried_again},
         {"other players left alone", other_players_left_alone},
         {"given back at the end", given_back_at_the_end},
+        {"DAC mode's hold, a computer", dac_hold_on_a_computer},
+        {"DAC mode's hold, R1", dac_hold_r1},
+        {"DAC mode's hold, a cable not yet known", dac_hold_cable_not_known},
+        {"DAC mode's hold, a wall charger", dac_hold_wall_charger},
+        {"DAC mode's hold, unplugged", dac_hold_unplugged},
+        {"DAC mode's hold keeps the limit", dac_hold_keeps_the_limit},
+        {"DAC mode's hold under the limit", dac_hold_under_the_limit},
+        {"DAC mode's hold and the heat", dac_hold_and_heat},
+        {"held is on its own battery", held_is_on_battery},
+        {"DAC mode's hold with the 500 mA switch", dac_hold_with_the_500_switch},
+        {"DAC mode's hold, other players", dac_hold_unmanaged},
+        {"the heat's stop holds", heat_stop_holds},
         {"R3 Pro II: under 50 %", level_low},
         {"R3 Pro II: 50 to 79 %", level_middle},
         {"R3 Pro II: from 80 %", level_high},
@@ -904,6 +1149,12 @@ int main(int argc, char **argv) {
         {"R3 Pro II: a refused write", level_refused},
         {"R3 Pro II: only where asked", level_only_where_asked},
         {"R3 Pro II: no such file", level_no_such_file},
+        {"R3 Pro II: DAC mode's hold", level_dac_hold},
+        {"R3 Pro II: held is on its own battery", level_held_is_on_battery},
+        {"R3 Pro II: DAC mode, a cable not yet known", level_dac_hold_cable_not_known},
+        {"R3 Pro II: DAC mode, a wall charger", level_dac_hold_wall_charger},
+        {"R3 Pro II: DAC mode, unplugged", level_dac_hold_unplugged},
+        {"R3 Pro II: DAC mode, no guardian", level_dac_hold_no_guardian},
     };
     if (argc != 2)
         return 2;

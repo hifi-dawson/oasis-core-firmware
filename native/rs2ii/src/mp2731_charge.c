@@ -26,6 +26,7 @@ static char limit_path[300], status_path[300], temp_path[300], level_path[300], 
 static bool managed, given_back; /* the driver's figure is queued for the end */
 static ChargeCable cable_was;
 static bool begun, cable_due; /* the cable's own figure is still to be written */
+static bool held;             /* DAC mode's hold (D513): HiBy's 10,000 for it, on a cable not a wall charger's */
 static long long charging_since, looked_at, said_at;
 static int written = LEAVE;              /* the last figure by the battery, LEAVE for none since the charge began */
 static int level = -1, degrees;          /* the last ones read, as 1.6 has them where a read fails */
@@ -139,12 +140,16 @@ bool mp2731_charge_setup(const char *root, bool (*restore)(const char *path, con
     printf("OASIS_CHARGER found %d mA from the cable, restore=%d\n", found / 1000, given_back);
     return true;
 }
-void mp2731_charge_poll(ChargeCable cable, long long now) {
+bool mp2731_charge_can_hold(void) { return managed && given_back; }
+bool mp2731_charge_holding(void) { return held; }
+void mp2731_charge_poll(ChargeCable cable, bool hold, long long now) {
     if (!managed)
         return;
-    if (!begun || cable != cable_was) {
+    hold = hold && given_back && (cable == CHARGE_COMPUTER || cable == CHARGE_CABLE_UNKNOWN);
+    if (!begun || cable != cable_was || hold != held) {
         begun = cable_due = true;
         cable_was = cable;
+        held = hold;
         written = LEAVE;
         looked_at = 0;
     }
@@ -155,18 +160,19 @@ void mp2731_charge_poll(ChargeCable cable, long long now) {
     } else if (!charging_since) {
         charging_since = now;
     }
-    if ((cable == CHARGE_COMPUTER || cable == CHARGE_WALL) && charging_since && now - charging_since >= EVERY_MS &&
+    if (!held && (cable == CHARGE_COMPUTER || cable == CHARGE_WALL) && charging_since && now - charging_since >= EVERY_MS &&
         (!looked_at || now - looked_at >= EVERY_MS)) {
         looked_at = now;
         follow_battery(cable, now);
     }
-    if (cable_due && set(cable_figure(cable))) {
+    if (cable_due && set(held ? NO_CABLE_UA : cable_figure(cable))) {
         cable_due = false;
         printf("OASIS_CHARGER %s: %d mA from the cable\n",
-               cable == CHARGE_NO_CABLE  ? "no cable"
+               held                      ? "DAC mode, not charging"
+               : cable == CHARGE_NO_CABLE ? "no cable"
                : cable == CHARGE_COMPUTER ? "a computer"
                : cable == CHARGE_WALL     ? "a wall charger"
                                           : "a cable, not yet known",
-               cable_figure(cable) / 1000);
+               (held ? NO_CABLE_UA : cable_figure(cable)) / 1000);
     }
 }

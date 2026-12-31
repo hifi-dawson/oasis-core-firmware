@@ -1531,6 +1531,706 @@ static void parity_keys(void (*capture)(const char *)) {
     }
     puts("OASIS_KEYS_OK");
 }
+/* The Japanese keyboards (D514). 日本語 ローマ字: the English letter keys type kana by the engine's table, a letter that
+ * waits shows as typed, Shift is katakana and stays lit, あ/A gives Latin letters and says which the keys type, and a
+ * password or a computer's address has Latin letters alone. */
+static void kana_keys(const char *letters) { /* as the keyboard sends them */
+    for (; *letters; letters++)
+        naming_key((char[]){*letters, 0});
+}
+static void kana_none(void) {
+    for (int i = 0; typed_text()[0] && i < 200; i++)
+        naming_key("Del");
+    assert(!typed_text()[0] && !naming_kana.pending[0]);
+}
+static bool key_accented(lv_obj_t *key) {
+    return lv_color_to_u32(lv_obj_get_style_bg_color(key, 0)) == lv_color_to_u32(lv_color_hex(accent));
+}
+/* Every letter of a label is in its font. */
+static bool label_drawn(lv_obj_t *label) {
+    const unsigned char *u = (const unsigned char *)lv_label_get_text(label);
+    while (*u) {
+        int n = u[0] < 0x80 ? 1 : u[0] < 0xE0 ? 2 : 3;
+        uint32_t letter = n == 1 ? u[0] : n == 2 ? (u[0] & 0x1Fu) << 6 | (u[1] & 0x3Fu) : (u[0] & 0x0Fu) << 12 | (u[1] & 0x3Fu) << 6 | (u[2] & 0x3Fu);
+        lv_font_glyph_dsc_t glyph;
+        if (!lv_font_get_glyph_dsc(lv_obj_get_style_text_font(label, 0), &glyph, letter, 0) || glyph.is_placeholder)
+            return false;
+        u += n;
+    }
+    return true;
+}
+static bool mode_reads(const char *what) {
+    return mode_key && !lv_obj_has_flag(mode_key, LV_OBJ_FLAG_HIDDEN) && !strcmp(lv_label_get_text(mode_text), what);
+}
+/* The foot row: 123, あ/A where there is one, the space bar and Done, in the panel and clear of each other. */
+static void kana_foot(bool mode) {
+    lv_obj_t *row[4] = {lv_obj_get_parent(layer_text), mode ? mode_key : NULL, space_key, done_key};
+    int end = 0;
+    lv_obj_update_layout(naming_keys);
+    assert(mode_key && space_key && done_key && lv_obj_has_flag(mode_key, LV_OBJ_FLAG_HIDDEN) == !mode);
+    for (int i = 0; i < 4; i++) {
+        if (!row[i])
+            continue;
+        int x = lv_obj_get_x(row[i]), w = lv_obj_get_width(row[i]);
+        assert(x >= end && x + w <= KEYBOARD_W && w >= 28 && lv_obj_get_y(row[i]) == keys_y[3] && lv_obj_get_height(row[i]) == keys_rh);
+        end = x + w;
+    }
+    if (mode)
+        assert(label_drawn(mode_text) && lv_obj_get_width(mode_text) <= lv_obj_get_width(mode_key) &&
+               lv_obj_get_width(mode_key) == lv_obj_get_width(row[0]));
+}
+/* Settings, with a Japanese keyboard chosen, says which whole: on one line, or its two words one over the other where a
+ * line has not the room for both, and never a character alone on a second line. Left on Settings, the row in sight. */
+static void kana_chosen_whole(int layout) {
+    static const char *const WHOLE[] = {"日本語 ローマ字", "日本語 かな"}, *const BROKEN[] = {"日本語\nローマ字", "日本語\nかな"};
+    oasis.keyboard = layout;
+    parity_at(SETTINGS, -1);
+    lv_obj_t *one = find_text(root, WHOLE[layout - KEYBOARD_ROMAJI]), *two = find_text(root, BROKEN[layout - KEYBOARD_ROMAJI]);
+    assert((one != NULL) != (two != NULL));
+    if (one)
+        assert(lv_obj_get_height(one) < 2 * lv_font_get_line_height(lv_obj_get_style_text_font(one, 0)));
+    else
+        assert(lv_obj_get_height(two) < 3 * lv_font_get_line_height(lv_obj_get_style_text_font(two, 0)));
+    lv_obj_scroll_to_view_recursive(one ? one : two, LV_ANIM_OFF);
+    oasis_update(38);
+}
+static void parity_kana(void (*capture)(const char *)) {
+    char file[80];
+    assert(KEYBOARD_LAYOUTS == 9);
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        lv_obj_t *layer;
+        /* Both are in Settings, Keyboard, and kept. */
+        oasis.keyboard = 0;
+        parity_at(KEYBOARD_PAGE, -1);
+        assert(find_text(root, "English") && find_text(root, "日本語 ローマ字") && find_text(root, "日本語 かな"));
+        snprintf(file, sizeof(file), "parity-%s-kana-keyboards.ppm", PARITY_ON[d].name);
+        capture(file);
+        for (int l = KEYBOARD_ROMAJI; l <= KEYBOARD_KANA; l++) {
+            static Model back;
+            char text[PREFS_MAX];
+            oasis.keyboard = l;
+            model_init(&back);
+            assert(prefs_write(&oasis, text, sizeof(text)) > 0);
+            prefs_read(&back, text);
+            assert(back.keyboard == l);
+        }
+        oasis.keyboard = KEYBOARD_ROMAJI;
+        /* Settings' search by what these keys type (D514), in Japanese: Language, 言語, by its reading, and Keyboard,
+         * キーボード, by hiragana with the long mark the - key types. */
+        {
+            static const char *const FOUND[][3] = {{"gengo", "げんご", "language"}, {"ki-bo-do", "きーぼーど", "keyboard"}};
+            const WordLanguage *spoke = word_language;
+            for (size_t l = 0; l < sizeof(WORD_LANGUAGES) / sizeof(WORD_LANGUAGES[0]); l++)
+                if (!strcmp(WORD_LANGUAGES[l].code, "ja"))
+                    word_language = &WORD_LANGUAGES[l];
+            for (int f = 0; f < 2; f++) {
+                oasis.keyboard = KEYBOARD_ROMAJI;
+                parity_at(SETTINGS, -1);
+                settings_action(SE_FIND);
+                oasis_update(38);
+                assert(route.page == SET_FIND && find_typing && mode_reads("あ"));
+                kana_keys(FOUND[f][0]);
+                assert(!strcmp(find_text_now, FOUND[f][1]));
+                parity_wait(400, 40);
+                bool there = false;
+                for (int i = 0; i < find_n; i++)
+                    there = there || !strcmp(find_every[find_places[i]].key, FOUND[f][2]);
+                assert(there);
+                kana_none();
+                action(A_BACK, 0);
+                oasis_update(38);
+            }
+            word_language = spoke;
+        }
+        /* Settings says which is chosen, whole: on one line, or its two words one over the other where a line has not
+         * the room for both, and never a character alone on a second line. */
+        for (int l = KEYBOARD_ROMAJI; l <= KEYBOARD_KANA; l++) {
+            kana_chosen_whole(l);
+            snprintf(file, sizeof(file), "parity-%s-kana-chosen-%d.ppm", PARITY_ON[d].name, l);
+            capture(file);
+        }
+        oasis.keyboard = KEYBOARD_ROMAJI;
+        parity_at(HOME, -1);
+        action(A_NEW_PLAYLIST, 0);
+        oasis_update(38);
+        /* A name starts in hiragana, whose keys are the small letters. */
+        assert(route.page == NAME_PLAYLIST && key_with("q") && !key_with("Q") && keys_look(NULL) == 26 && mode_reads("あ") && !key_accented(shift_key));
+        layer = lv_obj_get_parent(layer_text);
+        kana_foot(true);
+        kana_keys("ka");
+        assert(!strcmp(naming_text, "か") && !strcmp(lv_textarea_get_text(naming_area), "か"));
+        kana_none();
+        kana_keys("sh"); /* what waits shows as typed */
+        assert(!strcmp(naming_text, "sh") && !strcmp(lv_textarea_get_text(naming_area), "sh"));
+        kana_keys("i");
+        assert(!strcmp(naming_text, "し"));
+        kana_none();
+        kana_keys("kitte");
+        assert(!strcmp(naming_text, "きって"));
+        kana_none();
+        kana_keys("konnichi");
+        assert(!strcmp(naming_text, "こんにち"));
+        kana_keys("ha");
+        assert(!strcmp(naming_text, "こんにちは"));
+        kana_none();
+        kana_keys("kyouto");
+        assert(!strcmp(naming_text, "きょうと"));
+        kana_none();
+        kana_keys("n");
+        naming_key("Space");
+        assert(!strcmp(naming_text, "ん "));
+        kana_none();
+        /* Delete takes a waiting letter first, then a kana whole. */
+        kana_keys("k");
+        naming_key("Del");
+        assert(!naming_text[0]);
+        kana_keys("kak");
+        assert(!strcmp(naming_text, "かk"));
+        naming_key("Del");
+        assert(!strcmp(naming_text, "か"));
+        naming_key("Del");
+        assert(!naming_text[0]);
+        keys_typed("neko"); /* by the keys themselves */
+        assert(!strcmp(naming_text, "ねこ"));
+        snprintf(file, sizeof(file), "parity-%s-kana-romaji.ppm", PARITY_ON[d].name);
+        capture(file);
+        kana_none();
+        /* Shift is katakana, lit until it is tapped again. */
+        key_tap(shift_key);
+        assert(key_accented(shift_key) && key_with("K") && !key_with("k") && mode_reads("ア"));
+        kana_foot(true);
+        keys_typed("KA");
+        assert(!strcmp(naming_text, "カ") && key_accented(shift_key) && key_with("K"));
+        keys_typed("KA");
+        assert(!strcmp(naming_text, "カカ") && key_accented(shift_key));
+        snprintf(file, sizeof(file), "parity-%s-kana-romaji-katakana.ppm", PARITY_ON[d].name);
+        capture(file);
+        key_tap(shift_key);
+        assert(!key_accented(shift_key) && key_with("k") && mode_reads("あ"));
+        keys_typed("ka");
+        assert(!strcmp(naming_text, "カカか"));
+        kana_none();
+        /* 123: a letter that waits is settled, the foot row is as it was without あ/A, and "-" is the long mark. */
+        kana_keys("n");
+        key_tap(layer);
+        assert(key_with("1") && !strcmp(naming_text, "ん"));
+        kana_foot(false);
+        keys_typed("-1");
+        assert(!strcmp(naming_text, "んー1"));
+        key_tap(layer);
+        assert(key_with("q") && mode_reads("あ"));
+        kana_none();
+        /* あ/A: Latin letters, Shift a capital for one of them; a letter that waits is settled first. */
+        kana_keys("n");
+        key_tap(mode_key);
+        assert(mode_reads("A") && !strcmp(naming_text, "ん") && key_with("q") && keys_look(NULL) == 26);
+        kana_foot(true);
+        keys_typed("ka");
+        assert(!strcmp(naming_text, "んka"));
+        key_tap(shift_key);
+        assert(key_with("K") && mode_reads("A") && key_accented(shift_key));
+        keys_typed("K");
+        assert(!strcmp(naming_text, "んkaK") && !key_accented(shift_key) && key_with("k"));
+        key_tap(layer);
+        keys_typed("-");
+        assert(!strcmp(naming_text, "んkaK-"));
+        key_tap(layer);
+        snprintf(file, sizeof(file), "parity-%s-kana-romaji-latin.ppm", PARITY_ON[d].name);
+        capture(file);
+        key_tap(mode_key);
+        assert(mode_reads("あ") && !key_accented(shift_key));
+        keys_typed("ka");
+        assert(!strcmp(naming_text, "んkaK-か"));
+        kana_none();
+        /* A name holds 60 bytes, which is 20 kana: no more goes in, and nothing is left waiting that has no room. */
+        for (int i = 0; i < 25; i++)
+            kana_keys("a");
+        assert(strlen(naming_text) == 60 && !naming_kana.pending[0]);
+        kana_keys("k");
+        naming_key("Space");
+        assert(strlen(naming_text) == 60 && !naming_kana.pending[0]);
+        naming_key("Del");
+        assert(strlen(naming_text) == 57);
+        kana_keys("ky");
+        assert(strlen(naming_text) == 59);
+        kana_keys("a"); /* きゃ is six bytes: as it was */
+        assert(strlen(naming_text) == 59 && !strcmp(naming_kana.pending, "ky"));
+        naming_key("Del");
+        naming_key("Del");
+        assert(strlen(naming_text) == 57 && !naming_kana.pending[0]);
+        kana_keys("ka");
+        assert(strlen(naming_text) == 60 && !strcmp(naming_text + 57, "か"));
+        kana_none();
+        /* The page's own button settles a lone n as Done does. The demo's playlists are fixed: the page stays. */
+        kana_keys("hon");
+        assert(!strcmp(naming_text, "ほn"));
+        action(A_CREATE_PLAYLIST, 0);
+        oasis_update(38);
+        assert(route.page == NAME_PLAYLIST && !strcmp(naming_text, "ほん") && !naming_kana.pending[0]);
+        action(A_BACK, 0);
+        oasis_update(38);
+        /* Search: Done settles it and looks for that. */
+        search_text[0] = 0;
+        action(A_SEARCH, 0);
+        oasis_update(38);
+        assert(route.page == SEARCH && search_typing && mode_reads("あ") && key_with("q"));
+        kana_foot(true);
+        kana_keys("hon");
+        naming_key("Done");
+        assert(!strcmp(search_text, "ほん") && !search_typing && !search_due);
+        oasis_update(38);
+        /* A letter left waiting in a field that is then emptied, or left for another field, is not taken from the next. */
+        action(A_SEARCH_FIELD, 0);
+        oasis_update(38);
+        kana_keys("k");
+        assert(!strcmp(search_text, "ほんk"));
+        action(A_SEARCH_CLEAR, 0);
+        oasis_update(38);
+        kana_keys("a");
+        assert(!strcmp(search_text, "あ"));
+        kana_keys("k");
+        action(A_BACK, 0);
+        oasis_update(38);
+        action(A_NEW_PLAYLIST, 0);
+        oasis_update(38);
+        naming_key("Space");
+        kana_keys("a");
+        assert(!strcmp(naming_text, " あ") && !strcmp(search_text, "あk"));
+        action(A_BACK, 0);
+        oasis_update(38);
+        search_text[0] = 0;
+        /* A network's password and a computer's address: Latin letters, and no あ/A. */
+        wifi_ask_password("Lakeside 5G");
+        oasis_update(38);
+        assert(route.page == NAME_PLAYLIST && key_with("q"));
+        layer = lv_obj_get_parent(layer_text);
+        kana_foot(false);
+        keys_typed("ka");
+        assert(!strcmp(naming_text, "ka"));
+        key_tap(shift_key);
+        keys_typed("N");
+        assert(!strcmp(naming_text, "kaN") && !key_accented(shift_key) && key_with("n"));
+        key_tap(layer);
+        keys_typed("-");
+        assert(!strcmp(naming_text, "kaN-"));
+        kana_foot(false);
+        snprintf(file, sizeof(file), "parity-%s-kana-password.ppm", PARITY_ON[d].name);
+        capture(file);
+        action(A_BACK, 0);
+        oasis_update(38);
+        naming_wifi[0] = 0;
+        pk_type(1);
+        oasis_update(38);
+        assert(key_with("1"));
+        layer = lv_obj_get_parent(layer_text);
+        keys_typed("-");
+        key_tap(layer);
+        kana_foot(false);
+        keys_typed("ka");
+        assert(!strcmp(naming_text, "-ka"));
+        action(A_BACK, 0);
+        oasis_update(38);
+        naming_shared = 0;
+        naming_text[0] = 0;
+        oasis.keyboard = 0;
+    }
+    puts("OASIS_KANA_OK");
+}
+/* 日本語 かな (D514): twelve keys, each a row of kana. A tap types the row's first and another within a second its next;
+ * a slide picks by its direction, shown above the key; ゛゜小 turns the kana before it; Shift is katakana; あ/A gives the
+ * letter keys and comes back. */
+static bool pad_has(lv_obj_t *key) { return key && !lv_obj_has_flag(key, LV_OBJ_FLAG_HIDDEN); }
+static bool pad_shown(void) { return pad_has(pad_key[0]); }
+static void pad_taps(int key, int times) {
+    char name[16];
+    snprintf(name, sizeof(name), "Pad:%d", key);
+    for (int i = 0; i < times; i++)
+        naming_key(name);
+}
+static void pad_flick(int key, int dir) {
+    char name[16];
+    snprintf(name, sizeof(name), "Flick:%d:%d", key, dir);
+    naming_key(name);
+}
+static bool bubble_says(const char *kana) {
+    return key_bubble && !lv_obj_has_flag(key_bubble, LV_OBJ_FLAG_HIDDEN) && !strcmp(lv_label_get_text(key_bubble_text), kana);
+}
+/* The pad as it stands: its twelve keys, the arrow, Shift, あ/A, 123, Delete, the space key and Done, each in the panel
+ * and clear of the others, 45 wide and 37 tall at least, its words in a font that has them and no wider than it; Done
+ * two rows tall; and no letter key. */
+static void pad_look(bool katakana) {
+    static const char *const HIRAGANA[9] = {"あ", "か", "さ", "た", "な", "は", "ま", "や", "ら"};
+    static const char *const KATAKANA[9] = {"ア", "カ", "サ", "タ", "ナ", "ハ", "マ", "ヤ", "ラ"};
+    lv_obj_t *all[KANA_KEY_COUNT + 7];
+    int n = 0;
+    lv_obj_update_layout(naming_keys);
+    assert(pad_shown());
+    for (int i = 0; i < KANA_KEY_COUNT; i++) {
+        assert(pad_has(pad_key[i]) && lv_label_get_text(pad_text[i])[0] && label_drawn(pad_text[i]));
+        assert(lv_obj_get_width(pad_text[i]) <= lv_obj_get_width(pad_key[i]) - 2);
+        all[n++] = pad_key[i];
+    }
+    all[n++] = next_key;
+    all[n++] = shift_key;
+    all[n++] = mode_key;
+    all[n++] = lv_obj_get_parent(layer_text);
+    all[n++] = delete_key;
+    all[n++] = space_key;
+    all[n++] = done_key;
+    for (int i = 0; i < n; i++) {
+        assert(pad_has(all[i]));
+        int x = lv_obj_get_x(all[i]), y = lv_obj_get_y(all[i]), w = lv_obj_get_width(all[i]), h = lv_obj_get_height(all[i]);
+        assert(x >= 0 && y >= 0 && x + w <= KEYBOARD_W && y + h <= KEYBOARD_H && w >= 45 && h >= 37);
+        for (int j = 0; j < i; j++) {
+            int ox = lv_obj_get_x(all[j]), oy = lv_obj_get_y(all[j]), ow = lv_obj_get_width(all[j]), oh = lv_obj_get_height(all[j]);
+            assert(x >= ox + ow || ox >= x + w || y >= oy + oh || oy >= y + h);
+        }
+        lv_obj_t *word = lv_obj_get_child(all[i], 0);
+        if (word && lv_obj_check_type(word, &lv_label_class))
+            assert(label_drawn(word) && lv_obj_get_width(word) <= w - 2);
+    }
+    for (int k = 0; k < KEY_CHARS; k++)
+        assert(lv_obj_has_flag(key_box[k], LV_OBJ_FLAG_HIDDEN));
+    for (int i = 0; i < 9; i++)
+        assert(!strcmp(lv_label_get_text(pad_text[i]), (katakana ? KATAKANA : HIRAGANA)[i]));
+    assert(!strcmp(lv_label_get_text(pad_text[11]), katakana ? "ワ" : "わ") && !strcmp(lv_label_get_text(pad_text[9]), "、。") &&
+           !strcmp(lv_label_get_text(pad_text[KANA_KEY_MARK]), "゛゜小"));
+    assert(mode_reads(katakana ? "ア" : "あ") && key_accented(shift_key) == katakana);
+    assert(lv_obj_get_height(done_key) == 2 * keys_rh + KEY_GAP && lv_obj_get_height(space_key) == keys_rh);
+}
+/* A page's keyboard is its own after the page behind, with a keyboard too, is drawn for Back (snapshot_route): a name
+ * asked for over Search with its keys up. Each key is where it was, and is laid out again by Shift, 123 and あ/A. */
+static void parity_kept(void (*capture)(const char *)) {
+    (void)capture;
+    static const int LAYOUTS[] = {0, KEYBOARD_ROMAJI, KEYBOARD_KANA};
+    bool motion = oasis.reduced_motion;
+    int keyboard_was = oasis.keyboard;
+    for (int d = 0; d < parity_sizes(); d++)
+        for (size_t l = 0; l < sizeof(LAYOUTS) / sizeof(LAYOUTS[0]); l++) {
+            test_device(PARITY_ON[d].device);
+            oasis.keyboard = LAYOUTS[l];
+            oasis.reduced_motion = false;
+            parity_at(HOME, -1);
+            action(A_SEARCH, 0);
+            oasis_update(38);
+            assert(route.page == SEARCH && search_typing && naming_keys);
+            context = (Item){ITEM_ALBUM, 2};
+            action(A_NEW_PLAYLIST, 0);
+            oasis_update(38);
+            assert(route.page == NAME_PLAYLIST && depth && history[depth - 1].page == SEARCH && search_typing && naming_keys);
+            lv_obj_t *keys = naming_keys, *del = delete_key, *boxes[KEY_CHARS], *pads[KANA_KEY_COUNT], *words[KANA_KEY_COUNT];
+            memcpy(boxes, key_box, sizeof(boxes));
+            memcpy(pads, pad_key, sizeof(pads));
+            memcpy(words, pad_text, sizeof(words));
+            if (back_preview) {
+                lv_draw_buf_destroy(back_preview);
+                back_preview = NULL;
+            }
+            prepare_back_preview(); /* as 120 ms after the page is drawn */
+            assert(back_preview && route.page == NAME_PLAYLIST && naming_keys == keys);
+            assert(delete_key == del && !memcmp(boxes, key_box, sizeof(boxes)));
+            assert(!memcmp(pads, pad_key, sizeof(pads)) && !memcmp(words, pad_text, sizeof(words)));
+            naming_key("Shift");
+            naming_key("123");
+            naming_key("abc");
+            if (mode_shown())
+                naming_key("Mode"), naming_key("Mode");
+            naming_key("Shift");
+            oasis_update(38);
+            naming_text[0] = 0;
+            context = (Item){ITEM_TRACK, -1};
+            action(A_BACK, 0);
+            oasis_update(38);
+            action(A_SEARCH_CLEAR, 0);
+            oasis_update(38);
+        }
+    oasis.reduced_motion = motion;
+    oasis.keyboard = keyboard_was;
+    puts("OASIS_KEYS_KEPT_OK");
+}
+static void parity_kanapad(void (*capture)(const char *)) {
+    char file[80];
+    lv_indev_t *input = lv_indev_create();
+    lv_indev_set_type(input, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(input, read_test_touch);
+    lv_indev_set_mode(input, LV_INDEV_MODE_EVENT);
+    lv_indev_set_scroll_limit(input, 16);
+    lv_indev_add_event_cb(input, oasis_pointer, LV_EVENT_ALL, NULL);
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        oasis.keyboard = KEYBOARD_KANA;
+        oasis.theme_auto = false;
+        oasis.day = false;
+        parity_at(HOME, -1);
+        action(A_NEW_PLAYLIST, 0);
+        oasis_update(38);
+        assert(route.page == NAME_PLAYLIST);
+        lv_obj_t *layer = lv_obj_get_parent(layer_text);
+        pad_look(false);
+        /* Taps step through a key's row, and round; another key, the arrow or a second's wait ends the letter. */
+        pad_taps(0, 3);
+        assert(!strcmp(naming_text, "う") && !strcmp(lv_textarea_get_text(naming_area), "う"));
+        pad_taps(0, 3);
+        assert(!strcmp(naming_text, "あ"));
+        kana_none();
+        pad_taps(0, 1);
+        naming_key("Next");
+        pad_taps(0, 1);
+        assert(!strcmp(naming_text, "ああ"));
+        kana_none();
+        pad_taps(0, 1);
+        pad_taps(1, 1);
+        assert(!strcmp(naming_text, "あか"));
+        kana_none();
+        pad_taps(0, 1);
+        lv_tick_inc(PAD_CYCLE_MS + 100);
+        pad_taps(0, 1);
+        assert(!strcmp(naming_text, "ああ"));
+        kana_none();
+        pad_taps(7, 3);
+        assert(!strcmp(naming_text, "よ"));
+        pad_taps(7, 1);
+        assert(!strcmp(naming_text, "や"));
+        kana_none();
+        pad_taps(5, 2);
+        pad_taps(1, 1);
+        pad_taps(8, 2);
+        assert(!strcmp(naming_text, "ひかり"));
+        snprintf(file, sizeof(file), "parity-%s-kana-pad.ppm", PARITY_ON[d].name);
+        capture(file);
+        kana_none();
+        /* A slide picks by its direction: left the second, up the third, right the fourth, down the fifth; や has ゆ up
+         * and よ down, わ has を, ん and the long mark, and the last key 。 ? and !. Where a key has none, nothing. */
+        static const struct {
+            int key, dir;
+            const char *kana;
+        } SLIDES[] = {{0, 1, "い"}, {0, 2, "う"}, {0, 3, "え"}, {0, 4, "お"}, {8, 4, "ろ"},  {7, 2, "ゆ"}, {7, 4, "よ"}, {7, 1, ""}, {7, 3, ""},
+                      {11, 1, "を"}, {11, 2, "ん"}, {11, 3, "ー"}, {11, 4, ""},  {9, 1, "。"}, {9, 2, "?"},  {9, 3, "!"},  {9, 4, ""}};
+        for (size_t i = 0; i < sizeof(SLIDES) / sizeof(SLIDES[0]); i++) {
+            pad_flick(SLIDES[i].key, SLIDES[i].dir);
+            assert(!strcmp(naming_text, SLIDES[i].kana));
+            kana_none();
+        }
+        pad_flick(0, 1); /* and the key begins a letter after it */
+        pad_taps(0, 2);
+        assert(!strcmp(naming_text, "いい"));
+        kana_none();
+        /* The last key: four signs, round; never the middle dot, which the players' fonts have not. */
+        pad_taps(9, 4);
+        assert(!strcmp(naming_text, "!"));
+        pad_taps(9, 1);
+        assert(!strcmp(naming_text, "、"));
+        kana_none();
+        /* ゛゜小 turns the kana before it, round, and ends its letter; what has no other form stays. */
+        pad_taps(1, 1);
+        pad_taps(KANA_KEY_MARK, 1);
+        assert(!strcmp(naming_text, "が"));
+        pad_taps(1, 1);
+        assert(!strcmp(naming_text, "がか"));
+        pad_taps(KANA_KEY_MARK, 2);
+        assert(!strcmp(naming_text, "がか"));
+        kana_none();
+        pad_taps(5, 1);
+        pad_taps(KANA_KEY_MARK, 2);
+        assert(!strcmp(naming_text, "ぱ"));
+        kana_none();
+        pad_taps(3, 3);
+        pad_taps(KANA_KEY_MARK, 1);
+        assert(!strcmp(naming_text, "っ"));
+        pad_taps(KANA_KEY_MARK, 1);
+        assert(!strcmp(naming_text, "づ"));
+        kana_none();
+        pad_taps(KANA_KEY_MARK, 1);
+        assert(!naming_text[0]);
+        pad_taps(4, 1);
+        pad_taps(KANA_KEY_MARK, 1);
+        assert(!strcmp(naming_text, "な"));
+        kana_none();
+        /* Delete takes a kana whole, and the key begins again. */
+        pad_taps(0, 2);
+        naming_key("Del");
+        assert(!naming_text[0]);
+        pad_taps(0, 1);
+        assert(!strcmp(naming_text, "あ"));
+        kana_none();
+        /* Shift is katakana, lit until tapped again; the keys say so. */
+        key_tap(shift_key);
+        pad_look(true);
+        pad_taps(1, 1);
+        assert(!strcmp(naming_text, "カ") && key_accented(shift_key));
+        pad_taps(KANA_KEY_MARK, 1);
+        pad_flick(11, 3);
+        assert(!strcmp(naming_text, "ガー") && key_accented(shift_key));
+        snprintf(file, sizeof(file), "parity-%s-kana-pad-katakana.ppm", PARITY_ON[d].name);
+        capture(file);
+        key_tap(shift_key);
+        pad_look(false);
+        pad_taps(1, 1);
+        assert(!strcmp(naming_text, "ガーか"));
+        kana_none();
+        /* あ/A: the letter keys, in Latin letters, and the pad again. A Latin letter has no other form. */
+        key_tap(mode_key);
+        assert(!pad_shown() && !pad_has(next_key) && keys_look(NULL) == 26 && mode_reads("A") && key_with("q"));
+        kana_foot(true);
+        keys_typed("ka");
+        pad_taps(0, 1); /* no pad, no kana */
+        assert(!strcmp(naming_text, "ka"));
+        snprintf(file, sizeof(file), "parity-%s-kana-pad-latin.ppm", PARITY_ON[d].name);
+        capture(file);
+        key_tap(mode_key);
+        pad_look(false);
+        pad_taps(KANA_KEY_MARK, 1);
+        assert(!strcmp(naming_text, "ka"));
+        pad_taps(1, 1);
+        assert(!strcmp(naming_text, "kaか"));
+        kana_none();
+        /* 123: the signs as on every layout, their "-" the long mark; and the pad again. */
+        key_tap(layer);
+        assert(!pad_shown() && !pad_has(next_key) && key_with("1"));
+        kana_foot(false);
+        keys_typed("-");
+        assert(!strcmp(naming_text, "ー"));
+        key_tap(layer);
+        pad_look(false);
+        kana_none();
+        /* A name holds 20 kana. No more goes in; the last can still be stepped. */
+        for (int i = 0; i < 20; i++)
+            pad_taps(i % 2, 1);
+        assert(strlen(naming_text) == 60 && !strcmp(naming_text + 57, "か"));
+        pad_taps(1, 1);
+        assert(strlen(naming_text) == 60 && !strcmp(naming_text + 57, "き"));
+        naming_key("Next");
+        pad_taps(2, 1);
+        pad_flick(2, 1);
+        assert(strlen(naming_text) == 60 && !strcmp(naming_text + 57, "き"));
+        kana_none();
+        /* A finger. A tap types the key's first, shown above the key while it is down. Moved left past two fifths of
+         * the key and lifted, the second, once, wherever it is lifted; and no Back begins. */
+        lv_area_t on;
+        lv_obj_get_coords(pad_key[0], &on);
+        int x = (on.x1 + on.x2) / 2, y = (on.y1 + on.y2) / 2, depth_was = depth;
+        finger(input, x, y, false, 20);
+        finger(input, x, y, true, 20);
+        assert(bubble_says("あ") && !naming_text[0]);
+        finger(input, x, y, false, 20);
+        assert(!strcmp(naming_text, "あ") && !bubble_says("あ"));
+        kana_none();
+        finger(input, x, y, true, 20);
+        finger(input, x - 12, y, true, 20);
+        finger(input, x - 30, y, true, 20);
+        assert(bubble_says("い") && !naming_text[0] && !lv_indev_get_scroll_obj(input));
+        finger(input, x - 30, y, false, 20);
+        assert(!strcmp(naming_text, "い") && route.page == NAME_PLAYLIST && depth == depth_was && !edge_claimed && !slide_layer && !swipe_on());
+        assert(!key_bubble || lv_obj_has_flag(key_bubble, LV_OBJ_FLAG_HIDDEN));
+        kana_none();
+        finger(input, x, y, true, 20); /* up, and far off the keyboard */
+        finger(input, x, y - 40, true, 20);
+        assert(!lv_indev_get_scroll_obj(input));
+        finger(input, x + 4, 60, true, 20);
+        assert(!lv_indev_get_scroll_obj(input));
+        finger(input, x + 4, 60, false, 20);
+        assert(!strcmp(naming_text, "う") && route.page == NAME_PLAYLIST && depth == depth_was);
+        kana_none();
+        lv_obj_get_coords(pad_key[7], &on); /* や has nothing to its left */
+        x = (on.x1 + on.x2) / 2, y = (on.y1 + on.y2) / 2;
+        finger(input, x, y, true, 20);
+        finger(input, x - 30, y, true, 20);
+        assert(bubble_says(""));
+        finger(input, x - 30, y, false, 20);
+        assert(!naming_text[0]);
+        finger(input, x, y, true, 20);
+        finger(input, x + 3, y + 30, true, 20);
+        finger(input, x + 3, y + 30, false, 20);
+        assert(!strcmp(naming_text, "よ"));
+        kana_none();
+        action(A_BACK, 0);
+        oasis_update(38);
+        /* Search, by day: what is typed is looked for, and a field emptied under a letter leaves the next tap a new one. */
+        oasis.day = true;
+        search_text[0] = 0;
+        action(A_SEARCH, 0);
+        oasis_update(38);
+        assert(route.page == SEARCH && search_typing);
+        pad_look(false);
+        pad_taps(5, 2);
+        pad_taps(1, 1);
+        pad_taps(8, 2);
+        assert(!strcmp(search_text, "ひかり"));
+        oasis_update(38);
+        snprintf(file, sizeof(file), "parity-%s-kana-pad-day.ppm", PARITY_ON[d].name);
+        capture(file);
+        { /* A slide up on a key, with results on the page behind: its kana, and nothing scrolls or goes back. */
+            lv_area_t at;
+            int depth_now = depth, results_y = lv_obj_get_scroll_y(body);
+            lv_obj_get_coords(pad_key[1], &at);
+            finger(input, (at.x1 + at.x2) / 2, (at.y1 + at.y2) / 2, false, 20);
+            finger(input, (at.x1 + at.x2) / 2, (at.y1 + at.y2) / 2, true, 20);
+            finger(input, (at.x1 + at.x2) / 2, (at.y1 + at.y2) / 2 - 20, true, 20);
+            finger(input, (at.x1 + at.x2) / 2, (at.y1 + at.y2) / 2 - 60, true, 20);
+            assert(bubble_says("く") && !lv_indev_get_scroll_obj(input));
+            finger(input, (at.x1 + at.x2) / 2, (at.y1 + at.y2) / 2 - 60, false, 20);
+            assert(!strcmp(search_text, "ひかりく") && route.page == SEARCH && search_typing && depth == depth_now);
+            assert(!edge_claimed && !slide_layer && !swipe_on() && lv_obj_get_scroll_y(body) == results_y);
+            naming_key("Del");
+            assert(!strcmp(search_text, "ひかり"));
+        }
+        pad_taps(0, 1);
+        assert(!strcmp(search_text, "ひかりあ"));
+        action(A_SEARCH_CLEAR, 0);
+        oasis_update(38);
+        pad_taps(0, 1);
+        assert(!strcmp(search_text, "あ"));
+        naming_key("Done");
+        assert(!search_typing && !strcmp(search_text, "あ"));
+        oasis_update(38);
+        action(A_BACK, 0);
+        oasis_update(38);
+        search_text[0] = 0;
+        oasis.day = false;
+        /* A network's password: the letter keys alone. */
+        wifi_ask_password("Lakeside 5G");
+        oasis_update(38);
+        assert(route.page == NAME_PLAYLIST && !pad_shown() && !pad_has(next_key) && key_with("q") && keys_look(NULL) == 26);
+        kana_foot(false);
+        keys_typed("ka");
+        pad_taps(0, 1);
+        assert(!strcmp(naming_text, "ka"));
+        action(A_BACK, 0);
+        oasis_update(38);
+        naming_wifi[0] = 0;
+        naming_text[0] = 0;
+        /* And another layout has no pad. */
+        oasis.keyboard = 0;
+        action(A_NEW_PLAYLIST, 0);
+        oasis_update(38);
+        assert(route.page == NAME_PLAYLIST && !pad_shown() && !pad_has(next_key) && key_with("Q"));
+        kana_foot(false);
+        pad_taps(0, 1);
+        assert(!naming_text[0]);
+        action(A_BACK, 0);
+        oasis_update(38);
+    }
+    lv_indev_delete(input);
+    /* Japanese chosen as the language brings this keyboard, as German brings its own; it can still be changed. */
+    int ja = -1, de = -1;
+    for (int l = 0; l < WORD_LANGUAGE_COUNT; l++) {
+        if (!strcmp(WORD_LANGUAGES[l].code, "ja"))
+            ja = l;
+        if (!strcmp(WORD_LANGUAGES[l].code, "de"))
+            de = l;
+    }
+    assert(ja >= 0 && de >= 0);
+    oasis.keyboard = 0;
+    action(A_LANGUAGE_SET, ja);
+    assert(oasis.keyboard == KEYBOARD_KANA);
+    action(A_LANGUAGE_SET, de);
+    assert(oasis.keyboard == 1);
+    action(A_LANGUAGE_SET, -1);
+    assert(oasis.keyboard == 0 && !oasis.language[0]);
+    oasis_update(38);
+    puts("OASIS_KANAPAD_OK");
+}
 /* A genre's page (D493): Play and Shuffle over its albums, going away with them; what they play is the tracks of that
  * genre, not every track on those albums. */
 static void parity_genre(void (*capture)(const char *)) {
@@ -1590,8 +2290,894 @@ static void parity_genre(void (*capture)(const char *)) {
     assert(!cut);
     puts("OASIS_GENRE_OK");
 }
+/* The label with these words somewhere in it. */
+static lv_obj_t *label_saying(lv_obj_t *o, const char *words) {
+    if (lv_obj_check_type(o, &lv_label_class) && !lv_obj_is_hidden(o) && strstr(lv_label_get_text(o), words))
+        return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) {
+        lv_obj_t *l = label_saying(lv_obj_get_child(o, (int32_t)i), words);
+        if (l)
+            return l;
+    }
+    return NULL;
+}
+static int count_unsaid(const char *want, const char *where) {
+    lv_obj_t *l = label_saying(body, want);
+    if (l && text_width(want, lv_obj_get_style_text_font(l, 0)) <= lv_obj_get_width(l))
+        return 0;
+    printf("OASIS_COUNT %s: %s \"%s\"\n", where, l ? "cut" : "not there", want);
+    return 1;
+}
+/* D500: the counts under an artist's, a playlist's and an album's name, which come from the library, in the reader's language
+ * and as soon as it is chosen, for one, for a few and for many. Czech, Polish and Russian have a third form from five
+ * on, so theirs name what is counted and then the number, which reads right with any. */
+static void parity_counts(void (*capture)(const char *)) {
+    static const struct {
+        const char *code, *albums[ARTIST_COUNT], *songs[2], *tracks; /* 1, 5 and 1204 albums; lists of 1 and 5; an album of 6 */
+    } SAID[] = {
+        {"", {"1 album", "5 albums", "1,204 albums"}, {"1 track", "5 tracks"}, "6 tracks"},
+        {"zh", {"1 张专辑", "5 张专辑", "1,204 张专辑"}, {"1 首", "5 首"}, "6 首"},
+        {"cs", {"1 album", "Alba: 5", "Alba: 1\xC2\xA0" "204"}, {"Skladby: 1", "Skladby: 5"}, "Skladby: 6"},
+        {"de", {"1 Album", "5 Alben", "1.204 Alben"}, {"1 Titel", "5 Titel"}, "6 Titel"},
+        {"es", {"1 álbum", "5 álbumes", "1204 álbumes"}, {"1 pista", "5 pistas"}, "6 pistas"},
+        {"fr", {"1 album", "5 albums", "1\xC2\xA0" "204 albums"}, {"1 titre", "5 titres"}, "6 titres"},
+        {"it", {"1 album", "5 album", "1.204 album"}, {"1 brano", "5 brani"}, "6 brani"},
+        {"ja", {"1 アルバム", "5 アルバム", "1,204 アルバム"}, {"1 曲", "5 曲"}, "6 曲"},
+        {"nl", {"1 album", "5 albums", "1.204 albums"}, {"1 nummer", "5 nummers"}, "6 nummers"},
+        {"pl", {"1 album", "Albumy: 5", "Albumy: 1204"}, {"Utwory: 1", "Utwory: 5"}, "Utwory: 6"},
+        {"pt", {"1 álbum", "5 álbuns", "1.204 álbuns"}, {"1 faixa", "5 faixas"}, "6 faixas"},
+        {"ru", {"1 альбом", "Альбомов: 5", "Альбомов: 1\xC2\xA0" "204"}, {"Треков: 1", "Треков: 5"}, "Треков: 6"},
+    };
+    static const char *const PAGE[] = {"artists", "playlists", "album"};
+    int unsaid = 0;
+    char file[80];
+    lib_demo_artist_albums[0] = 1, lib_demo_artist_albums[1] = 5, lib_demo_artist_albums[2] = 1204;
+    oasis.artist_counts = oasis.detailed = true;
+    oasis.playlists[lib->at(LIST_PLAYLISTS, -1, 0)].count = 1;
+    oasis.playlists[lib->at(LIST_PLAYLISTS, -1, 1)].count = 5;
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        for (int v = 0; v < (parity_sizes() > 1 ? 8 : 1); v++) {
+            oasis.large_controls = v & 1;
+            oasis.large_text = v & 2;
+            oasis.immersive = v & 4;
+            for (size_t i = 0; i < sizeof(SAID) / sizeof(SAID[0]); i++) {
+                if (parity_sizes() == 1 && i && strcmp(SAID[i].code, "zh") && strcmp(SAID[i].code, "ru"))
+                    continue; /* on a player, whose check has its time to keep to, three of them */
+                int chosen = -1;
+                for (int l = 0; l < WORD_LANGUAGE_COUNT; l++)
+                    if (!strcmp(WORD_LANGUAGES[l].code, SAID[i].code))
+                        chosen = l;
+                assert(chosen >= 0 || !i);
+                for (int page = 0; page < 3; page++) {
+                    words_use(i ? "" : "de"); /* open in another language, and this one chosen over it */
+                    parity_at(page == 0 ? ARTISTS : page == 1 ? PLAYLISTS : ALBUM, page == 2 ? 0 : -1);
+                    action(A_LANGUAGE_SET, chosen);
+                    oasis_update(38);
+                    lv_obj_update_layout(root);
+                    snprintf(file, sizeof(file), "%s %s %s variation %d", PAGE[page], PARITY_ON[d].name, i ? SAID[i].code : "en", v);
+                    for (int k = 0; page == 0 && k < ARTIST_COUNT; k++)
+                        unsaid += count_unsaid(SAID[i].albums[k], file);
+                    for (int k = 0; page == 1 && k < 2; k++)
+                        unsaid += count_unsaid(SAID[i].songs[k], file);
+                    if (page == 2)
+                        unsaid += count_unsaid(SAID[i].tracks, file);
+                    if (!v || v == 3) { /* as it comes, and at its largest */
+                        snprintf(file, sizeof(file), "parity-%s-counts-%s-%s%s.ppm", PARITY_ON[d].name, PAGE[page], i ? SAID[i].code : "en", v ? "-larger" : "");
+                        capture(file);
+                    }
+                }
+            }
+        }
+        oasis.large_controls = oasis.large_text = oasis.immersive = false;
+    }
+    for (int k = 0; k < ARTIST_COUNT; k++)
+        lib_demo_artist_albums[k] = 0;
+    words_use("");
+    assert(!unsaid);
+    puts("OASIS_ITEM_COUNTS_OK");
+}
+/* D501: what the library says of a playlist once it has added to it, saved it or read it in: in the reader's language, on
+ * a card that holds all of it and is all on the screen, with a short name, with a long one, and with one its bytes ran
+ * out in the middle of a character of. */
+static void parity_list_news(void (*capture)(const char *)) {
+    static const struct {
+        const char *given, *said;
+    } NAMES[] = {{"Night Drive", "Night Drive"},
+                 {"Long Evenings by the Fire, Winter 2026 and Spring After", "Long Evenings by the Fire, Winter 2026 and Spring After"},
+                 {"A夜夜夜夜夜夜夜夜夜夜夜夜夜夜夜夜夜夜夜夜夜", "A夜夜夜夜夜夜夜夜夜夜夜夜夜夜夜夜夜夜夜夜"}};
+    static const struct {
+        int what, count, other;
+        const char *en, *de, *ru, *zh; /* the figures as each writes them, and the name's place */
+    } NEWS[] = {
+        {LIST_NEWS_ADDED, 1, 0, "Added 1 track to %s", "1 Titel zu %s hinzugefügt", "1 трек добавлен в плейлист %s", "已将 1 首添加到 %s"},
+        {LIST_NEWS_ADDED, 5, 0, "Added 5 tracks to %s", "5 Titel zu %s hinzugefügt", "Добавлено треков: 5, плейлист %s", "已将 5 首添加到 %s"},
+        {LIST_NEWS_ADDED, 1204, 0, "Added 1,204 tracks to %s", "1.204 Titel zu %s hinzugefügt",
+         "Добавлено треков: 1\xC2\xA0" "204, плейлист %s", "已将 1,204 首添加到 %s"},
+        {LIST_NEWS_ADDED, 0, 0, "Already in %s", "Schon in %s", "Уже в плейлисте %s", "已在 %s 中"},
+        {LIST_NEWS_LOOKED, 5, 1, "Playlists from the card: 5 read in, 1 removed", "Playlists von der Karte: 5 eingelesen, 1 entfernt",
+         "Плейлисты с карты: прочитано 5, удалено 1", "存储卡中的播放列表：读入 5 个，移除 1 个"},
+        {LIST_NEWS_SAVED, 1, 0, "1 playlist saved to the Playlist folder", "1 Playlist im Ordner Playlist gespeichert",
+         "1 плейлист сохранён в папку Playlist", "已将 1 个播放列表保存到 Playlist 文件夹"},
+        {LIST_NEWS_SAVED, 5, 0, "5 playlists saved to the Playlist folder", "5 Playlists im Ordner Playlist gespeichert",
+         "Сохранено плейлистов в папку Playlist: 5", "已将 5 个播放列表保存到 Playlist 文件夹"},
+        {LIST_NEWS_FOUND, 18, 1204, "%s: 18 of 1,204 tracks found", "%s: 18 von 1.204 Titeln gefunden",
+         "%s: найдено треков 18 из 1\xC2\xA0" "204", "%s：找到 18 / 1,204 首"},
+        {LIST_NEWS_UNREAD, 0, 0, "That playlist couldn't be read", "Diese Playlist ist nicht lesbar",
+         "Не удалось прочитать этот плейлист", "无法读取该播放列表"},
+    };
+    const int kinds = (int)(sizeof(NEWS) / sizeof(NEWS[0]));
+    int faults = 0;
+    char file[96], want[240], english[240];
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        for (int v = 0; v < (parity_sizes() > 1 ? 8 : 1); v++) {
+            oasis.large_controls = v & 1;
+            oasis.large_text = v & 2;
+            oasis.immersive = v & 4;
+            for (int l = -1; l < WORD_LANGUAGE_COUNT; l++) {
+                const char *code = l < 0 ? "en" : WORD_LANGUAGES[l].code;
+                if (parity_sizes() == 1 && l >= 0 && strcmp(code, "zh") && strcmp(code, "ru"))
+                    continue; /* on a player, as for the counts */
+                words_use(l < 0 ? "" : code);
+                parity_at(PLAYLISTS, -1);
+                for (int k = 0; k < kinds; k++)
+                    for (int m = 0; m < (strstr(NEWS[k].en, "%s") ? 3 : 1); m++) {
+                        const char *as = l < 0 ? NEWS[k].en : !strcmp(code, "de") ? NEWS[k].de : !strcmp(code, "ru") ? NEWS[k].ru : !strcmp(code, "zh") ? NEWS[k].zh : NULL;
+                        LibListNews news = {.what = NEWS[k].what, .count = NEWS[k].count, .other = NEWS[k].other};
+                        snprintf(news.name, sizeof(news.name), "%s", NAMES[m].given);
+                        snprintf(english, sizeof(english), NEWS[k].en, NAMES[m].said);
+                        snprintf(want, sizeof(want), as ? as : "", NAMES[m].said);
+                        oasis_list_news(&news);
+                        oasis_update(38);
+                        lv_obj_update_layout(root);
+                        lv_obj_t *words = toast ? label_saying(toast, notice) : NULL;
+                        const char *fault = as ? (strcmp(notice, want) ? "says" : NULL)
+                                            : !strcmp(notice, english) ? "English"
+                                            : strstr(NEWS[k].en, "%s") && !strstr(notice, NAMES[m].said) ? "no name in"
+                                                                                                        : NULL;
+                        if (!fault && !words)
+                            fault = "not on a card";
+                        if (!fault) {
+                            lv_point_t size;
+                            lv_text_get_size(&size, notice, lv_obj_get_style_text_font(words, 0), 0, 0, lv_obj_get_width(words), LV_TEXT_FLAG_NONE);
+                            if (lv_obj_get_height(words) < size.y || lv_obj_get_y(words) < 0 || lv_obj_get_y(words) + size.y > lv_obj_get_height(toast))
+                                fault = "out of its card";
+                            else if (lv_obj_get_y(toast) < HEAD_H || lv_obj_get_y(toast) + lv_obj_get_height(toast) > SCREEN_H)
+                                fault = "off the screen";
+                        }
+                        if (fault) {
+                            faults++;
+                            printf("OASIS_LIST_NEWS %s %s variation %d: %s \"%s\"\n", PARITY_ON[d].name, code, v, fault, notice);
+                        }
+                        if (m == 1 && (k == 1 || k == 7) && (!v || v == 3)) {
+                            snprintf(file, sizeof(file), "parity-%s-news-%s-%d%s.ppm", PARITY_ON[d].name, code, k, v ? "-larger" : "");
+                            capture(file);
+                        }
+                    }
+            }
+        }
+        oasis.large_controls = oasis.large_text = oasis.immersive = false;
+    }
+    words_use("");
+    notice[0] = 0;
+    assert(!faults);
+    puts("OASIS_LIST_NEWS_OK");
+}
+/* What a row of the Music page says at the right of its name: whole, and clear of the name, whose place its own overlaps
+ * at 360. A name on two lines is as wide as the wider. */
+static int row_unsaid(const char *name, const char *want, const char *where) {
+    lv_obj_t *l = label_saying(body, name), *r = l ? label_saying(lv_obj_get_parent(l), want) : NULL;
+    if (!r) {
+        printf("OASIS_COUNT %s: not there beside %s \"%s\"\n", where, l ? "its name" : "a name that is not either", want);
+        return 1;
+    }
+    lv_point_t size;
+    lv_area_t left, right;
+    lv_obj_get_coords(l, &left);
+    lv_obj_get_coords(r, &right);
+    lv_text_get_size(&size, name, lv_obj_get_style_text_font(l, 0), 0, 0, lv_obj_get_width(l), LV_TEXT_FLAG_NONE);
+    int ends = left.x1 + size.x, wide = text_width(want, lv_obj_get_style_text_font(r, 0)), starts = right.x2 + 1 - wide;
+    if (wide <= lv_obj_get_width(r) && ends + 4 <= starts)
+        return 0;
+    printf("OASIS_COUNT %s: %s \"%s\" %d %d\n", where, wide > lv_obj_get_width(r) ? "cut" : "over its name", want, ends, starts);
+    return 1;
+}
+/* D502: how many there are of each on the Music page, as tiles and as a list, and what an artist's page has under the
+ * name, for one, for five and for many: Czech, Polish and Russian have a third form from five on, and a number put
+ * before a bare "albums" took the second. Those are written out here; the rest are asked to be their own words. */
+static void parity_plurals(void (*capture)(const char *)) {
+    enum { ALBUMS_N, ARTISTS_N, LISTS_N, TRACKS_N, QUEUED_N, UNITS_N };
+    static const char *const ONE[UNITS_N] = {"1 album", "1 artist", "1 playlist", "1 track", "%d queued"};
+    static const char *const MANY[UNITS_N] = {"%d albums", "%d artists", "%d playlists", "%d tracks", "%d queued"};
+    static const struct {
+        const char *code, *one[UNITS_N], *many[UNITS_N], *head_one, *head; /* an album and its tracks; albums and tracks */
+    } SAID[] = {
+        {"", {"1 album", "1 artist", "1 playlist", "1 track", "%s queued"}, {"%s albums", "%s artists", "%s playlists", "%s tracks", "%s queued"},
+         "1 album · %s tracks", "%d albums · %s tracks"},
+        {"cs", {"1 album", "1 interpret", "1 playlist", "1 skladba", "Ve frontě: %s"}, {"Alba: %s", "Interpreti: %s", "Playlisty: %s", "Skladby: %s", "Ve frontě: %s"},
+         "1 album · skladby: %s", "Alba: %d · skladby: %s"},
+        {"pl", {"1 album", "1 wykonawca", "1 playlista", "1 utwór", "W kolejce: %s"}, {"Albumy: %s", "Wykonawcy: %s", "Playlisty: %s", "Utwory: %s", "W kolejce: %s"},
+         "1 album · utwory: %s", "Albumy: %d · utwory: %s"},
+        {"ru", {"1 альбом", "1 исполнитель", "1 плейлист", "1 трек", "В очереди: %s"}, {"Альбомов: %s", "Исполнителей: %s", "Плейлистов: %s", "Треков: %s", "В очереди: %s"},
+         "1 альбом · треков: %s", "Альбомов: %d · треков: %s"},
+    };
+    static const int OF[] = {ALBUMS_N, ARTISTS_N, LISTS_N, TRACKS_N, TRACKS_N, ALBUMS_N, QUEUED_N}; /* what each of SHOWN counts */
+    static const int NUMBERS[] = {1, 5, 1204};
+    static const int SHOWN[] = {NAV_ALBUMS, NAV_ARTISTS, NAV_PLAYLISTS, NAV_TRACKS, NAV_FAVORITES, NAV_RECENTLY_ADDED, NAV_QUEUE};
+    int unsaid = 0, several = 0;
+    char file[96], want[160], number[32];
+    while (lib->count(LIST_ALBUMS, several) < 2)
+        assert(++several < ARTIST_COUNT);
+    oasis.music_counts = oasis.artist_head = true;
+    oasis.music_count = (int)(sizeof(SHOWN) / sizeof(SHOWN[0]));
+    for (int i = 0; i < oasis.music_count; i++)
+        oasis.music[i] = SHOWN[i];
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        for (int v = 0; v < (parity_sizes() > 1 ? 8 : 1); v++) {
+            oasis.large_controls = v & 1;
+            oasis.large_text = v & 2;
+            oasis.immersive = v & 4;
+            for (int l = -1; l < WORD_LANGUAGE_COUNT; l++) {
+                const char *code = l < 0 ? "" : WORD_LANGUAGES[l].code;
+                if (parity_sizes() == 1 && l >= 0 && strcmp(code, "zh") && strcmp(code, "ru"))
+                    continue; /* on a player, as for the counts */
+                words_use(code);
+                int s = -1;
+                for (int i = 0; i < (int)(sizeof(SAID) / sizeof(SAID[0])); i++)
+                    if (!strcmp(SAID[i].code, code))
+                        s = i;
+                for (int k = 0; k < 3; k++) {
+                    int n = NUMBERS[k];
+                    count_words(n, number, sizeof(number));
+                    lib_demo_counted = n;
+                    for (int list = 0; list < 2; list++) {
+                        oasis.music_tiles = !list;
+                        parity_at(MUSIC, -1);
+                        snprintf(file, sizeof(file), "%s %s %s variation %d", list ? "list" : "tiles", PARITY_ON[d].name, l < 0 ? "en" : code, v);
+                        for (int i = 0; i < oasis.music_count && !(list && 432 - WD <= 300); i++) { /* a narrow list has no room for them (nav_row_in) */
+                            int u = OF[i], many = u == QUEUED_N ? lib->queue_count() : n;
+                            char as[32];
+                            count_words(many, as, sizeof(as));
+                            if (s >= 0)
+                                snprintf(want, sizeof(want), many == 1 ? SAID[s].one[u] : SAID[s].many[u], as);
+                            else
+                                say(want, sizeof(want), T(many == 1 ? ONE[u] : MANY[u]), many);
+                            if (text_width(want, tiny) > (list ? nav_says_room(SHOWN[i], 432 - WD, 4) : 194 - WD / 2)) { /* no room at any size: the number alone */
+                                printf("OASIS_PLURALS_NUMBER %s \"%s\"\n", file, want);
+                                snprintf(want, sizeof(want), "%s", as);
+                            }
+                            unsaid += list ? row_unsaid(T(nav_names[SHOWN[i]]), want, file) : count_unsaid(want, file);
+                        }
+                        if ((!v || v == 3) && k && (parity_sizes() > 1 || k == 1)) {
+                            snprintf(file, sizeof(file), "parity-%s-plurals-%s-%s-%d%s.ppm", PARITY_ON[d].name, list ? "list" : "tiles", l < 0 ? "en" : code, n, v ? "-larger" : "");
+                            capture(file);
+                        }
+                    }
+                    for (int one = 0; one < 2; one++) {
+                        if (n == 1 && !one)
+                            continue; /* two albums have two tracks */
+                        lib_demo_one_album = one;
+                        int albums = lib->count(LIST_ALBUMS, several);
+                        parity_at(ALBUMS, several);
+                        snprintf(file, sizeof(file), "artist %s %s variation %d", PARITY_ON[d].name, l < 0 ? "en" : code, v);
+                        if (n == 1)
+                            snprintf(want, sizeof(want), "%s", T("1 album · 1 track"));
+                        else if (s < 0)
+                            one ? say(want, sizeof(want), T("1 album · %d tracks"), n) : say(want, sizeof(want), T("%d albums · %d tracks"), albums, n);
+                        else if (one)
+                            snprintf(want, sizeof(want), SAID[s].head_one, number);
+                        else
+                            snprintf(want, sizeof(want), SAID[s].head, albums, number);
+                        unsaid += count_unsaid(want, file);
+                        if ((!v || v == 3) && k) {
+                            snprintf(file, sizeof(file), "parity-%s-plurals-artist%d-%s-%d%s.ppm", PARITY_ON[d].name, one, l < 0 ? "en" : code, n, v ? "-larger" : "");
+                            capture(file);
+                        }
+                    }
+                    lib_demo_counted = 0;
+                    lib_demo_one_album = false;
+                }
+            }
+        }
+    }
+    words_use("");
+    assert(!unsaid);
+    puts("OASIS_PLURALS_OK");
+}
+/* The label with these words and no others. */
+static lv_obj_t *label_just(lv_obj_t *o, const char *words) {
+    if (lv_obj_check_type(o, &lv_label_class) && !lv_obj_is_hidden(o) && !strcmp(lv_label_get_text(o), words))
+        return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) {
+        lv_obj_t *l = label_just(lv_obj_get_child(o, (int32_t)i), words);
+        if (l)
+            return l;
+    }
+    return NULL;
+}
+/* D505: a tile's name on Music and Home stays in the bold face however far down it steps, so none looks thinner than its
+ * neighbours, and stays whole. */
+static void parity_tile_names(void (*capture)(const char *)) {
+    int faults = 0;
+    char file[96];
+    oasis.music_counts = oasis.music_tiles = true;
+    oasis.music_count = NAV_COUNT;
+    for (int i = 0; i < NAV_COUNT; i++) /* the longest first, for the pictures */
+        oasis.music[i] = i == NAV_RECENTLY_ADDED ? 0 : i ? i : NAV_RECENTLY_ADDED;
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        for (int v = 0; v < (parity_sizes() > 1 ? 8 : 1); v++) {
+            oasis.large_controls = v & 1;
+            oasis.large_text = v & 2;
+            oasis.immersive = v & 4;
+            for (int l = -1; l < WORD_LANGUAGE_COUNT; l++) {
+                const char *code = l < 0 ? "en" : WORD_LANGUAGES[l].code;
+                if (parity_sizes() == 1 && l >= 0 && strcmp(code, "zh") && strcmp(code, "ru"))
+                    continue; /* on a player, as for the counts */
+                words_use(l < 0 ? "" : code);
+                parity_at(MUSIC, -1);
+                for (int i = 0; i < NAV_COUNT; i++) {
+                    const char *name = T(nav_names[i]);
+                    lv_obj_t *l2 = label_just(body, name), *tile = l2 ? lv_obj_get_parent(l2) : NULL;
+                    lv_font_t *f = l2 ? (lv_font_t *)lv_obj_get_style_text_font(l2, 0) : NULL;
+                    const char *fault = NULL;
+                    if (!l2 && !fitting_any(name, tiny, NULL, 194 - WD / 2) && !folds(name, tiny, 194 - WD / 2)) /* a word too long for any size: one, on the V1 */
+                        printf("OASIS_TILE_CUT %s %s variation %d: \"%s\"\n", PARITY_ON[d].name, code, v, name);
+                    else if (!l2)
+                        fault = "not there"; /* or cut, which puts dots in it */
+                    else if (!bold_face(f)) { /* only where a word has no room in any bold size */
+                        if (fitting_any(name, bold_least, NULL, lv_obj_get_width(l2)) || folds(name, bold_least, lv_obj_get_width(l2)))
+                            fault = "thin";
+                        else
+                            printf("OASIS_TILE_THIN %s %s variation %d: \"%s\"\n", PARITY_ON[d].name, code, v, name);
+                    }
+                    for (uint32_t c = 0; tile && !fault && c < lv_obj_get_child_count(tile); c++) {
+                        lv_obj_t *o = lv_obj_get_child(tile, (int32_t)c);
+                        bool words = lv_obj_check_type(o, &lv_label_class);
+                        if (words && !lv_label_get_text(o)[0])
+                            continue; /* the button's own, which has none */
+                        if (lv_obj_get_y(o) + lv_obj_get_height(o) > lv_obj_get_height(tile))
+                            fault = "out of its tile";
+                        else if (o != l2 && lv_obj_get_y(o) < lv_obj_get_y(l2) + lv_obj_get_height(l2) && lv_obj_get_y(l2) < lv_obj_get_y(o) + lv_obj_get_height(o))
+                            fault = words ? "on its count" : "on its mark";
+                    }
+                    if (fault) {
+                        faults++;
+                        printf("OASIS_TILE %s %s variation %d: %s \"%s\"\n", PARITY_ON[d].name, code, v, fault, name);
+                    }
+                }
+                if (v == 2) {
+                    snprintf(file, sizeof(file), "parity-%s-tile-names-%s.ppm", PARITY_ON[d].name, code);
+                    capture(file);
+                }
+            }
+        }
+    }
+    words_use("");
+    assert(!faults);
+    puts("OASIS_TILE_NAMES_OK");
+}
+/* D503: what Track details says of a file, which is the library's to find out and the interface's to say: how many bits
+ * and channels it has, that it is lossless where it does not say what it is, and the peak beside a gain. */
+static void parity_details(void (*capture)(const char *)) {
+    static const struct {
+        const char *code, *format[4], *gain; /* FLAC in stereo, DSD, a nameless one in mono, six channels */
+    } SAID[] = {
+        {"", {"FLAC, 16-bit, 44.1 kHz, 2 channels", "DSD64, 1-bit, 2822.4 kHz, 2 channels", "Lossless, 24-bit, 96 kHz, 1 channel", "FLAC, 24-bit, 48 kHz, 6 channels"},
+         "-6.39 dB, peak 0.950"},
+        {"de", {"FLAC, 16 Bit, 44.1 kHz, 2 Kanäle", "DSD64, 1 Bit, 2822.4 kHz, 2 Kanäle", "Verlustfrei, 24 Bit, 96 kHz, 1 Kanal", "FLAC, 24 Bit, 48 kHz, 6 Kanäle"},
+         "-6.39 dB, Spitze 0.950"},
+        {"ru", {"FLAC, 16-битный, 44.1 kHz, каналов: 2", "DSD64, 1-битный, 2822.4 kHz, каналов: 2", "Без потерь, 24-битный, 96 kHz, 1 канал", "FLAC, 24-битный, 48 kHz, каналов: 6"},
+         "-6.39 dB, пик 0.950"},
+        {"zh", {"FLAC, 16 位, 44.1 kHz, 2 声道", "DSD64, 1 位, 2822.4 kHz, 2 声道", "无损, 24 位, 96 kHz, 1 声道", "FLAC, 24 位, 48 kHz, 6 声道"},
+         "-6.39 dB, 峰值 0.950"},
+    };
+    int unsaid = 0;
+    char file[96];
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        for (int v = 0; v < (parity_sizes() > 1 ? 8 : 1); v++) {
+            oasis.large_controls = v & 1;
+            oasis.large_text = v & 2;
+            oasis.immersive = v & 4;
+            for (int l = -1; l < WORD_LANGUAGE_COUNT; l++) {
+                const char *code = l < 0 ? "" : WORD_LANGUAGES[l].code;
+                if (parity_sizes() == 1 && l >= 0 && strcmp(code, "zh") && strcmp(code, "ru"))
+                    continue; /* on a player, as for the counts */
+                words_use(code);
+                for (int k = 0; k < 4; k++) {
+                    lib_demo_format = k;
+                    parity_at(TRACK_DETAILS, 0);
+                    snprintf(file, sizeof(file), "details %s %s variation %d", PARITY_ON[d].name, l < 0 ? "en" : code, v);
+                    int s = -1;
+                    for (int i = 0; i < (int)(sizeof(SAID) / sizeof(SAID[0])); i++)
+                        if (!strcmp(SAID[i].code, code))
+                            s = i;
+                    if (s >= 0) { /* a value takes the lines it needs, so there it is whole */
+                        const char *want[] = {SAID[s].format[k], SAID[s].gain};
+                        for (int i = 0; i < 2; i++)
+                            if (!find_text(body, want[i])) {
+                                printf("OASIS_COUNT %s: not there \"%s\"\n", file, want[i]);
+                                unsaid++;
+                            }
+                    } else { /* the others: at least not the English */
+                        const char *not[] = {SAID[0].format[k], SAID[0].gain, "FLAC, 16 bit, 44.1 kHz, 2 channels"};
+                        for (int i = 0; i < 3; i++)
+                            if (find_text(body, not[i])) {
+                                printf("OASIS_COUNT %s: in English \"%s\"\n", file, not[i]);
+                                unsaid++;
+                            }
+                    }
+                    if ((!v || v == 3) && !(k & 1) && (parity_sizes() > 1 || !k)) {
+                        snprintf(file, sizeof(file), "parity-%s-details-%s-%d%s.ppm", PARITY_ON[d].name, l < 0 ? "en" : code, k, v ? "-larger" : "");
+                        capture(file);
+                    }
+                }
+            }
+        }
+    }
+    lib_demo_format = 0;
+    words_use("");
+    printf("OASIS_DETAILS unsaid=%d\n", unsaid);
+    assert(!unsaid);
+    puts("OASIS_DETAILS_OK");
+}
+/* D504: what About says of the cards: how full, that one is read-only, that there is none, and a second slot empty or
+ * with a card whose size is not known. Each on a line of its own that takes the lines it needs, so there it is whole. */
+static void parity_about(void (*capture)(const char *)) {
+    static const struct {
+        const char *code, *card[3], *slot[3]; /* lib_demo_cards: as it is, read-only, none; empty, how full, a card */
+    } SAID[] = {
+        {"", {"211.4 GB of 238.3 GB used", "211.4 GB of 238.3 GB used, read-only", "No card"}, {"Empty", "12.0 GB of 58.2 GB used", "A card"}},
+        {"de", {"211.4 GB von 238.3 GB belegt", "211.4 GB von 238.3 GB belegt, schreibgeschützt", "Keine Karte"}, {"Leer", "12.0 GB von 58.2 GB belegt", "Eine Karte"}},
+        {"ru", {"Занято 211.4 GB из 238.3 GB", "Занято 211.4 GB из 238.3 GB, только для чтения", "Нет карты"}, {"Пусто", "Занято 12.0 GB из 58.2 GB", "Есть карта"}},
+        {"zh", {"已用 211.4 GB，共 238.3 GB", "已用 211.4 GB，共 238.3 GB，只读", "没有卡"}, {"空", "已用 12.0 GB，共 58.2 GB", "有卡"}},
+    };
+    int unsaid = 0;
+    char file[96];
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        for (int v = 0; v < (parity_sizes() > 1 ? 8 : 1); v++) {
+            oasis.large_controls = v & 1;
+            oasis.large_text = v & 2;
+            oasis.immersive = v & 4;
+            for (int l = -1; l < WORD_LANGUAGE_COUNT; l++) {
+                const char *code = l < 0 ? "" : WORD_LANGUAGES[l].code;
+                if (parity_sizes() == 1 && l >= 0 && strcmp(code, "zh") && strcmp(code, "ru"))
+                    continue; /* on a player, as for the counts */
+                words_use(code);
+                int s = 0;
+                for (int i = 1; i < (int)(sizeof(SAID) / sizeof(SAID[0])); i++)
+                    if (!strcmp(SAID[i].code, code))
+                        s = i;
+                bool english = l >= 0 && !s; /* a language not written out: at least not the English */
+                for (int k = 0; k < 3; k++) {
+                    lib_demo_cards = k;
+                    parity_at(SET_ABOUT, -1);
+                    snprintf(file, sizeof(file), "about %s %s variation %d", PARITY_ON[d].name, l < 0 ? "en" : code, v);
+                    const char *want[] = {SAID[s].card[k], SAID[s].slot[k]};
+                    for (int i = 0; i < 2; i++) {
+                        lv_obj_t *there = find_text(body, want[i]);
+                        if (!there == english)
+                            continue;
+                        printf("OASIS_COUNT %s: %s \"%s\"\n", file, english ? "in English" : "not there", want[i]);
+                        unsaid++;
+                    }
+                    if ((!v || v == 3) && (parity_sizes() > 1 || !k)) {
+                        lv_obj_scroll_to_y(body, LV_COORD_MAX, LV_ANIM_OFF); /* the cards are at its end */
+                        lv_obj_update_layout(body);
+                        snprintf(file, sizeof(file), "parity-%s-about-%s-%d%s.ppm", PARITY_ON[d].name, l < 0 ? "en" : code, k, v ? "-larger" : "");
+                        capture(file);
+                    }
+                }
+            }
+        }
+    }
+    lib_demo_cards = 0;
+    words_use("");
+    printf("OASIS_ABOUT unsaid=%d\n", unsaid);
+    assert(!unsaid);
+    puts("OASIS_ABOUT_OK");
+}
 #include "settings_checks.inc"
 #include "variation_checks.inc"
+/* D508: a notice stands in the page's own column, as far from the right edge as from the left, with what is in it inside its
+ * card: one line, two, with Undo, and over the pull-down, on every size of screen, in every language and variation. */
+static void parity_notice_edges(void (*capture)(const char *)) {
+    static const char *const KIND[] = {"line", "two", "undo", "shade"};
+    int faults = 0;
+    char file[96];
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        for (int v = 0; v < (parity_sizes() > 1 ? 8 : 1); v++) {
+            oasis.large_controls = v & 1;
+            oasis.large_text = v & 2;
+            oasis.immersive = v & 4;
+            for (int l = -1; l < WORD_LANGUAGE_COUNT; l++) {
+                const char *code = l < 0 ? "en" : WORD_LANGUAGES[l].code;
+                if (parity_sizes() == 1 && l >= 0 && strcmp(code, "zh") && strcmp(code, "ru"))
+                    continue; /* on a player, as for the counts */
+                words_use(l < 0 ? "" : code);
+                for (int k = 0; k < 4; k++) {
+                    parity_at(k == 2 ? QUEUE : PLAYLISTS, -1);
+                    modal = k == 3 ? SHADE : NONE;
+                    tell_with(k == 2 ? T("Removed from Up next") : T("Library up to date"), k == 1 ? T("Up to date") : "", IC_INFO);
+                    undo.on = k == 2;
+                    render();
+                    lv_obj_update_layout(root);
+                    lv_area_t a, in;
+                    const char *fault = toast ? NULL : "not there";
+                    if (toast) {
+                        lv_obj_get_coords(toast, &a);
+                        if (a.x1 != PAGE_X || SCREEN_W - 1 - a.x2 != a.x1)
+                            fault = "not in the middle";
+                        for (uint32_t i = 0; !fault && i < lv_obj_get_child_count(toast); i++) {
+                            lv_obj_get_coords(lv_obj_get_child(toast, (int32_t)i), &in);
+                            if (in.x1 < a.x1 || in.x2 > a.x2 || in.y1 < a.y1 || in.y2 > a.y2)
+                                fault = "out of its card";
+                        }
+                    }
+                    if (fault && ++faults && l < 0)
+                        printf("OASIS_NOTICE %s variation %d %s: %s, %d left and %d right\n", PARITY_ON[d].name, v, KIND[k], fault, toast ? (int)a.x1 : -1, toast ? SCREEN_W - 1 - (int)a.x2 : -1);
+                    if ((l < 0 || !strcmp(code, "ru")) && (!v || v == 2)) {
+                        snprintf(file, sizeof(file), "parity-%s-notice-%s-%s%s.ppm", PARITY_ON[d].name, KIND[k], code, v ? "-larger" : "");
+                        capture(file);
+                    }
+                    undo.on = false;
+                    notice[0] = 0;
+                    modal = NONE;
+                }
+            }
+        }
+    }
+    words_use("");
+    printf("OASIS_NOTICE_EDGES faults=%d\n", faults);
+    assert(!faults);
+    puts("OASIS_NOTICE_EDGES_OK");
+}
+/* Whether a label's line ends inside a word, as it is drawn: a letter on the line below the one before it, with neither a
+ * space nor a sign that a line may end at between them, nor Chinese or Japanese, which may be parted anywhere. */
+static bool parted(lv_obj_t *l) {
+    const unsigned char *t = (const unsigned char *)lv_label_get_text(l);
+    lv_point_t was = {0, 0}, at;
+    const unsigned char *before = NULL;
+    for (uint32_t i = 0; *t; i++) {
+        lv_label_get_letter_pos(l, i, &at);
+        if (before && at.y > was.y && *before < 0xe3 && *t < 0xe3 && *t != ' ' && !strchr(" ,.;:-_)]}", *before))
+            return true;
+        was = at;
+        before = t;
+        t += *t < 0x80 ? 1 : *t < 0xe0 ? 2 : *t < 0xf0 ? 3 : 4;
+    }
+    return false;
+}
+/* D507: no page's title is parted inside a word, nor cut, nor under a button, on any page, in every language, size and variation. A
+ * title that would go on one line of the largest type in less than any heading has cannot be, and is not drawn. On the PC
+ * alone. */
+static void parity_titles(void (*capture)(const char *)) {
+    int faults = 0, drawn = 0, easy = 0;
+    char file[120];
+    if (parity_sizes() == 1)
+        return;
+    settings_world_begin();
+    for (int p = 0; p < SETTINGS_PLAYERS; p++) {
+        for (int v = 0; v < 8; v++) {
+            settings_as(p);
+            settings_more(); /* the radios on, whose marks take from a title's room on the V1, as the time does */
+            oasis.status_time = true;
+            oasis.large_controls = v & 1;
+            oasis.large_text = v & 2;
+            oasis.immersive = v & 4;
+            for (int l = -1; l < WORD_LANGUAGE_COUNT; l++) {
+                const char *code = l < 0 ? "en" : WORD_LANGUAGES[l].code;
+                words_use(l < 0 ? "" : code);
+                parity_at(SETTINGS, -1); /* the type of this variation */
+                for (size_t i = 0; i < sizeof(PASS_PAGES) / sizeof(PASS_PAGES[0]); i++) {
+                    int page = PASS_PAGES[i].page, id = PASS_PAGES[i].id == -2 ? lib->at(LIST_PLAYLISTS, -1, 0) : PASS_PAGES[i].id;
+                    if (page == HOME || page == PLAYER || (page == PLAYLIST && POCKET) || (page == LOGO_PAGE && oasis_device()->no_boot_logo) || (page == SERVICE_PAGE && !oasis_services) ||
+                        ((page == WIFI_PAGE || page == WIFI_NETWORK) && !oasis_wifi) || ((page == BT_PAGE || page == BT_DEVICE || page == BT_RECEIVER) && !oasis_bt))
+                        continue;
+                    drop_open = DROP_NONE;
+                    route = (Route){page, id, 0, 0, 0};
+                    char head[200];
+                    snprintf(head, sizeof(head), "%s", heading());
+                    if (text_width(head, title_font) <= (POCKET ? 48 : 290 - SW)) {
+                        easy++;
+                        continue;
+                    }
+                    parity_at(page, id);
+                    lv_obj_t *t = label_just(heading_box, head);
+                    lv_area_t at, box;
+                    const char *fault = !t ? "cut" : parted(t) ? "parted" : NULL; /* cut, it has dots in it */
+                    if (!fault) { /* and clear of what the heading has beside it */
+                        lv_obj_get_coords(t, &at);
+                        for (uint32_t c = 0; !fault && c < lv_obj_get_child_count(heading_box); c++) {
+                            lv_obj_t *o = lv_obj_get_child(heading_box, (int32_t)c);
+                            lv_obj_get_coords(o, &box);
+                            if (lv_obj_check_type(o, &lv_button_class) && !lv_obj_is_hidden(o) && lv_area_get_width(&box) <= 60 && box.y1 < HEAD_H && box.x1 <= at.x2 && box.x2 >= at.x1 && box.y1 <= at.y2 && box.y2 >= at.y1)
+                                fault = "under a button";
+                        }
+                        if (at.y1 < 0 || at.y2 > HEAD_H)
+                            fault = "out of the heading";
+                    }
+                    drawn++;
+                    if (!fault)
+                        continue;
+                    faults++;
+                    if (v < 4)
+                        printf("OASIS_TITLE %s %s variation %d %s: %s \"%s\"\n", SETTINGS_ON[p].file, code, v, PASS_PAGES[i].name, fault, head);
+                }
+            }
+        }
+        words_use("ru"); /* for the pictures: the longest */
+        for (int v = 0; v < 2; v++) {
+            oasis.large_text = v;
+            static const int LOOK[] = {ARTISTS, PLAYLISTS, SETTINGS, RECENTLY_ADDED, SCAN_LIST_PAGE};
+            for (int k = 0; k < 5; k++) {
+                parity_at(LOOK[k], -1);
+                snprintf(file, sizeof(file), "parity-%s-title-ru-%d%s.ppm", SETTINGS_ON[p].file, k, v ? "-larger" : "");
+                capture(file);
+            }
+        }
+    }
+    words_use("");
+    settings_world_end();
+    printf("OASIS_TITLES drawn=%d easy=%d faults=%d\n", drawn, easy, faults);
+    assert(!faults);
+    puts("OASIS_TITLES_OK");
+}
+/* D510: what a notice with Undo says is whole beside it: no word parted, every line inside the card and clear of Undo, which
+ * is whole too, on every size of screen, in every language and variation. */
+static void parity_undo_words(void (*capture)(const char *)) {
+    int faults = 0;
+    char file[96];
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        for (int v = 0; v < (parity_sizes() > 1 ? 8 : 1); v++) {
+            oasis.large_controls = v & 1;
+            oasis.large_text = v & 2;
+            oasis.immersive = v & 4;
+            for (int l = -1; l < WORD_LANGUAGE_COUNT; l++) {
+                const char *code = l < 0 ? "en" : WORD_LANGUAGES[l].code;
+                if (parity_sizes() == 1 && l >= 0 && strcmp(code, "zh") && strcmp(code, "ru"))
+                    continue; /* on a player, as for the counts */
+                words_use(l < 0 ? "" : code);
+                parity_at(QUEUE, -1);
+                tell_with(T("Removed from Up next"), NULL, IC_TRASH);
+                undo.on = true;
+                render();
+                lv_obj_update_layout(root);
+                lv_obj_t *words = toast ? label_just(toast, notice) : NULL, *back = toast ? label_just(toast, T("Undo")) : NULL;
+                const char *fault = !words ? "cut" : !back ? "no Undo" : parted(words) || parted(back) ? "parted" : NULL;
+                if (!fault) {
+                    lv_area_t card, w, u;
+                    lv_point_t size;
+                    lv_obj_get_coords(toast, &card);
+                    lv_obj_get_coords(words, &w);
+                    lv_obj_get_coords(back, &u);
+                    const lv_font_t *f = lv_obj_get_style_text_font(words, 0), *bf = lv_obj_get_style_text_font(back, 0);
+                    lv_text_get_size(&size, notice, f, 0, 0, lv_obj_get_width(words), LV_TEXT_FLAG_NONE);
+                    int undo_left = u.x1 + (lv_obj_get_width(back) - text_width(T("Undo"), bf)) / 2;
+                    if (size.y > lv_obj_get_height(words) || w.y1 < card.y1 + 4 || w.y2 > card.y2 - 4)
+                        fault = "lines lost";
+                    else if (w.x1 + size.x > undo_left - 4 && w.y1 + size.y > u.y1)
+                        fault = "on Undo";
+                    else if (text_width(T("Undo"), bf) > lv_obj_get_width(back) || u.x2 > card.x2)
+                        fault = "Undo cut";
+                }
+                if (fault && ++faults && v < 4)
+                    printf("OASIS_UNDO %s %s variation %d: %s \"%s\" \"%s\"\n", PARITY_ON[d].name, code, v, fault, T("Removed from Up next"), T("Undo"));
+                if ((l < 0 || !strcmp(code, "ru") || !strcmp(code, "de") || !strcmp(code, "fr")) && (!v || v == 2)) {
+                    snprintf(file, sizeof(file), "parity-%s-undo-%s%s.ppm", PARITY_ON[d].name, l < 0 ? "en" : code, v ? "-larger" : "");
+                    capture(file);
+                }
+                undo.on = false;
+                notice[0] = 0;
+            }
+        }
+    }
+    words_use("");
+    printf("OASIS_UNDO_WORDS faults=%d\n", faults);
+    assert(!faults);
+    puts("OASIS_UNDO_WORDS_OK");
+}
+/* D511: over Up next, how many tracks it has and Clear upcoming are each whole, on one line, and clear of each other, on every
+ * size of screen, in every language and variation, for a short queue and a long one. */
+static void parity_queue_line(void (*capture)(const char *)) {
+    extern int demo_queue_says;
+    static const int MANY[] = {0, 1204};
+    int faults = 0;
+    char file[96], info[80];
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        for (int v = 0; v < (parity_sizes() > 1 ? 8 : 1); v++) {
+            oasis.large_controls = v & 1;
+            oasis.large_text = v & 2;
+            oasis.immersive = v & 4;
+            for (int l = -1; l < WORD_LANGUAGE_COUNT; l++) {
+                const char *code = l < 0 ? "en" : WORD_LANGUAGES[l].code;
+                if (parity_sizes() == 1 && l >= 0 && strcmp(code, "zh") && strcmp(code, "ru"))
+                    continue; /* on a player, as for the counts */
+                words_use(l < 0 ? "" : code);
+                for (int k = 0; k < 2; k++) {
+                    demo_queue_says = MANY[k];
+                    parity_at(QUEUE, -1);
+                    lv_obj_t *clear = find_action(body, A_CLEAR_UPCOMING), *does = clear ? lv_obj_get_child(clear, 0) : NULL;
+                    say(info, sizeof(info), T("%d tracks"), lib->queue_count());
+                    lv_obj_t *count = label_just(body, info);
+                    const char *fault = !does ? "no Clear upcoming" : !count ? "the count cut" : NULL;
+                    int ends = 0, starts = 0;
+                    if (!fault) {
+                        lv_area_t a, b;
+                        lv_point_t cs, ds;
+                        lv_obj_get_coords(count, &a);
+                        lv_obj_get_coords(does, &b);
+                        lv_text_get_size(&cs, info, lv_obj_get_style_text_font(count, 0), lv_obj_get_style_text_letter_space(count, 0), 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+                        lv_text_get_size(&ds, T("Clear upcoming"), lv_obj_get_style_text_font(does, 0), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+                        ends = a.x1 + cs.x;
+                        int w = lv_obj_get_width(does), align = lv_obj_get_style_text_align(does, 0);
+                        starts = align == LV_TEXT_ALIGN_RIGHT ? b.x2 + 1 - ds.x : align == LV_TEXT_ALIGN_CENTER ? b.x1 + (w - ds.x) / 2 : b.x1;
+                        if (strcmp(lv_label_get_text(does), T("Clear upcoming")) || ds.x > w)
+                            fault = "Clear upcoming cut";
+                        else if (starts + ds.x > SCREEN_W - 4)
+                            fault = "past the edge";
+                        else if (ends + 6 > starts)
+                            fault = "on each other";
+                        else if (LV_ABS((a.y1 + a.y2) - (b.y1 + b.y2)) > 8) /* twice the middles' distance */
+                            fault = "not on one line";
+                    }
+                    if (fault && ++faults && v < 4)
+                        printf("OASIS_QUEUE_LINE %s %s variation %d: %s, \"%s\" to %d, \"%s\" from %d\n", PARITY_ON[d].name, code, v, fault, info, ends, T("Clear upcoming"), starts);
+                    if ((l < 0 || !strcmp(code, "ru") || !strcmp(code, "de")) && (!v || v == 2)) {
+                        snprintf(file, sizeof(file), "parity-%s-queue-line-%s%s%s.ppm", PARITY_ON[d].name, code, k ? "-many" : "", v ? "-larger" : "");
+                        capture(file);
+                    }
+                }
+            }
+        }
+    }
+    demo_queue_says = 0;
+    words_use("");
+    printf("OASIS_QUEUE_LINES faults=%d\n", faults);
+    assert(!faults);
+    puts("OASIS_QUEUE_LINES_OK");
+}
+/* D512: with Long names on Wrap, a row's name that is one word, or ends in one, is not cut to a letter and the word's end:
+ * every name of the test library is whole in its row, its words too, on every size of screen and in every variation. */
+static void parity_row_names(void (*capture)(const char *)) {
+    static const int PAGES[] = {QUEUE, TRACKS, ALBUMS, ARTISTS, RECENTLY_ADDED};
+    int faults = 0, seen = 0, kept = oasis.long_names;
+    char file[96], flat[NAME_BYTES];
+    oasis.long_names = NAMES_WRAP;
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        for (int v = 0; v < (parity_sizes() > 1 ? 8 : 1); v++) {
+            oasis.large_controls = v & 1;
+            oasis.large_text = v & 2;
+            oasis.immersive = v & 4;
+            for (size_t p = 0; p < sizeof(PAGES) / sizeof(PAGES[0]); p++) {
+                parity_at(PAGES[p], -1);
+                for (int s = 0; rows.on && s < rows.pool; s++) {
+                    if (rows.bound[s] < 0 || rows.bound[s] >= rows.count)
+                        continue;
+                    Item item = row_item(rows.bound[s]);
+                    if (item.id < 0)
+                        continue;
+                    snprintf(flat, sizeof(flat), "%s", lv_label_get_text(rows.title[s]));
+                    for (char *c = flat; *c; c++)
+                        if (*c == '\n')
+                            *c = ' ';
+                    seen++;
+                    if (strcmp(flat, item_name(item)) && ++faults && v < 4)
+                        printf("OASIS_ROW_NAME %s variation %d page %d: \"%s\" as \"%s\"\n", PARITY_ON[d].name, v, PAGES[p], item_name(item), flat);
+                }
+                if (!p && (!v || v == 2)) {
+                    snprintf(file, sizeof(file), "parity-%s-row-names%s.ppm", PARITY_ON[d].name, v ? "-larger" : "");
+                    capture(file);
+                }
+            }
+        }
+    }
+    oasis.long_names = kept;
+    printf("OASIS_ROW_NAMES seen=%d faults=%d\n", seen, faults);
+    assert(seen && !faults);
+    puts("OASIS_ROW_NAMES_OK");
+}
+/* D517: on the two pages of folders a row's name is whole, on one line or two, with no word parted, and inside its row: the
+ * music folder's, which is Oasis's own words, in every language, and the card's folders, on every size and in every variation. */
+static void parity_folder_rows(void (*capture)(const char *)) {
+    static const struct {
+        int page, tick;
+    } ON[] = {{SCAN_LIST_PAGE, A_SCAN_LIST_TICK}, {FOLDERS_PAGE, A_FOLDER_TICK}};
+    int faults = 0, seen = 0;
+    char file[96];
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        for (int v = 0; v < (parity_sizes() > 1 ? 8 : 1); v++) {
+            oasis.large_controls = v & 1;
+            oasis.large_text = v & 2;
+            oasis.immersive = v & 4;
+            for (int l = -1; l < WORD_LANGUAGE_COUNT; l++) {
+                const char *code = l < 0 ? "en" : WORD_LANGUAGES[l].code;
+                if (parity_sizes() == 1 && l >= 0 && strcmp(code, "zh") && strcmp(code, "ru"))
+                    continue; /* on a player, as for the counts */
+                words_use(l < 0 ? "" : code);
+                for (int p = 0; p < 2; p++) {
+                    parity_at(ON[p].page, 0);
+                    for (int i = ON[p].page == SCAN_LIST_PAGE ? -1 : 0; i < folder_count; i++) {
+                        const char *name = i < 0 ? T("Music folder (default)") : folder_names[i], *fault = NULL;
+                        lv_obj_t *words = label_just(body, name), *row = words ? lv_obj_get_parent(words) : NULL;
+                        seen++;
+                        if (!words || find_action(row, ON[p].tick) != row)
+                            fault = "cut";
+                        else {
+                            const lv_font_t *f = lv_obj_get_style_text_font(words, 0);
+                            int w = lv_obj_get_width(words), lh = lv_font_get_line_height(f), y = lv_obj_get_y(words), h = lv_obj_get_height(words);
+                            lv_point_t size;
+                            lv_text_get_size(&size, name, f, 0, 0, w, LV_TEXT_FLAG_NONE);
+                            if (size.y > h || (h > lh && !folds(name, f, w)))
+                                fault = "a word parted, or more than its lines hold";
+                            else if (y < 0 || y + h > lv_obj_get_height(row) || lv_obj_get_x(words) + w > lv_obj_get_width(row))
+                                fault = "out of its row";
+                        }
+                        if (fault && ++faults)
+                            printf("OASIS_FOLDER_ROW %s %s variation %d page %d: %s \"%s\"\n", PARITY_ON[d].name, code, v, p, fault, name);
+                    }
+                    if (!p && (!v || v == 2)) {
+                        snprintf(file, sizeof(file), "parity-%s-folder-rows-%s%s.ppm", PARITY_ON[d].name, code, v ? "-larger" : "");
+                        capture(file);
+                    }
+                }
+            }
+        }
+    }
+    words_use("");
+    printf("OASIS_FOLDER_ROWS seen=%d faults=%d\n", seen, faults);
+    assert(seen && !faults);
+    puts("OASIS_FOLDER_ROWS_OK");
+}
+/* D518: on Statistics nothing Oasis says is cut, in every language, on every size and in every variation, with files missing
+ * from the card, which is when its longest sentence shows. */
+static void parity_statistics(void (*capture)(const char *)) {
+    static const char *const LONGEST = "Moved, renamed or deleted since the last scan. Look for changes takes them out of the library.";
+    int faults = 0, seen = 0, said = 0, most = 0;
+    char where[96], file[96];
+    for (int d = 0; d < parity_sizes(); d++) {
+        test_device(PARITY_ON[d].device);
+        for (int v = 0; v < (parity_sizes() > 1 ? 8 : 1); v++) {
+            oasis.large_controls = v & 1;
+            oasis.large_text = v & 2;
+            oasis.immersive = v & 4;
+            for (int l = -1; l < WORD_LANGUAGE_COUNT; l++) {
+                const char *code = l < 0 ? "en" : WORD_LANGUAGES[l].code;
+                if (parity_sizes() == 1 && l >= 0 && strcmp(code, "zh") && strcmp(code, "ru"))
+                    continue; /* on a player, as for the counts */
+                words_use(l < 0 ? "" : code);
+                parity_at(STATS_PAGE, 0);
+                parity_wait(400, 40); /* every file looked for */
+                snprintf(where, sizeof(where), "statistics %s %s variation %d", PARITY_ON[d].name, code, v);
+                faults += cut_labels(root, where) + narrow_overflow_in(lv_screen_active(), where, 0) + low_overflow(where);
+                lv_obj_t *words = label_just(body, T(LONGEST));
+                if (words) {
+                    said++;
+                    most = LV_MAX(most, lv_obj_get_height(words) / lv_font_get_line_height(lv_obj_get_style_text_font(words, 0)));
+                }
+                seen++;
+                if (!v || v == 2) {
+                    lv_obj_scroll_to_y(body, LV_COORD_MAX / 4, LV_ANIM_OFF);
+                    snprintf(file, sizeof(file), "parity-%s-statistics-%s%s.ppm", PARITY_ON[d].name, code, v ? "-larger" : "");
+                    capture(file);
+                }
+            }
+        }
+    }
+    words_use("");
+    printf("OASIS_STATISTICS seen=%d faults=%d the longest sentence whole=%d, on %d lines at most\n", seen, faults, said, most);
+    assert(seen && !faults && (parity_sizes() == 1 || said == seen));
+    puts("OASIS_STATISTICS_OK");
+}
 static const struct {
     const char *name;
     void (*check)(void (*capture)(const char *));
@@ -1609,18 +3195,41 @@ static const struct {
     {"said", lock_said},
     {"genre", genre_held},
     {"genres", parity_genre},
+    {"counts", parity_counts},
+    {"list-news", parity_list_news},
+    {"plurals", parity_plurals},
+    {"tile-names", parity_tile_names},
+    {"details", parity_details},
+    {"about", parity_about},
+    {"titles", parity_titles},
+    {"notice-edges", parity_notice_edges},
+    {"undo-words", parity_undo_words},
+    {"queue-line", parity_queue_line},
+    {"row-names", parity_row_names},
+    {"folder-rows", parity_folder_rows}, {"statistics", parity_statistics},
     {"keys", parity_keys},
+    {"kana", parity_kana},
+    {"kanapad", parity_kanapad},
+    {"kept", parity_kept},
     {"restore", restore_said},
     {"settings", settings_checks},
     {"variations", variation_checks},
 };
-/* All of them, or with OASIS_PARITY_ONLY the ones it names. */
+/* Whether a list, its names with commas between, has this one. */
+static bool parity_listed(const char *list, const char *name) {
+    for (size_t n = strlen(name); list && *list; list += strcspn(list, ","), list += *list == ',')
+        if (strcspn(list, ",") == n && !strncmp(list, name, n))
+            return true;
+    return false;
+}
+/* All of them, or with OASIS_PARITY_ONLY the ones it names. Those in OASIS_PARITY_APART run in processes of their own beside
+ * this one (tools/asan-check.sh, D506): each is said here, for the script to see that it ran there. A player has neither. */
 static void parity_checks(void (*capture)(const char *)) {
     setvbuf(stdout, NULL, _IOLBF, 0); /* a check that stops says how far it came */
     static Model kept, start;
     Route kept_route = route;
     int kept_depth = depth, kept_modal = modal;
-    const char *device = oasis_device()->product, *only = getenv("OASIS_PARITY_ONLY");
+    const char *device = oasis_device()->product, *only = getenv("OASIS_PARITY_ONLY"), *apart = getenv("OASIS_PARITY_APART");
     kept = oasis;
     bool kept_itself = oasis_by_itself;
     oasis_by_itself = true; /* as a player shows it from its image */
@@ -1629,7 +3238,12 @@ static void parity_checks(void (*capture)(const char *)) {
     for (size_t i = 0; i < sizeof(PARITY_CHECKS) / sizeof(PARITY_CHECKS[0]); i++) {
         if (only && strcmp(only, "1") && !strstr(only, PARITY_CHECKS[i].name))
             continue;
+        if (parity_listed(apart, PARITY_CHECKS[i].name)) {
+            printf("OASIS_PARITY_APART %s\n", PARITY_CHECKS[i].name);
+            continue;
+        }
         PARITY_CHECKS[i].check(capture);
+        printf("OASIS_PARITY_DONE %s\n", PARITY_CHECKS[i].name);
         oasis = start;
         test_device(device);
     }

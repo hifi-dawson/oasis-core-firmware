@@ -905,7 +905,9 @@ static void battery_low(Session *s, int percent, bool supplied) {
         fclose(test);
     }
     const char *empty_text = oasis_alone ? "Battery empty: switching off in %d s" : "Battery empty: the session ends in %d s";
-    bool on_battery = !supplied && !usb_vbus_present();
+    /* A cable in with its charge held, for DAC mode or for heat, is the battery alone too (D513): it runs down, and is
+     * warned of and ended at empty like any other. */
+    bool on_battery = charger_on_battery(supplied, usb_vbus_present());
     if (s->empty_left) {
         if (!on_battery) {
             puts("OASIS_BATTERY_EMPTY called off: a cable is in");
@@ -1238,7 +1240,8 @@ static void battery_poll(Session *s) {
     int percent = battery_level();
     bool supplied = read_battery_charging(); /* a cable supplying, the charge finished or not */
     /* The two ends of a charge are not one: the battery full, or held at the limit. */
-    bool done = supplied && percent >= 0 && (percent >= 100 || power_charging_held());
+    /* Nor is a charge the charger holds off, for the heat or for DAC mode (D513): a cable in, and no bolt. */
+    bool done = supplied && percent >= 0 && (percent >= 100 || power_charging_held() || charger_holding());
     int charge = !supplied ? 0 : done ? 1 : 2;
     if (charge != s->charge_candidate) {
         s->charge_candidate = charge;
@@ -1271,6 +1274,7 @@ static void battery_poll(Session *s) {
     }
     charge_apply(s);
     light_apply(s);
+    charger_dac_hold(oasis_dac_charge_control && !oasis.dac_charge && usbdac_is_active()); /* D513 */
     charger_poll(usb_vbus_present(), mono_ms()); /* the charger's figures, and the limit asserted again (D464) */
     battery_low(s, percent, supplied);
 }
@@ -3423,6 +3427,7 @@ static int loop(rs2ii_preview_surface_t *surface, int pipe, void *context) {
      * end (D464). */
     charger_setup("", oasis_device()->charge_wall_ma, oasis_device()->charge_by_heat, oasis_device()->charge_by_level,
                   rs2ii_lease_restore_file);
+    oasis_dac_charge_control = !oasis_device()->no_dac_mode && charger_can_hold(); /* D513: the USB DAC page's switch */
     /* The charge switches, asserted as Sonix's tick would (axpcharge.h), and
      * the status light: Oasis's Power settings, begun from Sonix's (D54). */
     charge_apply(s);

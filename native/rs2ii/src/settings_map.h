@@ -19,6 +19,7 @@ typedef struct {
     bool volume_buttons, fn_slider, fn_screen, clock_24h, clock_unset, network_time, clock_auto, clock_place, limit_only, led_plain, home_wall;
     bool charge_controls, charge_slow, led, nos, dre, rg_files, screen_off, screen_off_minutes, boot_pictures, picks_ready, syncing, sync_other;
     bool headphone_remote, skip_keys;
+    bool dac_charge; /* the switch for charging in DAC mode (D513) */
     bool bt_receive, wifi_rests; /* Receive from a phone, and Wi-Fi off while one plays (D420) */
     bool prev_button, boot_logo, dsd_gain; /* for the search alone */
     enum { SET_CONV_NONE, SET_CONV_CS43131, SET_CONV_CS43198, SET_CONV_ES9018K2M, SET_CONV_ES9069Q, SET_CONV_ES9219C } converter;

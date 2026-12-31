@@ -36,7 +36,8 @@ static long long bound_since;  /* since when a gadget has been bound with the ca
 static int last_heat = HEAT_UNREAD; /* the last temperature read */
 static enum { COOL, WARM, HOT } heat;
 static int want_input = USB_MA, want_current = USB_MA;
-static bool stopped;                    /* charging switched off for the heat */
+static bool stopped;                    /* charging switched off, for the heat or for DAC mode (D513) */
+static bool dac_hold;                   /* DAC mode is on, and is not to charge */
 static bool was_wall;
 static int set_limit = -1, set_cap = -1; /* what axpcharge.c was last given */
 static long long polled_at, checked_at, said_at;
@@ -214,12 +215,14 @@ void charger_poll(bool cable, long long now) {
     polled_at = now;
     ChargeCable kind = cable_kind(cable, now);
     if (by_level) {
-        mp2731_charge_poll(kind, now);
+        mp2731_charge_poll(kind, dac_hold, now);
         return;
     }
     read_heat();
     bool wall = kind == CHARGE_WALL;
-    bool stop = cable && heat == HOT;
+    /* DAC mode's hold is HiBy's "USB current limited": on a phone's or a computer's cable, and on one not yet known. */
+    bool dac = dac_hold && cable && !wall;
+    bool stop = (cable && heat == HOT) || dac;
     int input = wall ? WALL_INPUT_MA : USB_MA;
     int current = !wall || slow ? USB_MA : wall_ma;
     if (heat == WARM && current > WARM_MA) /* HiBy's app leaves 1000 and less as they are, the cable's figure too */
@@ -240,7 +243,7 @@ void charger_poll(bool cable, long long now) {
         printf("OASIS_CHARGER %s%s: input %d mA, current %d mA%s\n",
                !cable ? "no cable" : computer ? "a computer" : wall ? "a wall charger" : "a cable, not yet known",
                heat == HOT ? ", the battery hot" : heat == WARM ? ", the battery warm" : "", input, current,
-               stop ? ", charging off" : "");
+               dac ? ", charging off for DAC mode" : stop ? ", charging off" : "");
     }
     if (changed || now - checked_at >= RECHECK_MS) {
         checked_at = now;
@@ -248,3 +251,12 @@ void charger_poll(bool cable, long long now) {
     }
     hold_stop();
 }
+void charger_dac_hold(bool hold) {
+    if (hold == dac_hold)
+        return;
+    dac_hold = hold;
+    polled_at = 0; /* the next poll acts on it, not the one a second on */
+}
+bool charger_holding(void) { return by_level ? mp2731_charge_holding() : managed && stopped; }
+bool charger_on_battery(bool supplied, bool vbus) { return charger_holding() || (!supplied && !vbus); }
+bool charger_can_hold(void) { return by_level ? mp2731_charge_can_hold() : managed; }

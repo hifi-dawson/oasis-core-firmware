@@ -23,13 +23,26 @@ if [ ! -f "$OUT/liblvgl.a" ]; then
   done | xargs -P "$(nproc)" -I{} sh -c '{}'
   ar rcs "$OUT/liblvgl.a" "$OUT"/obj/*.o
 fi
-gcc $CFLAGS -o "$OUT/oasis-asan" "$HERE"/src/main.c "$HERE"/src/ui.c "$HERE"/src/model.c "$HERE"/src/menu_art.c "$HERE"/src/lib_demo.c "$HERE"/src/flow.c "$HERE"/src/prefs.c "$HERE"/src/files.c "$HERE"/src/card_layout.c "$HERE"/src/clock_zone.c \
-  "$HERE"/src/display_lease.c "$HERE"/src/device.c "$HERE"/src/touch_pressure.c "$HERE"/src/wireless_demo.c "$HERE"/src/wifi_rest.c "$HERE"/src/loudness.c "$HERE"/src/lib_tools.c "$HERE"/src/same_song.c "$HERE"/src/picks.c "$HERE"/src/last_sync.c "$HERE"/src/ws_json.c "$HERE"/src/settings_map.c "$HERE"/src/settings_words.c "$HERE"/src/settings_find.c "$OUT/liblvgl.a" $(pkg-config --libs freetype2) -lpthread -lm || exit 1
+gcc $CFLAGS -o "$OUT/oasis-asan" "$HERE"/src/main.c "$HERE"/src/ui.c "$HERE"/src/model.c "$HERE"/src/menu_art.c "$HERE"/src/lib_demo.c "$HERE"/src/pinyin.c "$HERE"/src/flow.c "$HERE"/src/prefs.c "$HERE"/src/files.c "$HERE"/src/card_layout.c "$HERE"/src/clock_zone.c \
+  "$HERE"/src/display_lease.c "$HERE"/src/device.c "$HERE"/src/touch_pressure.c "$HERE"/src/wireless_demo.c "$HERE"/src/wifi_rest.c "$HERE"/src/loudness.c "$HERE"/src/lib_tools.c "$HERE"/src/same_song.c "$HERE"/src/picks.c "$HERE"/src/last_sync.c "$HERE"/src/ws_json.c "$HERE"/src/settings_map.c "$HERE"/src/settings_words.c "$HERE"/src/settings_find.c "$SONIX"/src/system/input/kana.c "$OUT/liblvgl.a" $(pkg-config --libs freetype2) -lpthread -lm || exit 1
 cp -r "$HERE/package/fonts" "$HERE/package/art" "$OUT/run/"
-cd "$OUT/run" && OASIS_TEST_ALL_WORDS=1 ASAN_OPTIONS=detect_leaks=0 timeout 300 "$OUT/oasis-asan" --offscreen-test > "$OUT/run.log" 2>&1
+# The longest checks of words, each in every language, size and variation, in processes of their own beside the main test
+# (D506). It says which it left to them, and each says that it ran.
+APART="list-news plurals counts about details tile-names titles notice-edges undo-words queue-line row-names folder-rows statistics"
+for n in $APART; do
+  mkdir -p "$OUT/run-$n" && rm -f "$OUT/run-$n/run.log" && cp -r "$HERE/package/fonts" "$HERE/package/art" "$OUT/run-$n/"
+  (cd "$OUT/run-$n" && OASIS_TEST_ALL_WORDS=1 OASIS_PARITY_ONLY=$n ASAN_OPTIONS=detect_leaks=0 timeout 300 "$OUT/oasis-asan" --offscreen-test > run.log 2>&1) &
+done
+# The limit is for a test that hangs: a whole one takes 300 s, and more on a busy computer (D503).
+cd "$OUT/run" && OASIS_PARITY_APART=${APART// /,} OASIS_TEST_ALL_WORDS=1 ASAN_OPTIONS=detect_leaks=0 timeout 600 "$OUT/oasis-asan" --offscreen-test > "$OUT/run.log" 2>&1
 rc=$?
 grep -A30 "ERROR: AddressSanitizer" "$OUT/run.log" | head -40
 grep -E "OASIS_UI_TEST_OK|OASIS_GESTURES_OK" "$OUT/run.log"
+wait
+for n in $APART; do
+  grep -qx "OASIS_PARITY_APART $n" "$OUT/run.log" && grep -qx "OASIS_PARITY_DONE $n" "$OUT/run-$n/run.log" && grep -q "^OASIS_PARITY_OK" "$OUT/run-$n/run.log" ||
+    { echo "Check $n:"; grep -E "^OASIS_|Assertion|ERROR: Addr" "$OUT/run-$n/run.log" | tail -20; rc=1; }
+done
 # Settings in each language, side by side: nothing cut, past the right edge or under the foot on any page of any player,
 # nor in an "i", plain, with Larger text and with Larger controls (D463).
 for l in en cs de es fr it ja nl pl pt ru zh; do
@@ -354,6 +367,33 @@ if grep -q LIBRARY_HAS_NUMBER_ORDER "$SONIX/src/system/library/library.h"; then
   grep OASIS_NUMBER_ORDER_TEST "$OUT/number-order-test.log"
 else
   echo "number-order-test: skipped, $SONIX does not order numbers as numbers (D412)"
+fi
+# The engine's romaji and kana pad (D514), which build.py takes from vendor/: the same two files.
+cmp -s "$SONIX/src/system/input/kana.c" "$HERE/vendor/src/system/input/kana.c" && cmp -s "$SONIX/src/system/input/kana.h" "$HERE/vendor/src/system/input/kana.h" &&
+  echo "KANA_VENDOR_OK" || { echo "vendor/src/system/input/kana.c or kana.h is not the engine's"; rc=1; }
+# Search finding katakana by hiragana and the other way round (D515): Sonix's own library.c again, its lists, their
+# order and the key that tells two albums apart as they were. Where the checkout has it (the fork's kana-search).
+if grep -q LIBRARY_HAS_KANA_SEARCH "$SONIX/src/system/library/library.h"; then
+  [ -f "$OUT/sqlite3.o" ] || gcc -g -O1 -fsanitize=address,undefined -I "$SONIX" -c "$SONIX/src/system/db/sqlite3_impl.c" -o "$OUT/sqlite3.o"
+  gcc -std=gnu11 -g -O1 -Wall -Wextra -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/kana-search-test.c" \
+    "$SONIX/src/system/library/library.c" "$SONIX/src/system/core/utils.c" "$OUT/sqlite3.o" -lpthread -ldl -lm -o "$OUT/kana-search-test" &&
+    rm -rf "$OUT/kana-search" && mkdir -p "$OUT/kana-search" &&
+    "$OUT/kana-search-test" "$OUT/kana-search" > "$OUT/kana-search-test.log" 2>&1 || { cat "$OUT/kana-search-test.log"; rc=1; }
+  grep OASIS_KANA_SEARCH_TEST "$OUT/kana-search-test.log"
+else
+  echo "kana-search-test: skipped, $SONIX does not match hiragana with katakana (D515)"
+fi
+# Chinese names by their pinyin (D498), the same way, on Sonix's library with Oasis's table of readings: on, off, and
+# switched with a library open, closed and being scanned. Where the checkout has it (the fork's pinyin-order).
+if grep -q LIBRARY_HAS_READINGS "$SONIX/src/system/library/library.h"; then
+  [ -f "$OUT/sqlite3.o" ] || gcc -g -O1 -fsanitize=address,undefined -I "$SONIX" -c "$SONIX/src/system/db/sqlite3_impl.c" -o "$OUT/sqlite3.o"
+  gcc -std=gnu11 -g -O1 -Wall -Wextra -fsanitize=address,undefined -I "$HERE/src" -I "$SONIX" "$HERE/tools/pinyin-order-test.c" "$HERE/src/pinyin.c" \
+    "$SONIX/src/system/library/library.c" "$SONIX/src/system/core/utils.c" "$OUT/sqlite3.o" -lpthread -ldl -lm -o "$OUT/pinyin-order-test" &&
+    rm -rf "$OUT/pinyin-order" && mkdir -p "$OUT/pinyin-order" &&
+    "$OUT/pinyin-order-test" "$OUT/pinyin-order" > "$OUT/pinyin-order-test.log" 2>&1 || { cat "$OUT/pinyin-order-test.log"; rc=1; }
+  grep OASIS_PINYIN_ORDER_TEST "$OUT/pinyin-order-test.log"
+else
+  echo "pinyin-order-test: skipped, $SONIX does not order names by their reading (D498)"
 fi
 # A phone's stream read as bluealsa hands it over, aptX HD's 24 bits each in a 32-bit word (Sonix's btformat.h, D398).
 if [ -f "$SONIX/src/system/bluetooth/btformat.h" ]; then

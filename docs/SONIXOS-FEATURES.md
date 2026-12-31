@@ -25,7 +25,7 @@ Marked "in force" where the setting already applies in Oasis at the value SonixO
 | Log to the card | For testing | Built (D115) |
 | Library settings | Use track artist, split artists, split album artists, split genres, artists not to split, join albums, ignore articles | Built (D116) |
 | Button remapping | What each button does, double clicks, and the Fn button on a press and held | Built (D117); the wheel stays the volume |
-| Keyboard layouts | A choice of layout for the on-screen keyboard | Built (D117), seven; Japanese comes with languages |
+| Keyboard layouts | A choice of layout for the on-screen keyboard | Built (D117), nine: two Japanese ones since D514, by the engine's own romaji and kana rows, without its kanji conversion |
 | Screensaver | Album art or the card's pictures, when the screen wakes | Built (D118) |
 | Choosing a boot logo | From a folder of pictures on the card | Built (D118) |
 | Languages | The same 12 as SonixOS | Built (D119), written by Claude, not yet read by a native speaker |

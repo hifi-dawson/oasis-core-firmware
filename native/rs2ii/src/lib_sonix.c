@@ -6,7 +6,9 @@
  * database under the data directory, and its own thumbnail cache there. The
  * installed player's settings, library and cache are read, never written. */
 #ifdef OASIS_SONIX
+#include "name_holds.h"
 #include "name_order.h"
+#include "pinyin.h"
 #include "lib.h"
 #include "data_root.h"
 #include "device.h"
@@ -920,14 +922,10 @@ static void find_playlists(void) {
     free(found_playlists);
     found_playlists = playlist_name_count > 0 ? malloc((size_t)playlist_name_count * sizeof(int)) : NULL;
     found_count = 0;
-    size_t n = strlen(search_text);
-    for (int i = 0; n && found_playlists && i < playlist_name_count; i++) {
+    for (int i = 0; search_text[0] && found_playlists && i < playlist_name_count; i++) {
         const char *name = playlist_name_list[playlist_view ? playlist_view[i] : i];
-        for (const char *p = name; *p; p++)
-            if (!strncasecmp(p, search_text, n)) {
-                found_playlists[found_count++] = playlist_id(name);
-                break;
-            }
+        if (name_holds(name, search_text)) /* katakana by hiragana too, as the engine finds the rest (D515) */
+            found_playlists[found_count++] = playlist_id(name);
     }
 }
 static void album_order(int order) {
@@ -1492,20 +1490,21 @@ static int system_details(LibDetail *out, int max) {
         uint64_t size = (uint64_t)card.f_blocks * card.f_frsize, left = (uint64_t)card.f_bavail * card.f_frsize;
         sysinfo_format_size(size - left, used, sizeof(used));
         sysinfo_format_size(size, total, sizeof(total));
-        snprintf(text, sizeof(text), "%s of %s used%s", used, total, card.f_flag & ST_RDONLY ? ", read-only" : "");
+        oasis_card_words(text, sizeof(text), used, total, card.f_flag & ST_RDONLY); /* D504 */
         detail(out, &n, max, "Card", text);
     } else
-        detail(out, &n, max, "Card", "No card");
+        detail(out, &n, max, "Card", oasis_words("No card"));
     if (second_unreadable)
         detail(out, &n, max, "Second card slot", oasis_words("Cannot be read"));
     else if (second_root()[0] && !statvfs(second_root(), &other) && other.f_blocks) { /* D411 */
         uint64_t size = (uint64_t)other.f_blocks * other.f_frsize, left = (uint64_t)other.f_bavail * other.f_frsize;
         sysinfo_format_size(size - left, used, sizeof(used));
         sysinfo_format_size(size, total, sizeof(total));
-        snprintf(text, sizeof(text), "%s of %s used%s", used, total, other.f_flag & ST_RDONLY ? ", read-only" : "");
+        oasis_card_words(text, sizeof(text), used, total, other.f_flag & ST_RDONLY);
         detail(out, &n, max, "Second card slot", text);
-    } else if (sysinfo_second_slot(slot, sizeof(slot)))
-        detail(out, &n, max, "Second card slot", slot);
+    } else if (sysinfo_second_slot(slot, sizeof(slot))) /* Sonix's own words, or a size */
+        detail(out, &n, max, "Second card slot",
+               !strcmp(slot, tr("system_slot_empty")) ? oasis_words("Empty") : !strcmp(slot, tr("system_slot_card")) ? oasis_words("A card") : slot);
     return n;
 }
 static int track_details(int track, LibDetail *out, int max) {
@@ -1552,9 +1551,9 @@ static int track_details(int track, LibDetail *out, int max) {
         decoder_close(dec);
     }
     if (lossy && kbps > 0)
-        snprintf(text, sizeof(text), "%s, %d kbps", codec[0] ? codec : "Lossy", kbps);
+        snprintf(text, sizeof(text), "%s, %d kbps", codec[0] ? codec : oasis_words("Lossy"), kbps);
     else if (rate > 0)
-        snprintf(text, sizeof(text), "%s, %d bit, %g kHz, %d channels", codec[0] ? codec : "Lossless", bits > 0 ? bits : 16, rate / 1000.0, channels);
+        oasis_format_words(text, sizeof(text), codec, bits > 0 ? bits : 16, rate / 1000.0, channels); /* D503 */
     else
         text[0] = 0;
     detail(out, &n, max, "Format", text);
@@ -1568,11 +1567,11 @@ static int track_details(int track, LibDetail *out, int max) {
         detail(out, &n, max, "Length", text);
     }
     if (tags.has_track_gain) {
-        snprintf(text, sizeof(text), "%+.2f dB, peak %.3f", tags.track_gain_db, tags.track_peak);
+        oasis_gain_words(text, sizeof(text), tags.track_gain_db, tags.track_peak);
         detail(out, &n, max, "Track gain", text);
     }
     if (tags.has_album_gain) {
-        snprintf(text, sizeof(text), "%+.2f dB, peak %.3f", tags.album_gain_db, tags.album_peak);
+        oasis_gain_words(text, sizeof(text), tags.album_gain_db, tags.album_peak);
         detail(out, &n, max, "Album gain", text);
     }
     /* What Oasis measured, where it is what playback uses: for what the tags lack, or in place of them
@@ -1580,11 +1579,11 @@ static int track_details(int track, LibDetail *out, int max) {
     RgFigures measured;
     if (rg_figures(file, &measured) && !measured.written) {
         if (measured.over || !tags.has_track_gain) {
-            snprintf(text, sizeof(text), "%+.2f dB, peak %.3f", measured.tg, measured.tp);
+            oasis_gain_words(text, sizeof(text), measured.tg, measured.tp);
             detail(out, &n, max, "Measured track gain", text);
         }
         if (measured.album && (measured.over || !tags.has_album_gain)) {
-            snprintf(text, sizeof(text), "%+.2f dB, peak %.3f", measured.ag, measured.ap);
+            oasis_gain_words(text, sizeof(text), measured.ag, measured.ap);
             detail(out, &n, max, "Measured album gain", text);
         }
     }
@@ -2166,8 +2165,10 @@ static int artist_of(Item i) {
 static void album_details(int album, bool genre, char *out, size_t size) {
     Row *r = row(&albums_table, album);
     int n = count(LIST_ALBUM_TRACKS, album);
+    char songs[64]; /* in the reader's language (D500) */
+    snprintf(songs, sizeof(songs), oasis_words(n == 1 ? "1 track" : "%d tracks"), n);
     if (!r || !album_path(album)) {
-        snprintf(out, size, "%d track%s", n, n == 1 ? "" : "s");
+        snprintf(out, size, "%s", songs);
         return;
     }
     /* The year the Albums list sorts it by (the latest its tracks carry) and
@@ -2188,7 +2189,7 @@ static void album_details(int album, bool genre, char *out, size_t size) {
         snprintf(first, sizeof(first), "%d\n", info.year);
     else if (info.genre[0])
         snprintf(first, sizeof(first), "%.40s\n", info.genre);
-    snprintf(out, size, "%s%d track%s / %s", first, n, n == 1 ? "" : "s", ext[0] ? ext : "audio");
+    snprintf(out, size, "%s%s / %s", first, songs, ext[0] ? ext : "audio");
 }
 /* The discs and numbers of the last album asked about, in its list's order:
  * one query an album page, not one a row. */
@@ -2424,6 +2425,22 @@ static void playlist_done(void *user) {
         playlist_touched(job->name, false);
     add_job_free(job);
 }
+/* What was done with a playlist, handed to the screen, which says it in its own language (D501). */
+static void list_news_tell(void *user) {
+    oasis_list_news(user);
+    free(user);
+}
+static void list_news(int what, int count, int other, const char *name) {
+    LibListNews *news = calloc(1, sizeof(*news));
+    if (!news)
+        return;
+    news->what = what;
+    news->count = count;
+    news->other = other;
+    snprintf(news->name, sizeof(news->name), "%s", name);
+    if (!gui_post(list_news_tell, news))
+        free(news);
+}
 static void add_waits(void *user) {
     AddJob **last = &asks;
     while (*last)
@@ -2457,14 +2474,7 @@ static void *add_worker(void *arg) {
     }
     int added = add_tracks(job->name, job->paths, job->count, true);
     job->added = added;
-    char text[120];
-    if (added == 1)
-        snprintf(text, sizeof(text), "Added 1 track to %s", job->name);
-    else if (added)
-        snprintf(text, sizeof(text), "Added %d tracks to %s", added, job->name);
-    else
-        snprintf(text, sizeof(text), "Already in %s", job->name);
-    gui_notify_popup(text);
+    list_news(LIST_NEWS_ADDED, added, 0, job->name);
     gui_post(playlist_done, job);
     return NULL;
 }
@@ -3891,9 +3901,35 @@ static void boot_logo_clear(bool dark) {
     config_save();
     bootlogo_follow(dark, 0);
 }
+/* Chinese names by their pinyin (D498): as the listener switched it; until then on while Oasis is in Chinese. The
+ * language is Oasis's own setting, read after the library is open, so what it last was is kept here beside the switch. */
+static bool pinyin_wanted(void) {
+    long chosen = config_get_int("library", "pinyin_order", -1);
+    return chosen >= 0 ? chosen != 0 : config_get_int("library", "pinyin_language", 0) != 0;
+}
+static void own_lists_order(void);
+/* The library's lists, its stored keys and the names Oasis sorts itself, all at once: no scan is needed. */
+static void pinyin_use(void) {
+    static bool used;
+    bool on = pinyin_wanted();
+    pinyin_names(on);
+    library_set_readings(on ? pinyin_reading : NULL, PINYIN_TABLE);
+    if (on != used)
+        own_lists_order();
+    used = on;
+}
+static void names_language(bool chinese) {
+    if ((config_get_int("library", "pinyin_language", 0) != 0) != chinese) {
+        config_set_int("library", "pinyin_language", chinese);
+        config_save();
+    }
+    pinyin_use();
+}
 /* How the library is filed (D116). The re-filing is a run of its own, after a change. */
 static bool organize_get(int what) {
     switch (what) {
+    case LIB_ORG_PINYIN:
+        return pinyin_wanted();
     case LIB_ORG_SPLIT_ARTISTS:
         return library_split_artists();
     case LIB_ORG_SPLIT_ALBUM_ARTISTS:
@@ -3931,6 +3967,11 @@ static void organize_set(int what, bool on) {
         config_set_int("player", "skip_articles", on ? 1 : 0);
         config_save();
         library_set_skip_articles(on);
+        break;
+    case LIB_ORG_PINYIN:
+        config_set_int("library", "pinyin_order", on);
+        config_save();
+        pinyin_use();
         break;
     default:
         break;
@@ -5078,7 +5119,6 @@ static void *m3u_worker(void *arg) {
         m3u_head = (m3u_head + 1) % M3U_JOBS;
         pthread_mutex_unlock(&m3u_job_lock);
         bool changed = false;
-        char text[160] = "";
         if (op == M3U_CHANGED)
             m3u_changed(&m3u, a);
         else if (op == M3U_RENAMED)
@@ -5090,22 +5130,21 @@ static void *m3u_worker(void *arg) {
             printf("OASIS_M3U looked: written=%d read_in=%d removed=%d\n", l.written, l.imported, l.removed);
             changed = l.imported || l.removed;
             if (changed)
-                snprintf(text, sizeof(text), "Playlists from the card: %d read in, %d removed", l.imported, l.removed);
+                list_news(LIST_NEWS_LOOKED, l.imported, l.removed, "");
         } else if (op == M3U_WRITE_ALL)
             m3u_write_all(&m3u);
-        else if (op == M3U_EXPORT) {
-            int n = m3u_write_all(&m3u);
-            snprintf(text, sizeof(text), n == 1 ? "1 playlist saved to the Playlist folder" : "%d playlists saved to the Playlist folder", n);
-        } else if (op == M3U_IMPORT) {
+        else if (op == M3U_EXPORT)
+            list_news(LIST_NEWS_SAVED, m3u_write_all(&m3u), 0, "");
+        else if (op == M3U_IMPORT) {
             char name[M3U_NAME];
             int found = 0, total = 0;
             if (m3u_read_in(a, name, sizeof(name), &found, &total)) {
-                snprintf(text, sizeof(text), "%.60s: %d of %d tracks found", name, found, total);
+                list_news(LIST_NEWS_FOUND, found, total, name);
                 if (m3u_on)
                     m3u_changed(&m3u, name);
                 changed = true;
             } else
-                snprintf(text, sizeof(text), "That playlist couldn't be read");
+                list_news(LIST_NEWS_UNREAD, 0, 0, "");
         } else if (op == M3U_IMPORT_MANY) {
             /* The ticked files (D356), each replacing the playlist of its name, as one alone does; told once. Of two
              * that give one playlist only the one changed last is read (D368): the other undid it, or was undone. */
@@ -5167,8 +5206,6 @@ static void *m3u_worker(void *arg) {
             printf("OASIS_M3U cleared: %d playlists, their files left\n", gone);
             changed = true;
         }
-        if (text[0])
-            gui_notify_popup(text);
         if (changed)
             gui_post(m3u_after, NULL);
     }
@@ -5972,6 +6009,16 @@ static void podcast_load(void) {
     qsort(episodes_latest.ids, (size_t)episodes_latest.count, sizeof(int), newest_first);
     for (int i = 0; i < shows_sorted.count; i++)
         show_sort(&show_episodes[shows_sorted.ids[i]]);
+}
+/* The books' lists and the podcasts', which are not the library's, in the order there is now (D498). */
+static void own_lists_order(void) {
+    books_serial++;
+    book_names_count[0] = book_names_count[1] = -1;
+    if (shows_sorted.count)
+        qsort(shows_sorted.ids, (size_t)shows_sorted.count, sizeof(int), show_order);
+    for (int i = 0; i < shows_sorted.count; i++)
+        if (shows_sorted.ids[i] < show_episodes_cap)
+            show_sort(&show_episodes[shows_sorted.ids[i]]);
 }
 static int podcast_list(ListKind kind, int owner, int **ids) {
     IdList *l = &episodes_latest;
@@ -7604,6 +7651,7 @@ static bool open_library(const char *card_root, const char *data_dir) {
     playlists_init(card_root);
     playlist_set_card_root(card_root);
     library_set_skip_articles(config_get_int("player", "skip_articles", 1) != 0);
+    pinyin_use(); /* before it is opened, or its keys would be written over at each start */
     /* The library: Oasis's own. Taken from Sonix's when it has none, which saves a first scan, and
      * never after: a run of SonixOS must not replace what Oasis has (D111), alone or as a guest (D245).
      * A guest used to take Sonix's when it was newer, so a rescan in Sonix reached it; on a card new to
@@ -9102,6 +9150,73 @@ bool lib_sonix_shuffle_selftest(void) {
     return true;
 #endif
 }
+/* Sort by pinyin (D498), on the PC's made-up card with Chinese songs on it (OASIS_CARD_CHINESE in tools/pc-timing): the
+ * backend check with OASIS_CHECK_PINYIN set. Whether it is on as the language and the switch go, and All songs in order
+ * at once each time, from the list itself: how many of the Chinese names stand before the last of the Latin ones. */
+static int chinese_among(int *chinese) {
+    int n = count(LIST_TRACKS, -1), among = 0, waiting = 0;
+    *chinese = 0;
+    for (int i = 0; i < n; i++) {
+        const char *name = title((Item){ITEM_TRACK, at(LIST_TRACKS, -1, i)});
+        if ((unsigned char)name[0] >= 0xE4 && (unsigned char)name[0] <= 0xE9)
+            waiting++, ++*chinese;
+        else
+            among += waiting, waiting = 0;
+    }
+    return among;
+}
+bool lib_sonix_pinyin_selftest(void) {
+    static const struct {
+        const char *what;
+        int language, turned; /* told, and switched; -1 for not */
+        bool on;
+    } STEPS[] = {{"in English at first", 0, -1, false},      {"in Chinese", 1, -1, true},
+                 {"in English again", 0, -1, false},         {"switched on in English", -1, 1, true},
+                 {"on whatever the language", 1, -1, true},  {"switched off in Chinese", -1, 0, false},
+                 {"off whatever the language", 0, -1, false}, {"off in Chinese too", 1, -1, false}};
+    int failed = 0;
+    if (config_get_int("library", "pinyin_order", -1) >= 0) {
+        puts("OASIS_PINYIN skipped: switched on this card already");
+        return true;
+    }
+    int shows_kept = shows_sorted.count, latin = show_id("Zz check"), read = show_id("\xE5\x91\xA8 check"); /* two shows for it, taken out after */
+    id_add(&shows_sorted, latin);
+    id_add(&shows_sorted, read);
+    for (size_t i = 0; i < sizeof(STEPS) / sizeof(STEPS[0]); i++) {
+        uint64_t t0 = perf_now();
+        unsigned books_before = books_serial;
+        bool was_on = organize_get(LIB_ORG_PINYIN);
+        if (STEPS[i].language >= 0)
+            names_language(STEPS[i].language);
+        if (STEPS[i].turned >= 0)
+            organize_set(LIB_ORG_PINYIN, STEPS[i].turned);
+        uint64_t t1 = perf_now();
+        at(LIST_TRACKS, -1, count(LIST_TRACKS, -1) / 2);
+        uint64_t t2 = perf_now();
+        int chinese, among = chinese_among(&chinese);
+        bool ok = organize_get(LIB_ORG_PINYIN) == STEPS[i].on && chinese > 20 && (STEPS[i].on ? among > chinese * 3 / 4 : !among) &&
+                  (letter("\xE5\x91\xA8") == 'Z') == STEPS[i].on && (name_order("\xE5\x91\xA8", "Zz") < 0) == STEPS[i].on;
+        /* The lists Oasis keeps in order itself: shows sorted again, the books' lists to be read again; and only then. */
+        int latin_at = -1, read_at = -1;
+        for (int k = 0; k < shows_sorted.count; k++) {
+            latin_at = shows_sorted.ids[k] == latin ? k : latin_at;
+            read_at = shows_sorted.ids[k] == read ? k : read_at;
+        }
+        bool own = (read_at < latin_at) == STEPS[i].on && (books_serial != books_before) == (was_on != STEPS[i].on);
+        if (!own)
+            printf("OASIS_PINYIN FAIL %s: podcasts at %d and %d, books %s\n", STEPS[i].what, read_at, latin_at, books_serial != books_before ? "read again" : "as they were");
+        ok = ok && own;
+        printf("OASIS_PINYIN %s %s: %d of %d Chinese songs among the Latin ones; switched in %u us, the list there in %u us more\n",
+               ok ? "ok  " : "FAIL", STEPS[i].what, among, chinese, (unsigned)(t1 - t0), (unsigned)(t2 - t1));
+        failed += !ok;
+    }
+    for (int k = shows_sorted.count - 1; k >= 0; k--)
+        if (shows_sorted.ids[k] == latin || shows_sorted.ids[k] == read)
+            memmove(shows_sorted.ids + k, shows_sorted.ids + k + 1, sizeof(int) * (size_t)(--shows_sorted.count - k));
+    if (shows_sorted.count != shows_kept)
+        failed++;
+    return !failed;
+}
 /* Where Play next and Add to queue put things in Sonix's own queue (D422), on the PC's made-up card alone: the backend
  * check with OASIS_CHECK_QUEUE set. The offscreen test asks the demo library's queue, which is not this one. */
 static bool queue_is(int from, int album) { /* the album's tracks, in order, from this place in the queue */
@@ -9493,6 +9608,7 @@ const LibBackend lib_sonix = {
     .boot_logo_clear = boot_logo_clear,
     .organize_get = organize_get,
     .organize_set = organize_set,
+    .names_language = names_language,
     .separators = separators,
     .separators_set = separators_set,
     .unsplit_list = unsplit_list,

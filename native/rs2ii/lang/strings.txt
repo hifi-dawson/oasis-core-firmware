@@ -2041,3 +2041,41 @@ Sends the sound out of the 3.5 mm jack as coaxial S/PDIF, for an amplifier or DA
 Headphones are silent in both jacks while it is on, and the volume doesn't change it.
 DSD needs a DAC that takes DoP, or DSD output set to PCM.
 coaxial coax spdif amplifier
+Sort by pinyin
+Percent in the icon
+CHINESE NAMES
+Chinese names
+周杰伦 is filed under Z
+Puts Chinese names among the others by their pinyin, at once and in Files too.
+On by itself while Oasis Core is in Chinese, until you switch it.
+A character read in more than one way goes by its commonest reading.
+chinese mandarin hanzi alphabetical order
+1 album
+%d albums
+Added 1 track to %s
+Added %d tracks to %s
+Already in %s
+Playlists from the card: %d read in, %d removed
+1 playlist saved to the Playlist folder
+%d playlists saved to the Playlist folder
+%s: %d of %d tracks found
+That playlist couldn't be read
+1 artist
+1 playlist
+%d queued
+1 album · 1 track
+1 album · %d tracks
+1-bit
+1 channel
+%d channels
+Lossless
+%+.2f dB, peak %.3f
+%s of %s used
+%s of %s used, read-only
+No card
+Empty
+A card
+Charge in DAC mode
+Off: plays on its own battery
+Off: takes almost nothing from the phone or computer, and plays on its own battery.
+battery phone drain power

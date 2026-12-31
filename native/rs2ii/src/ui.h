@@ -105,6 +105,7 @@ extern int oasis_standby_seconds;
  * light, and Sonix's own settings to begin from, in a session. */
 extern bool oasis_charge_controls, oasis_led_control, oasis_charge_limit_only, oasis_charge_slow_driver;
 extern bool oasis_charge_limit_default, oasis_charge_slow_default;
+extern bool oasis_dac_charge_control; /* D513 */
 extern int oasis_led_default;
 /* The backlight, when a session has one to drive: a percentage, -1 unknown. */
 extern int (*oasis_brightness_get)(void);

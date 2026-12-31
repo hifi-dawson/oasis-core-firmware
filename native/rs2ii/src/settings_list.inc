@@ -19,6 +19,7 @@ typedef struct {
     bool light;       /* oasis_led_control: status_light_drivable() */
     bool remote;      /* PLAY_REMOTE at 0 or more: Sonix's headset_supported() (D390) */
     bool dre;         /* PLAY_DRE at 0 or more: the converter's DRE (D170, D236); lib_demo.c says it from the converter */
+    bool dac_charge;  /* oasis_dac_charge_control: a DAC mode, and a charger the session sets, charger_can_hold() (D513) */
 } SlPlayer;
 /* Read at 0.9.0-beta.22: docs/ as the tag has it; Sonix, the fork's sonix-player at its pin, 947b232; "the image", what
  * the player's own beta.22 image holds, read from the images the release was made of. A service is there where its
@@ -33,7 +34,8 @@ static const SlPlayer SL_PLAYERS[] = {
      false, false,          /* not the MP2731's: Sonix sysinfo.c:65 */
      true,                  /* the SGM31324: D279, leds_sgm31324_add.ko in the image */
      true,                  /* sa_earpods_adc.ko in the image: D390, docs/AP80-PORT.md:25 */
-     false},                /* Darwin has no DRE: Sonix src/system/audio/alsa-controls.c:158 and 692 */
+     false,                 /* Darwin has no DRE: Sonix src/system/audio/alsa-controls.c:158 and 692 */
+     true},                 /* the AXP2101, which charger.c sets: device.c's charge_wall_ma, D464 */
     {"r1", "R1",
      &demo_as_r1, 0,        /* the CS43131: docs/PLAYERS.md:138 */
      true,                  /* Broadcom Wi-Fi and Bluetooth: docs/PLAYERS.md:140 */
@@ -42,7 +44,8 @@ static const SlPlayer SL_PLAYERS[] = {
      false, false,
      true,                  /* red and blue PWM LEDs: docs/PLAYERS.md:143, D279 */
      true,                  /* sa_earpods_adc.ko in the image; read over ADB: docs/TEST-HISTORY.md:413 */
-     true},                 /* the CS43131's DRE: D170, docs/PLAYERS.md:138 */
+     true,                  /* the CS43131's DRE: D170, docs/PLAYERS.md:138 */
+     true},                 /* the AXP2101, which charger.c sets: device.c's charge_wall_ma, D464 */
     {"r3proii", "R3 Pro II",
      &demo_as_r3p2, 0,      /* two CS43198: docs/PLAYERS.md:178, D236 */
      true,                  /* Broadcom Wi-Fi and Bluetooth: docs/PLAYERS.md:180 */
@@ -52,7 +55,8 @@ static const SlPlayer SL_PLAYERS[] = {
      true, true,            /* the limit alone (D238), and its charge current written (D243) */
      true,                  /* leds_sgm31324_add.ko in the image; read over ADB: docs/TEST-HISTORY.md:632 */
      true,                  /* sa_earpods_adc.ko in the image; read over ADB: docs/TEST-HISTORY.md:632 */
-     true},                 /* the CS43198's DRE_EN: D236, docs/parity/firmware.md:184 */
+     true,                  /* the CS43198's DRE_EN: D236, docs/parity/firmware.md:184 */
+     true},                 /* the MP2731, whose limit mp2731_charge.c holds once the guardian has its 2 A back: D467 */
     {"ap80", "AP80 Pro Max",
      &demo_as_ap80, 0,      /* the ES9219C: docs/PLAYERS.md:232, D180 */
      true,                  /* Cypress CYW43438: docs/PLAYERS.md:234 */
@@ -62,7 +66,8 @@ static const SlPlayer SL_PLAYERS[] = {
      false, false,
      true,                  /* leds_sgm31324_add.ko in the image; on the unit: docs/AP80-PORT.md:32 and :80 */
      true,                  /* sa_earpods_adc.ko in the image; on the unit: docs/AP80-PORT.md:25 and :76 */
-     false},                /* no DRE in its driver: D180, docs/PLAYERS.md:232 */
+     false,                 /* no DRE in its driver: D180, docs/PLAYERS.md:232 */
+     true},                 /* the AXP2101, which charger.c sets: device.c's charge_wall_ma, D464 */
     {"m1plus", "M1 Plus",
      &demo_as_m1plus, 3,    /* the ES9069Q: docs/PLAYERS.md:325, D208 */
      true,                  /* Realtek RTL8733BS: docs/PLAYERS.md:327 */
@@ -72,7 +77,8 @@ static const SlPlayer SL_PLAYERS[] = {
      false, false,
      true,                  /* the KTD2026, led_ktd2026.ko in the image: D305 */
      false,                 /* no sa_earpods_adc.ko in the image: Sonix M1PLUS.md:152 */
-     false},                /* no DRE in Shanling's driver: D208, docs/parity/firmware.md:184 */
+     false,                 /* no DRE in Shanling's driver: D208, docs/parity/firmware.md:184 */
+     false},                /* no DAC mode: D226 */
 };
 #define SL_PLAYER_COUNT ((int)(sizeof(SL_PLAYERS) / sizeof(SL_PLAYERS[0])))
 static const SlPlayer *sl_player;
@@ -128,6 +134,7 @@ bool oasis_settings_player(const char *key) {
             oasis_charge_limit_only = sl_player->limit_only;
             oasis_charge_slow_driver = sl_player->slow_driver;
             oasis_led_control = sl_player->light;
+            oasis_dac_charge_control = sl_player->dac_charge;
             if (sl_player->converter)
                 *sl_player->converter = true;
             sl_new_setup();

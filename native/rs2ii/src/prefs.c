@@ -122,6 +122,7 @@ int prefs_write(const Model *m, char *out, size_t size) {
                  {"queue_numbers", m->queue_numbers},     {"track_lengths", m->track_lengths},
                  {"dark_lock", m->dark_lock},
                  {"charge_limit", m->charge_limit},   {"charge_slow", m->charge_slow},
+                 {"dac_charge", m->dac_charge},
                  {"scan_auto", m->scan_auto},         {"scan_retagged", m->scan_retagged},
                  {"wifi_sync", m->wifi_sync},         {"music_chosen", m->music_chosen}};
     for (size_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++)
@@ -245,6 +246,7 @@ static void read_line(Model *m, char *line, bool *pins_cleared) {
                  : !strcmp(name, "dark_lock")      ? &m->dark_lock
                  : !strcmp(name, "charge_limit")   ? &m->charge_limit
                  : !strcmp(name, "charge_slow")    ? &m->charge_slow
+                 : !strcmp(name, "dac_charge")     ? &m->dac_charge
                  : !strcmp(name, "scan_auto")      ? &m->scan_auto
                  : !strcmp(name, "scan_retagged")  ? &m->scan_retagged
                  : !strcmp(name, "wifi_sync")      ? &m->wifi_sync

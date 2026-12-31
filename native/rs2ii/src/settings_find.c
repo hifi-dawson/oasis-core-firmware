@@ -171,6 +171,8 @@ static void library_rows(List *l, const SetFacts *f) {
     under(l, W("ALBUMS"), W("Albums"));
     own(l, true, "join-albums", W("Join albums"), NULL);
     own(l, true, "articles", W("Ignore articles"), NULL);
+    under(l, W("CHINESE NAMES"), W("Chinese names"));
+    own(l, true, "pinyin", W("Sort by pinyin"), NULL);
 }
 static void appearance_rows(List *l, const SetFacts *f) {
     on(l, FIND_DISPLAY);
@@ -320,6 +322,9 @@ static void connection_rows(List *l, const SetFacts *f) {
     on(l, FIND_DLNA);
     under(l, W("DLNA"), W("DLNA"));
     own(l, f->dlna, "dlna-on", W("DLNA"), NULL);
+    on(l, FIND_USB_DAC);
+    under(l, "", W("USB DAC")); /* under the page's button, and no heading: GAIN, above that, is not its */
+    own(l, f->dac_mode && f->dac_charge, "dac-charge", W("Charge in DAC mode"), NULL); /* D513 */
 }
 static void system_rows(List *l, const SetFacts *f) {
     on(l, FIND_POWER);
@@ -430,6 +435,7 @@ int set_also(const char *key, const SetFacts *f, const char **out, int max) {
         {"balance", W("left right")},
         {"lineout", W("amplifier amp dock")},
         {"digital-out", W("coaxial coax spdif amplifier")},
+        {"pinyin", W("chinese mandarin hanzi alphabetical order")},
         {"rg", W("replaygain normalize loudness pre-amp")},
         {"crossfade", W("fade mix")},
         {"library-folders", W("card location directory")},
@@ -448,6 +454,7 @@ int set_also(const char *key, const SetFacts *f, const char **out, int max) {
         {"usb-transfer", W("drive card reader copy mass storage")},
         {"same-song", W("duplicate twice already there single other album")},
         {"usb-dac", W("sound card external dongle")},
+        {"dac-charge", W("battery phone drain power")},
         {"power", W("charge battery standby auto off led light")},
         {"check-card", W("repair fsck errors")},
         {"format-card", W("erase exfat fat32")},
@@ -539,12 +546,75 @@ static uint32_t folded(uint32_t c, uint32_t *second) {
         return 0x435;
     if (c == 0x439) /* й, as и: the accents off, and the capital's the same */
         return 0x438;
+    if ((c >= 0x30A1 && c <= 0x30F6) || c == 0x30FD || c == 0x30FE) /* katakana as the hiragana it sounds like (D514) */
+        return c - 0x60;
     if ((c >= 0x400 && c <= 0x52F) || (c >= 0x3041 && c <= 0x30FE && c != 0x30FB) || c == 0x3005 || (c >= 0x3400 && c <= 0x9FFF) ||
         (c >= 0x370 && c <= 0x3FF))
         return c;
     return 0;
 }
 static bool unspaced(uint32_t c) { return c >= 0x3005; }
+/* Kana as the romaji the sounds are written in (settings_sounds.inc), so that a name in kanji is found by its reading
+ * typed on a Japanese keyboard (D514): Hepburn, n for ん whatever follows, a doubled letter after っ, and nothing for the
+ * long mark. What is not kana is copied as it is. False when there was no kana. */
+static bool kana_romaji(const char *typed, char *out, size_t size) {
+    /* ぁ to ゖ, U+3041 to U+3096. A capital is a small one, which joins what is before it; T is っ. */
+    static const char *const KANA[] = {"A",  "a",  "I",  "i",  "U",  "u",  "E",   "e",  "O",  "o",  "ka", "ga", "ki",  "gi",  "ku", "gu", "ke", "ge",
+                                       "ko", "go", "sa", "za", "shi", "ji", "su", "zu", "se", "ze", "so", "zo", "ta",  "da",  "chi", "ji", "T",  "tsu",
+                                       "zu", "te", "de", "to", "do", "na", "ni",  "nu", "ne", "no", "ha", "ba", "pa",  "hi",  "bi", "pi", "fu", "bu",
+                                       "pu", "he", "be", "pe", "ho", "bo", "po",  "ma", "mi", "mu", "me", "mo", "YA",  "ya",  "YU", "yu", "YO", "yo",
+                                       "ra", "ri", "ru", "re", "ro", "wa", "wa",  "i",  "e",  "wo", "n",  "vu", "ka",  "ke"};
+    size_t n = 0;
+    int syllable = -1; /* where the kana before this one began in out, if a kana it was */
+    bool any = false, doubled = false;
+    while (*typed && n + 8 < size) {
+        const char *from = typed;
+        uint32_t c = next_char(&typed);
+        if (c >= 0x30A1 && c <= 0x30F6)
+            c -= 0x60;
+        if (c == 0x30FC) { /* the long mark */
+            any = true;
+            syllable = -1;
+            continue;
+        }
+        if (c < 0x3041 || c > 0x3096) {
+            memcpy(out + n, from, (size_t)(typed - from));
+            n += (size_t)(typed - from);
+            syllable = -1;
+            doubled = false;
+            continue;
+        }
+        const char *k = KANA[c - 0x3041];
+        any = true;
+        if (k[0] == 'T') {
+            doubled = true;
+            syllable = -1;
+        } else if (k[0] >= 'A' && k[0] <= 'Z') { /* ゃ ゅ ょ and ぁ ぃ ぅ ぇ ぉ */
+            bool y = k[1] != 0;
+            char vowel = (char)((y ? k[1] : k[0]) + 32);
+            if (syllable >= 0 && n > (size_t)syllable && strchr("aiueo", out[n - 1])) {
+                char last = out[--n];
+                size_t had = n - (size_t)syllable; /* the consonants left: sh, ch and j take the vowel alone */
+                bool soft = had && (out[n - 1] == 'j' || (had >= 2 && out[n - 1] == 'h' && (out[n - 2] == 's' || out[n - 2] == 'c')));
+                if (y && !soft)
+                    out[n++] = 'y';
+                else if (!y && !had && last == 'u') /* うぃ is wi */
+                    out[n++] = 'w';
+            } else if (y)
+                out[n++] = 'y';
+            out[n++] = vowel;
+        } else {
+            syllable = (int)n;
+            if (doubled && !strchr("aiueo", k[0]))
+                out[n++] = k[0];
+            doubled = false;
+            memcpy(out + n, k, strlen(k));
+            n += strlen(k);
+        }
+    }
+    out[n] = 0;
+    return any;
+}
 static void respell(Folded *t, const char *from, const char *to) {
     int n = (int)strlen(from), m = (int)strlen(to);
     for (int i = 0; i + n <= t->n; i++) {
@@ -693,19 +763,31 @@ int find_settings(const Findable *all, int n, const char *typed, FindWords words
     fold(&t, typed);
     if (!t.n)
         return 0;
-    Search s = {.all = all, .n = n, .words = words, .typed = &t};
-    for (int small = 0; small < 2 && !s.count; small++) /* a name that is only such words is found by them */
-        for (int i = 0, end; i < t.n; i = end) {
-            for (end = i + 1; end < t.n && (!t.start[end] || (unspaced(t.c[end]) && unspaced(t.c[end - 1]))); end++)
-                ;
-            if (s.count < TYPED_WORDS && (small || !small_word(t.c + i, end - i)))
-                s.from[s.count] = i, s.length[s.count++] = end - i;
-        }
     signed char ranks[FIND_MAX * 2];
     if (n > (int)sizeof(ranks))
         n = (int)sizeof(ranks);
-    for (int i = 0; i < n; i++)
-        ranks[i] = (signed char)rank(&s, &all[i]);
+    /* As typed, and with its kana as romaji: the sounds of the names in kanji are written so (D514). */
+    char sounded[FOLDED];
+    Folded r;
+    bool kana = kana_romaji(typed, sounded, sizeof(sounded));
+    if (kana)
+        fold(&r, sounded);
+    for (int way = 0; way < (kana && r.n ? 2 : 1); way++) {
+        const Folded *as = way ? &r : &t;
+        Search s = {.all = all, .n = n, .words = words, .typed = as};
+        for (int small = 0; small < 2 && !s.count; small++) /* a name that is only such words is found by them */
+            for (int i = 0, end; i < as->n; i = end) {
+                for (end = i + 1; end < as->n && (!as->start[end] || (unspaced(as->c[end]) && unspaced(as->c[end - 1]))); end++)
+                    ;
+                if (s.count < TYPED_WORDS && (small || !small_word(as->c + i, end - i)))
+                    s.from[s.count] = i, s.length[s.count++] = end - i;
+            }
+        for (int i = 0; i < n; i++) {
+            int found = rank(&s, &all[i]);
+            if (!way || (found >= 0 && (ranks[i] < 0 || found < ranks[i])))
+                ranks[i] = (signed char)found;
+        }
+    }
     /* A page and a setting on it of the same name (Wi-Fi, its switch) are found once, by the page. */
     for (int i = 0; i < n; i++)
         for (int k = 0; k < n && ranks[i] >= 0; k++)

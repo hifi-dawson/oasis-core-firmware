@@ -50,6 +50,7 @@ void model_init(Model *m) {
     m->double_button = BTN_NONE;
     m->double_action = FN_NONE;
     m->keyboard = 0;
+    m->dac_charge = true; /* D513: as the stock firmware starts, and as Oasis always did */
     m->preview_brightness = 50;
     m->next_key = 1;
     int home[] = {NAV_MUSIC,  NAV_PLAYLISTS,      NAV_ALBUMS,  NAV_ARTISTS,

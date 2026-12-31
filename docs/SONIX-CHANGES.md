@@ -2,7 +2,7 @@
 
 `sonix-player/` and `sonix-packer/` are [Sonix Player](https://github.com/Tartarus6/sonix-player), by M4ttiA and contributors, under the GNU General Public License, version 3. Each starts from the upstream commit named below and was changed for the players Oasis Core runs on and for Oasis Core. These are the files changed, with lines added and taken out.
 
-## `sonix-player/`, as of `a5e4a61`, last changed 2026-12-29
+## `sonix-player/`, as of `8b500d8`, last changed 2026-12-30
 
 From upstream `3f72a85` (2026-10-26).
 
@@ -223,8 +223,8 @@ From upstream `3f72a85` (2026-10-26).
 | 12 | 9 | `sonix-player/src/system/input/keymap.c` |
 | 19 | 0 | `sonix-player/src/system/input/keymap.h` |
 | 1 | 1 | `sonix-player/src/system/library/folderorder.c` |
-| 683 | 98 | `sonix-player/src/system/library/library.c` |
-| 55 | 2 | `sonix-player/src/system/library/library.h` |
+| 869 | 120 | `sonix-player/src/system/library/library.c` |
+| 74 | 2 | `sonix-player/src/system/library/library.h` |
 | 19 | 3 | `sonix-player/src/system/library/playlists.c` |
 | 5 | 0 | `sonix-player/src/system/library/playlists.h` |
 | 3 | 3 | `sonix-player/src/system/net/mdns.c` |

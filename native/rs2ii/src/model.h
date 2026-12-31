@@ -108,12 +108,13 @@ typedef struct {
     int track;
     unsigned key;
 } Entry;
-enum { BATTERY_ICON_PERCENT, BATTERY_ICON, BATTERY_PERCENT, BATTERY_HIDDEN, BATTERY_VIEWS };
+enum { BATTERY_ICON_PERCENT, BATTERY_ICON, BATTERY_PERCENT, BATTERY_HIDDEN,
+       BATTERY_INSIDE /* the percent in the icon (D499); last, as settings keep these numbers */, BATTERY_VIEWS };
 enum { MENU_FROSTED, MENU_SEE_THROUGH, MENU_SOLID, MENU_LOOKS }; /* behind the menu with the wall's album large (D123) */
 /* BTN_NONE, 3, is no button: the double click off, the number the settings have always written for it,
  * so the volume buttons (the R1's, remappable like the rest) come after it. */
 enum { BTN_PREV, BTN_PLAY, BTN_NEXT, BTN_NONE, BTN_VOL_UP, BTN_VOL_DOWN, BTN_COUNT };
-#define KEYBOARD_LAYOUTS 7
+#define KEYBOARD_LAYOUTS 9
 typedef struct {
     bool home_player, bottom_player, detailed, flow_all, flow_artist, day, playing;
     bool flow_immersive; /* Cover Flow with the covers alone: no names, no letter or decade (D192) */
@@ -174,6 +175,7 @@ typedef struct {
     int dark_lock_buttons; /* LOCK_*: which */
     bool charge_limit;   /* the charge ends at about 80 %: the PMIC's 4.20 V cap (D54) */
     bool charge_slow;    /* charged at 500 mA */
+    bool dac_charge;     /* the battery charges while the player is a USB DAC, as it starts (D513) */
     int led_mode;        /* LED_* */
     int auto_off_minutes; /* left alone and silent, then off; 0 never (D114) */
     bool scan_auto;      /* a session starts by looking for changes on the card (D60) */

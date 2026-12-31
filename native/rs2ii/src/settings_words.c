@@ -186,6 +186,10 @@ static void library(Words *w) {
     say(w, "join-albums", W("Join albums"), W("By name and folder, whatever the artist"),
         W("Groups tracks by album name and folder, whatever their artists."), NULL, NULL);
     say(w, "articles", W("Ignore articles"), W("The Beatles is filed under B"), W("Files The Beatles under B, after the next card scan."), NULL, NULL);
+    in(w, "organize/Chinese names", W("CHINESE NAMES"), W("Chinese names"));
+    say(w, "pinyin", W("Sort by pinyin"), W("周杰伦 is filed under Z"), W("Puts Chinese names among the others by their pinyin, at once and in Files too."),
+        W("On by itself while Oasis Core is in Chinese, until you switch it."),
+        W("A character read in more than one way goes by its commonest reading."));
     whole(w, W("Your files aren't changed by anything on this page: the lists are made again from their tags when you leave it."), NULL, NULL);
     in(w, "artistmarks/Split at", W("SPLIT AT"), W("Split at"));
     whole(w, W("An artist tag is split wherever one of these appears. Words count only on their own, so “x” splits “A x B” but not “Max”. "
@@ -411,6 +415,9 @@ static void connections(Words *w) {
         whole(w, !f->guest && f->volume_buttons ? W("Music here stops while it is on, and the volume buttons set the volume.")
                                                 : W("Music here stops while it is on, and the wheel sets the volume."),
               f->guest ? W("In a dev session the computer's ADB link is off until DAC mode stops.") : NULL, NULL);
+        if (f->dac_charge) /* D513; its name alone on the row, what Off does behind the "i" (D516) */
+            say(w, "dac-charge", W("Charge in DAC mode"), NULL,
+                W("Off: takes almost nothing from the phone or computer, and plays on its own battery."), NULL, NULL);
     }
 }
 static void system_pages(Words *w) {

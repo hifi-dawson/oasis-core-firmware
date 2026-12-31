@@ -412,7 +412,7 @@ static void same_as_android(void) {
                 {"flow-own-shape", "Not cut square"}, {"track-artist", "In Now Playing, not the album's"},
                 {"split-artists", "“A feat. B” is listed under both"}, {"split-album-artists", "Files an album under each artist"},
                 {"split-genres", "“Rock; Blues” is listed under both"}, {"join-albums", "By name and folder, whatever the artist"},
-                {"articles", "The Beatles is filed under B"}, {"reset", "Your library and playlists stay"}};
+                {"articles", "The Beatles is filed under B"}, {"pinyin", "周杰伦 is filed under Z"}, {"reset", "Your library and playlists stay"}};
     for (size_t i = 0; i < sizeof(SAME) / sizeof(SAME[0]); i++) {
         const char *line = set_line(SAME[i].key, player("R1"));
         if (!line || strcmp(line, SAME[i].line))
@@ -492,6 +492,7 @@ static const SetFacts *whole_player(const char *name) {
     static SetFacts f;
     f = *player(name);
     f.nos = f.dre = f.dsd_gain = f.charge_controls = f.charge_slow = f.led = f.headphone_remote = f.network_time = true;
+    f.dac_charge = f.dac_mode; /* D513: only where there is a DAC mode to charge in */
     return &f;
 }
 static Findable every[FIND_MAX + 1];
@@ -535,6 +536,17 @@ static void what_is_typed_finds(void) {
     has_found("dark", in_language, "theme");
     has_found("bass", in_language, "eq");
     has_found("dongle", in_language, "usb-dac");
+    has_found("drain", in_language, "dac-charge"); /* D513 */
+    has_found("charge dac", in_language, "dac-charge");
+    every_count = find_all(player("R1"), every, FIND_MAX); /* a charger Oasis cannot hold: no switch to find */
+    find("charge dac", in_language);
+    if (found_has("dac-charge"))
+        fail("what_is_typed_finds", "charge dac", "dac-charge with no switch");
+    every_count = find_all(whole_player("M1 Plus"), every, FIND_MAX); /* no DAC mode (D226) */
+    find("charge dac", in_language);
+    if (found_has("dac-charge"))
+        fail("what_is_typed_finds", "charge dac", "dac-charge with no DAC mode");
+    every_count = find_all(whole_player("R1"), every, FIND_MAX);
     has_found("hiss", in_language, "dre");
     has_found("album colour", in_language, "album-colour"); /* spelled either way */
     /* where it is narrows, and finds nothing by itself */
@@ -611,6 +623,7 @@ static void each_says_where_it_is(void) {
     says("saver", "Display");
     every_count = find_all(whole_player("F28"), every, FIND_MAX);
     says("usb-dac", "USB");
+    says("dac-charge", "USB › USB DAC");
 }
 /* Each player as it is and as a guest, by its name in the language chosen and in English: found, or its page is, by the same name. */
 static void every_setting_is_found_by_its_name(void) {
@@ -703,6 +716,66 @@ static void every_setting_is_found_by_its_sound(void) {
     const char *none[2];
     if (set_sounds("Brightness", none, 2))
         fail("every_setting_is_found_by_its_sound", "Brightness", none[0]);
+}
+/* Japanese as the Japanese keyboards type it (D514): kana. A name written in either kana is found by the other, and a
+ * name in kanji by its reading in kana, as its reading in romaji found it and still does. */
+static void hiragana_of(const char *name, char *out, size_t size) {
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)name; *p && n + 4 < size;) {
+        if (p[0] == 0xE3 && p[1] && p[2]) {
+            unsigned c = (p[0] & 0xFu) << 12 | (p[1] & 0x3Fu) << 6 | (p[2] & 0x3Fu);
+            if (c >= 0x30A1 && c <= 0x30F6)
+                c -= 0x60;
+            out[n++] = (char)(0xE0 | c >> 12), out[n++] = (char)(0x80 | (c >> 6 & 0x3F)), out[n++] = (char)(0x80 | (c & 0x3F));
+            p += 3;
+        } else
+            out[n++] = (char)*p++;
+    }
+    out[n] = 0;
+}
+static void kana_typed_finds(void) {
+    static const char *const TYPED[][2] = {
+        {"げんご", "language"},      {"がめん", "p-display"},     {"おんりょう", "p-volume"}, {"ばーじょん", "about-version"}, {"じこく", "clock"},
+        {"さうんど", "p-output"},    {"あかるさ", "brightness"},  {"アカルサ", "brightness"}, {"じゅうでん", "dac-charge"},    {"ジュウデン", "dac-charge"},
+        {"ばってりー", "power"},     {"バッテリー", "power"},     {"でんげん", "power"},      {"きーぼーど", "keyboard"},      {"すたんばい", "standby"},
+        {"あーてぃすと", "split-artists"}, {"ぶんかつ", "split-artists"}, {"DAC もーど", "dac-charge"}, {"もーどでじゅうでん", "dac-charge"},
+        {"juuden", "dac-charge"},    {"batteri", "power"},        {"充電", "dac-charge"}};
+    for (size_t l = 0; l < sizeof(WORD_LANGUAGES) / sizeof(WORD_LANGUAGES[0]); l++)
+        if (!strcmp(WORD_LANGUAGES[l].code, "ja"))
+            chosen = &WORD_LANGUAGES[l];
+    every_count = find_all(whole_player("R1"), every, FIND_MAX);
+    for (size_t i = 0; i < sizeof(TYPED) / sizeof(TYPED[0]); i++) {
+        find(TYPED[i][0], in_language);
+        if (!found_has(TYPED[i][1]))
+            fail("kana_typed_finds", TYPED[i][0], TYPED[i][1]);
+    }
+    /* Every name with kana in it, typed with its katakana as hiragana: itself, or the page of its name. */
+    int tried = 0;
+    for (int i = 0; i < every_count; i++) {
+        const char *name = in_language(every[i].title);
+        char typed[200];
+        hiragana_of(name, typed, sizeof(typed));
+        if (!strcmp(typed, name))
+            continue;
+        tried++;
+        find(typed, in_language);
+        bool there = false;
+        for (int e = 0; e < found_count; e++)
+            there = there || found[e] == i || (every[found[e]].opens == every[i].page && !strcmp(every[found[e]].title, every[i].title));
+        if (!there)
+            fail("kana_typed_finds", name, typed);
+    }
+    if (tried < 40)
+        fail("kana_typed_finds", "too few names in katakana were tried", NULL);
+    /* What is not kana is as it was: nothing found by a word that is nowhere, and English as typed. */
+    find("ぬぬぬ", in_language);
+    if (found_count)
+        fail("kana_typed_finds", "ぬぬぬ", found_key(0));
+    has_found("keyboard", in_language, "keyboard");
+    chosen = NULL; /* and in English a reading is no word */
+    find("じゅうでん", in_language);
+    if (found_count)
+        fail("kana_typed_finds", "じゅうでん in English", found_key(0));
 }
 /* The other words for a page are of what this player has, by the list just made: "fn" found Buttons where there is no Fn slider, and "dre"
  * the DAC page where there is no DRE. */
@@ -822,6 +895,13 @@ static void what_is_said_is_so(void) {
             fail("what_is_said_is_so", "a library's code", PLAYERS[i].name);
     }
 }
+/* Charge in DAC mode has its name alone on the row: what Off does is behind the page's "i" (D516). */
+static void dac_charge_has_no_line(const SetFacts *f) {
+    SetWord w[WORDS_MAX];
+    for (int i = 0, n = set_words(f, w, WORDS_MAX); i < n; i++)
+        if (!strcmp(w[i].key, "dac-charge") && (w[i].line || !w[i].text[0] || !strstr(w[i].text[0], "plays on its own battery")))
+            fail("dac_charge_has_no_line", current, w[i].line ? w[i].line : "nothing behind the i");
+}
 /* Sliding Fn darkens the screen only while it is set to: it comes as Key lock, which leaves the screen alone. */
 static void fn_is_said_where_it_darkens(void) {
     for (int set = 0; set < 2; set++) {
@@ -894,6 +974,7 @@ int main(void) {
     each_one(the_words_have_a_heading);
     each_one(pocket_has_its_line_in_the_i);
     each_one(nothing_said_is_another_players);
+    each_one(dac_charge_has_no_line);
     fn_is_said_where_it_darkens();
     what_is_said_is_so();
     the_i_explains_only_what_is_there();
@@ -909,6 +990,7 @@ int main(void) {
     each_says_where_it_is();
     every_setting_is_found_by_its_name();
     every_setting_is_found_by_its_sound();
+    kana_typed_finds();
     if (wrong)
         return 1;
     puts("OASIS_SETTINGS_MAP_OK pages guest one_place one_row reset titles words found");

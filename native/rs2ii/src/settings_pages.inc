@@ -193,6 +193,7 @@ static void set_facts(SetFacts *f) {
     f->last_sync = oasis_last_sync != NULL;
     f->picks = oasis_shared && oasis_wifisync;
     f->dac_mode = !d->no_dac_mode;
+    f->dac_charge = f->dac_mode && oasis_dac_charge_control; /* D513 */
     f->pocket = POCKET;
     f->alone = oasis_alone;
     f->clock = oasis_clock_get != NULL;
@@ -401,8 +402,18 @@ static void set_way(Group *g, const char *key) {
         way(g, IC_BOLT, T("Battery and power"), text, A_PAGE, SET_POWER);
     } else if (!strcmp(key, "language"))
         way(g, IC_GLOBE, T("Language"), word_language ? word_language->name : "English", A_LANGUAGE_PAGE, 0);
-    else if (!strcmp(key, "keyboard"))
-        way(g, IC_KEYBOARD, T("Keyboard"), keyboard_name(), A_KEYBOARD_PAGE, 0);
+    else if (!strcmp(key, "keyboard")) {
+        /* A Japanese layout's name is two words, and under "Keyboard" at 240 wide a line has not the room for both.
+         * LVGL breaks kana and kanji after any character, which left 字 alone on a second line: there the name is
+         * broken where its space is (D514). The room is what grow() leaves a line under a name beside its chevron. */
+        char name[48];
+        lv_point_t size;
+        snprintf(name, sizeof(name), "%s", keyboard_name());
+        lv_text_get_size(&size, name, small, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if ((unsigned char)name[0] >= 0xe3 && strchr(name, ' ') && size.x > 424 - WD - 62 - 52)
+            *strchr(name, ' ') = '\n';
+        way(g, IC_KEYBOARD, T("Keyboard"), name, A_KEYBOARD_PAGE, 0);
+    }
     else if (!strcmp(key, "clock")) {
         OasisClock now;
         oasis_clock_get(&now);

@@ -39,4 +39,15 @@ void charger_setup(const char *root, int wall_ma, bool by_heat, bool by_level,
 void charger_switches(bool limit, bool slow);
 /* Every second or so: `cable` is power on the cable, now_ms a clock that only goes forward. */
 void charger_poll(bool cable, long long now_ms);
+/* DAC mode is on and its switch says not to charge (D513): told before a poll. Held, a cable that is not a wall
+ * charger's gives the battery nothing, by HiBy's own figures for it: 100 from the cable, which the driver takes as no
+ * charging, and 0 into the battery; 10,000 uA on the R3 Pro II. */
+void charger_dac_hold(bool hold);
+/* A cable in and nothing going in: the heat's stop, or DAC mode's. */
+bool charger_holding(void);
+/* Whether the player runs on its battery, for the low battery's warning and the switch-off at empty: no cable, or a
+ * cable in with nothing going in (D513). `supplied` is the battery's own word for a charger, `vbus` power on the cable. */
+bool charger_on_battery(bool supplied, bool vbus);
+/* After the setup: this player's charger can be held for DAC mode. */
+bool charger_can_hold(void);
 #endif

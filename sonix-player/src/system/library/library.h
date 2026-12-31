@@ -515,6 +515,7 @@ int library_forget_under(const char *prefix);
 // taken as a number: "Now 9" before "Now 10"). Exported so the audiobook
 // database can register the identical collation.
 #define LIBRARY_HAS_NUMBER_ORDER 1 // a number in a name is a number: here, for who builds against this
+#define LIBRARY_HAS_KANA_SEARCH 1  // the search finds katakana by hiragana and the other way round
 int library_collate_listorder(void *unused, int len_a, const void *a, int len_b, const void *b);
 
 // Whether that leading article is skipped at all. On by default. Switched off,
@@ -526,6 +527,24 @@ int library_collate_listorder(void *unused, int len_a, const void *a, int len_b,
 // would leave the A-Z strip counting one order while the rows are in another.
 void library_set_skip_articles(bool on);
 bool library_skip_articles(void);
+
+// How a character is read, for names in the order of their reading: a Chinese
+// one filed by its pinyin, among the Latin names, at its letter of the strip.
+// `reading` writes the reading of `code` into `out` -- small letters, then one
+// mark from 'A' to 'Z', its tone, which no folded name holds and which comes
+// before every letter -- and says how many bytes that is, fewer than
+// LIBRARY_READING_MAX; 0 for a character without one, which stays where it was.
+// The character itself follows its reading, so that names read alike keep one
+// character's together. NULL, as at first: by code point, past Z.
+//
+// `rule` says which readings they are, 2 or more, and is kept with the sort
+// keys: another one, or none, and they are written again in the background, the
+// lists sorting for themselves meanwhile. It takes effect at once, open or not.
+// From one thread, the one that shows the lists.
+#define LIBRARY_HAS_READINGS 1
+#define LIBRARY_READING_MAX 8
+typedef int (*library_reading_t)(uint32_t code, char *out);
+void library_set_readings(library_reading_t reading, int rule);
 
 // The order of file names in a folder: case folded for ASCII alone, numbers as
 // numbers, nothing skipped. What the browser and the queue of a folder go by

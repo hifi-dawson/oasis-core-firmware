@@ -472,6 +472,12 @@ int main(int argc, char **argv) {
             if (!enqueue)
                 return 1;
         }
+        if (getenv("OASIS_CHECK_PINYIN")) { /* D498: the same card, made with Chinese songs on it too */
+            bool pinyin = lib_sonix_pinyin_selftest();
+            printf("OASIS_PINYIN_OK %d\n", pinyin);
+            if (!pinyin)
+                return 1;
+        }
         if (getenv("OASIS_CHECK_LENGTHS")) { /* D429: each track's length, as it writes its store on the card */
             bool lengths = lib_sonix_lengths_selftest(data);
             printf("OASIS_LENGTHS_OK %d\n", lengths);

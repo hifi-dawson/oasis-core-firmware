@@ -31,6 +31,10 @@ typedef enum { CHARGE_NO_CABLE, CHARGE_CABLE_UNKNOWN, CHARGE_COMPUTER, CHARGE_WA
 /* Whether the driver's file is there to set. `restore` as in charger.h: with none, no cable is left at the driver's own
  * 2 A, as 10,000 left behind would have the next charge crawl. */
 bool mp2731_charge_setup(const char *root, bool (*restore)(const char *path, const char *value));
-/* Every second or so. */
-void mp2731_charge_poll(ChargeCable cable, long long now_ms);
+/* Every second or so. `hold` is DAC mode's (charger.h, D513): on a cable that is not a wall charger's, HiBy's 10,000
+ * for it, and the battery's steps left until it is over. */
+void mp2731_charge_poll(ChargeCable cable, bool hold, long long now_ms);
+/* Where the guardian puts the driver's 2 A back: 10,000 is never left behind without it. */
+bool mp2731_charge_can_hold(void);
+bool mp2731_charge_holding(void);
 #endif

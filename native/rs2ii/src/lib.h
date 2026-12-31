@@ -208,7 +208,8 @@ enum { SCAN_CARD, SCAN_FOLDERS, SCAN_CHANGES, SCAN_BOOKS /* the card's Audiobook
 /* The card's three folders at its top (D321), as card_top's which. */
 enum { LIB_TOP_MUSIC, LIB_TOP_BOOKS, LIB_TOP_PODCASTS, LIB_TOPS };
 /* How the library is filed and shown (D116). */
-enum { LIB_ORG_SPLIT_ARTISTS, LIB_ORG_SPLIT_ALBUM_ARTISTS, LIB_ORG_SPLIT_GENRES, LIB_ORG_JOIN_ALBUMS, LIB_ORG_TRACK_ARTIST, LIB_ORG_SKIP_ARTICLES, LIB_ORGS };
+enum { LIB_ORG_SPLIT_ARTISTS, LIB_ORG_SPLIT_ALBUM_ARTISTS, LIB_ORG_SPLIT_GENRES, LIB_ORG_JOIN_ALBUMS, LIB_ORG_TRACK_ARTIST, LIB_ORG_SKIP_ARTICLES,
+       LIB_ORG_PINYIN /* D498 */, LIB_ORGS };
 #define LIB_FOLDER_NAME 128
 enum { BOOT_LOGO_IDLE, BOOT_LOGO_WORKING, BOOT_LOGO_MADE, BOOT_LOGO_FAILED };
 #define LIB_BOOT_LOGO_OASIS "Oasis Core" /* no card's picture is called this: those have a JPEG's or PNG's ending */
@@ -550,6 +551,8 @@ typedef struct {
     /* How the library is filed (D116). Separators are bits, in the backend's order. */
     bool (*organize_get)(int what);
     void (*organize_set)(int what, bool on);
+    /* Whether Oasis is in Chinese: LIB_ORG_PINYIN goes by it until the listener has switched it (D498). */
+    void (*names_language)(bool chinese);
     unsigned (*separators)(bool genres);
     void (*separators_set)(bool genres, unsigned set);
     int (*unsplit_list)(char (*names)[LIB_FOLDER_NAME], int max);
@@ -699,6 +702,7 @@ bool lib_sonix_in_order_selftest(void); /* Next album in order (D450): the same,
 bool lib_sonix_shapes_selftest(void (*service)(void)); /* covers in their own shape, and packed so (D449) */
 void lib_sonix_covers_check_begin(const char *data_dir); /* covers against what the card has now (D468), on the PC alone */
 void lib_sonix_covers_check(const char *steps, void (*service)(void));
+bool lib_sonix_pinyin_selftest(void); /* D498: Sort by pinyin, on the library itself */
 bool lib_sonix_enqueue_selftest(void); /* D422: Play next and Add to queue, in the engine's own queue; D429: moves, Undo */
 bool lib_sonix_lengths_selftest(const char *data_dir); /* D429: every track's length read, on the PC's made-up card */
 bool lib_sonix_previous_selftest(void); /* D426 */
@@ -729,6 +733,11 @@ extern bool lib_demo_flow_late, lib_demo_flow_small; /* Sleeves' covers still on
 extern bool lib_demo_covers_busy; /* covers_quiet says no */
 extern int lib_demo_large_refs[]; /* how often each album's cover over 480 px is held */
 extern int lib_demo_single; /* a track of no album (D469) */
+extern int lib_demo_artist_albums[]; /* how many albums an artist is said to have; 0, those there are */
+extern int lib_demo_counted; /* how many the Music page and an artist's page are told there are of each; 0, those there are */
+extern bool lib_demo_one_album; /* each artist has one */
+extern int lib_demo_cards; /* what About is told of the cards: how full and an empty slot; read-only and how full; none and a card */
+extern int lib_demo_format; /* which of its four kinds of file a track says it is, in Track details */
 extern int lib_demo_uncached_album;   /* cover_cached finds this album not in the cache */
 extern volatile bool lib_covers_changed;
 /* Set by the backend when covers in use were made of another picture than is there now, or were not to be had and are; the
@@ -747,6 +756,27 @@ typedef struct {
     int imported, skipped, failed;
 } LibImported;
 extern LibImported lib_imported;
+/* What became of a playlist, or of those kept in the Playlist folder (D501): what happened and its figures, which the
+ * backend hands to oasis_list_news() on the UI thread, to be said in the language the UI speaks. */
+typedef struct {
+    enum {
+        LIST_NEWS_ADDED,  /* count tracks added to it; none, as it has them all */
+        LIST_NEWS_LOOKED, /* the card's files looked through: count read in, other removed */
+        LIST_NEWS_SAVED,  /* count of them written to the folder */
+        LIST_NEWS_FOUND,  /* one read in: count of its other tracks are on the card */
+        LIST_NEWS_UNREAD, /* one that could not be */
+        LIST_NEWS_KINDS
+    } what;
+    int count, other;
+    char name[64];
+} LibListNews;
+void oasis_list_news(const LibListNews *news); /* in ui.c */
+/* A file's format and a gain with its peak, for Track details, in the language the UI speaks (D503); in ui.c. No codec: one
+ * without a name, which is lossless; no channels: how many is not known. */
+void oasis_format_words(char *out, size_t size, const char *codec, int bits, double khz, int channels);
+void oasis_gain_words(char *out, size_t size, double db, double peak);
+/* How full a card is, for About, the same way (D504). */
+void oasis_card_words(char *out, size_t size, const char *used, const char *total, bool read_only);
 /* When a list last moved (CLOCK_MONOTONIC, ms), set by the UI: the backend
  * makes covers once it has been still a moment, so decoding them never takes
  * the processor a scroll needs (D49). */

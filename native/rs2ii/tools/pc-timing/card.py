@@ -73,6 +73,15 @@ for i, (artist, album, year, genre) in enumerate(albums):
     if i % 97 in (5, 6):  # a few that aren't square, for Covers keep their shape's check (D449)
         img = img.crop((0, 0, 1000, 562) if i % 97 == 5 else (0, 0, 667, 1000))
     img.save(os.path.join(folder, "cover.jpg"), quality=90)
+if os.environ.get("OASIS_CARD_CHINESE"):  # for Sort by pinyin's check (D498); nothing else is made otherwise by it
+    folder = os.path.join(card, "Music", "周杰伦", "2003 - 叶惠美")
+    os.makedirs(folder, exist_ok=True)
+    for t, title in enumerate("安静 爱在西元前 八度空间 半岛铁盒 彩虹 晴天 稻香 东风破 发如雪 反方向的钟 告白气球 轨迹 红尘客栈 黑色幽默 "
+                              "简单爱 菊花台 开不了口 兰亭序 龙卷风 米兰的小铁匠 魔术先生 牛仔很忙 枫 七里香 青花瓷 珊瑚海 甜甜的 "
+                              "听妈妈的话 外婆 夜曲 星晴 一路向北 园游会 最长的电影 蒲公英的约定 退后 可爱女人 说好不哭".split()):
+        flac(os.path.join(folder, f"{t + 1:02d} - {title}.flac"),
+             [("TITLE", title), ("ARTIST", "周杰伦"), ("ALBUMARTIST", "周杰伦"), ("ALBUM", "叶惠美"),
+              ("TRACKNUMBER", str(t + 1)), ("DATE", "2003"), ("GENRE", "Pop")], 200)
 playlists = os.path.join(card, "Playlist")
 os.makedirs(playlists, exist_ok=True)
 for k in range(14):

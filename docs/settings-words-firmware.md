@@ -102,6 +102,7 @@ The other eleven languages' words are Claude's translations, not read by a nativ
 | Albums | Join albums | Same name and folder, one album | By name and folder, whatever the artist | Groups tracks by album name and folder, whatever their artists. |
 | Albums | Ignore articles | The Beatles under B | The Beatles is filed under B | Files The Beatles under B, after the next card scan. |
 | Albums | *the section* |  |  | Your files aren't changed by anything on this page: the lists are made again from their tags when you leave it. |
+| Chinese names | Sort by pinyin *(D498)* |  | 周杰伦 is filed under Z | Puts Chinese names among the others by their pinyin, at once and in Files too.<br>On by itself while Oasis Core is in Chinese, until you switch it.<br>A character read in more than one way goes by its commonest reading. |
 
 ## Split at (artists)
 
@@ -309,6 +310,7 @@ The other eleven languages' words are Claude's translations, not read by a nativ
 | Section | Setting | The line before | The line now | Behind the "i" |
 | --- | --- | --- | --- | --- |
 | USB DAC | *the section* |  |  | Music here stops while it is on, and the wheel sets the volume. *(RS2 II, AP80 Pro Max, F28)*<br>Music here stops while it is on, and the volume buttons set the volume. *(R1, R3 Pro II, V1)* |
+| USB DAC | Charge in DAC mode *(D513, D516)* |  |  | Off: takes almost nothing from the phone or computer, and plays on its own battery. *(RS2 II, R1, R3 Pro II, AP80 Pro Max, V1)* |
 
 ## Battery and power
 

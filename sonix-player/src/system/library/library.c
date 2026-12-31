@@ -703,6 +703,26 @@ static bool skip_articles = true;
 void library_set_skip_articles(bool on) { skip_articles = on; }
 bool library_skip_articles(void) { return skip_articles; }
 
+// How a character is read, where names go by their reading (library.h), and
+// which rule the sort keys follow with it, as COUNT_TABLE.keys has it.
+static library_reading_t name_reading;
+#define SORTKEY_RULE 1 // a number in a name as a number. Raise it when the keys change, and every database has its own written again, once
+static volatile int sortkey_rule = SORTKEY_RULE;
+static volatile unsigned sortkey_turn; // how often it has been changed since the start
+
+// The reading of a character, or 0 for one that goes by itself.
+static int reading_of(uint32_t code, char *out) {
+	library_reading_t reading = name_reading;
+	return reading && code >= 0x80 ? reading(code, out) : 0;
+}
+
+// The group a name's first character puts it in: a character with a reading is
+// filed by its letters.
+static sort_group_t name_group_of(uint32_t code) {
+	char spelled[LIBRARY_READING_MAX];
+	return reading_of(code, spelled) > 0 ? SORT_GROUP_LATIN : sort_group_of(code);
+}
+
 // Skips a leading article so "The Beatles" files under B. Only English and
 // Italian, which is what a tag on this device is most likely to be in.
 static int skip_article(const char *text, int length) {
@@ -756,35 +776,103 @@ static int number_compare(const number_run_t *a, const number_run_t *b) {
 	return order < 0 ? -1 : order > 0 ? 1 : 0;
 }
 
+// A file name one byte after another, ASCII case folded, a character with a
+// reading as that and then its own bytes.
+typedef struct {
+	const char *text;
+	int length;
+	int pos;
+	char spelled[LIBRARY_READING_MAX];
+	int count, at;
+	int own_end; // the bytes before here are of a character already read out
+} file_walk_t;
+
+static int file_next(file_walk_t *walk) {
+	if (walk->at < walk->count) {
+		return (unsigned char)walk->spelled[walk->at++];
+	}
+	unsigned char c = (unsigned char)walk->text[walk->pos];
+	if (c >= 0x80 && walk->pos >= walk->own_end) {
+		int end = walk->pos;
+		walk->count = reading_of(utf8_next(walk->text, walk->length, &end), walk->spelled);
+		walk->at = 0;
+		walk->own_end = end;
+		if (walk->count > 0) {
+			return (unsigned char)walk->spelled[walk->at++];
+		}
+	}
+	walk->pos++;
+	return c >= 'A' && c <= 'Z' ? c + 32 : c;
+}
+
+static bool file_more(const file_walk_t *walk) { return walk->at < walk->count || walk->pos < walk->length; }
+
+static bool file_at_number(const file_walk_t *walk) {
+	return walk->at >= walk->count && walk->pos < walk->length && is_digit(walk->text[walk->pos]);
+}
+
 // File names as a list of files shows them: ASCII case folded, numbers as
 // numbers. Names that differ in nothing else go by their bytes, so that the
 // order is the same each time.
 int library_name_order(const char *a, const char *b) {
-	int length_a = (int)strlen(a), length_b = (int)strlen(b);
-	int pos_a = 0, pos_b = 0;
-	while (pos_a < length_a && pos_b < length_b) {
-		if (is_digit(a[pos_a]) && is_digit(b[pos_b])) {
-			number_run_t run_a = number_run(a, length_a, pos_a);
-			number_run_t run_b = number_run(b, length_b, pos_b);
+	file_walk_t walk_a = {.text = a, .length = (int)strlen(a)}, walk_b = {.text = b, .length = (int)strlen(b)};
+	while (file_more(&walk_a) && file_more(&walk_b)) {
+		if (file_at_number(&walk_a) && file_at_number(&walk_b)) {
+			number_run_t run_a = number_run(a, walk_a.length, walk_a.pos);
+			number_run_t run_b = number_run(b, walk_b.length, walk_b.pos);
 			int order = number_compare(&run_a, &run_b);
 			if (order) {
 				return order;
 			}
-			pos_a = run_a.end;
-			pos_b = run_b.end;
+			walk_a.pos = run_a.end;
+			walk_b.pos = run_b.end;
 			continue;
 		}
-		unsigned char x = (unsigned char)a[pos_a++], y = (unsigned char)b[pos_b++];
-		x = x >= 'A' && x <= 'Z' ? x + 32 : x;
-		y = y >= 'A' && y <= 'Z' ? y + 32 : y;
+		int x = file_next(&walk_a), y = file_next(&walk_b);
 		if (x != y) {
 			return x < y ? -1 : 1;
 		}
 	}
-	if (pos_a < length_a || pos_b < length_b) {
-		return pos_a < length_a ? 1 : -1;
+	if (file_more(&walk_a) || file_more(&walk_b)) {
+		return file_more(&walk_a) ? 1 : -1;
 	}
 	return strcmp(a, b);
+}
+
+// A name one folded code point after another, a character with a reading as the
+// letters and the mark of it and then itself. fold_case() is only for what the
+// name holds: folded, a mark would be a letter.
+typedef struct {
+	const char *text;
+	int length;
+	int pos;
+	char spelled[LIBRARY_READING_MAX];
+	int count, at;		// the reading being given out, and how far
+	uint32_t character; // whose it is: next after it
+} name_walk_t;
+
+static uint32_t name_next(name_walk_t *walk) {
+	if (walk->at < walk->count) {
+		return (unsigned char)walk->spelled[walk->at++];
+	}
+	uint32_t code = walk->character;
+	if (code) {
+		walk->character = 0;
+		return code;
+	}
+	code = utf8_next(walk->text, walk->length, &walk->pos);
+	walk->count = reading_of(code, walk->spelled);
+	walk->at = 0;
+	if (walk->count > 0) {
+		walk->character = code;
+		return (unsigned char)walk->spelled[walk->at++];
+	}
+	return fold_case(code);
+}
+
+// Whether a number is next.
+static bool name_at_number(const name_walk_t *walk) {
+	return walk->at >= walk->count && !walk->character && walk->pos < walk->length && is_digit(walk->text[walk->pos]);
 }
 
 // The collation the schema names. Compares group first, then folded code
@@ -800,36 +888,36 @@ int library_collate_listorder(void *unused, int len_a, const void *a, int len_b,
 	const char *text_a = a;
 	const char *text_b = b;
 
-	int pos_a = skip_article(text_a, len_a);
-	int pos_b = skip_article(text_b, len_b);
+	name_walk_t walk_a = {.text = text_a, .length = len_a, .pos = skip_article(text_a, len_a)};
+	name_walk_t walk_b = {.text = text_b, .length = len_b, .pos = skip_article(text_b, len_b)};
 
 	uint32_t first_a = 0, first_b = 0;
-	int peek_a = pos_a, peek_b = pos_b;
+	int peek_a = walk_a.pos, peek_b = walk_b.pos;
 	first_a = utf8_next(text_a, len_a, &peek_a);
 	first_b = utf8_next(text_b, len_b, &peek_b);
 
-	sort_group_t group_a = sort_group_of(first_a);
-	sort_group_t group_b = sort_group_of(first_b);
+	sort_group_t group_a = name_group_of(first_a);
+	sort_group_t group_b = name_group_of(first_b);
 
 	if (group_a != group_b) {
 		return group_a < group_b ? -1 : 1;
 	}
 
 	for (;;) {
-		if (pos_a < len_a && pos_b < len_b && is_digit(text_a[pos_a]) && is_digit(text_b[pos_b])) {
-			number_run_t run_a = number_run(text_a, len_a, pos_a);
-			number_run_t run_b = number_run(text_b, len_b, pos_b);
+		if (name_at_number(&walk_a) && name_at_number(&walk_b)) {
+			number_run_t run_a = number_run(text_a, len_a, walk_a.pos);
+			number_run_t run_b = number_run(text_b, len_b, walk_b.pos);
 			int order = number_compare(&run_a, &run_b);
 			if (order) {
 				return order;
 			}
-			pos_a = run_a.end;
-			pos_b = run_b.end;
+			walk_a.pos = run_a.end;
+			walk_b.pos = run_b.end;
 			continue;
 		}
 
-		uint32_t code_a = utf8_next(text_a, len_a, &pos_a);
-		uint32_t code_b = utf8_next(text_b, len_b, &pos_b);
+		uint32_t code_a = name_next(&walk_a);
+		uint32_t code_b = name_next(&walk_b);
 
 		if (code_a == 0 || code_b == 0) {
 			if (code_a == code_b) {
@@ -837,9 +925,6 @@ int library_collate_listorder(void *unused, int len_a, const void *a, int len_b,
 			}
 			return code_a == 0 ? -1 : 1;
 		}
-
-		code_a = fold_case(code_a);
-		code_b = fold_case(code_b);
 
 		if (code_a != code_b) {
 			return code_a < code_b ? -1 : 1;
@@ -880,20 +965,20 @@ void library_sort_key(const char *text, char *out, size_t out_size) {
 	}
 
 	int length = (int)strlen(text);
-	int pos = skip_article(text, length);
+	name_walk_t walk = {.text = text, .length = length, .pos = skip_article(text, length)};
 
 	// The group of the first character, unfolded -- the collation looks at it
 	// before it folds anything. The enum's numbering is the order the groups
 	// sort in, and there are ten of them, so one digit says it and compares the
 	// right way round.
-	int peek = pos;
+	int peek = walk.pos;
 	uint32_t first = utf8_next(text, length, &peek);
 	size_t at = 0;
-	out[at++] = (char)('0' + (int)sort_group_of(first));
+	out[at++] = (char)('0' + (int)name_group_of(first));
 
 	for (;;) {
-		if (pos < length && is_digit(text[pos])) {
-			number_run_t run = number_run(text, length, pos);
+		if (name_at_number(&walk)) {
+			number_run_t run = number_run(text, length, walk.pos);
 			int nines = run.count / 9;
 			for (int i = 0; i < nines + 1 + run.count && at + 1 < out_size; i++) {
 				out[at++] = i < nines ? '9' : i == nines ? (char)('0' + run.count % 9) : run.digits[i - nines - 1];
@@ -901,15 +986,14 @@ void library_sort_key(const char *text, char *out, size_t out_size) {
 			if (at + 1 >= out_size) {
 				break;
 			}
-			pos = run.end;
+			walk.pos = run.end;
 			continue;
 		}
 
-		uint32_t code = utf8_next(text, length, &pos);
+		uint32_t code = name_next(&walk);
 		if (code == 0) {
 			break;
 		}
-		code = fold_case(code);
 
 		char encoded[4];
 		int bytes = utf8_encode(code, encoded);
@@ -972,6 +1056,53 @@ static size_t fold_text(const char *text, char *out, size_t out_size) {
 	return at;
 }
 
+// Katakana as the hiragana it sounds like, for the search alone: a name written
+// in one is found by typing the other. The two blocks run in step, 0x60 apart,
+// from the small a to the small ke, and so do the two repeat marks; the long
+// mark and the middle dot have no hiragana and stay as they are. Each stays
+// three bytes long.
+//
+// Not part of fold_case(): the order of a list, its letters at the edge and the
+// key that tells two albums apart all go on telling the two scripts apart.
+static uint32_t fold_kana(uint32_t code) {
+	if ((code >= 0x30A1 && code <= 0x30F6) || code == 0x30FD || code == 0x30FE) {
+		return code - 0x60;
+	}
+	return code;
+}
+
+// fold_text() with the kana folded too: what both sides of the search's LIKE
+// are put through. A buffer the size of the input is enough here as there.
+static size_t fold_search(const char *text, char *out, size_t out_size) {
+	if (!out || out_size == 0) {
+		return 0;
+	}
+	if (!text) {
+		text = "";
+	}
+
+	int length = (int)strlen(text);
+	int pos = 0;
+	size_t at = 0;
+
+	for (;;) {
+		uint32_t code = utf8_next(text, length, &pos);
+		if (code == 0) {
+			break;
+		}
+		char encoded[4];
+		int bytes = utf8_encode(fold_kana(fold_case(code)), encoded);
+		if (at + (size_t)bytes >= out_size) {
+			break;
+		}
+		memcpy(out + at, encoded, (size_t)bytes);
+		at += (size_t)bytes;
+	}
+
+	out[at] = '\0';
+	return at;
+}
+
 // foldcase(x) inside SQL, which is what makes the search case-insensitive.
 //
 // SQLite's LIKE folds case for ASCII and for ASCII only, so on its own "кино"
@@ -986,7 +1117,7 @@ static size_t fold_text(const char *text, char *out, size_t out_size) {
 static void foldcase_sql(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
 	const char *text = argc > 0 ? (const char *)sqlite3_value_text(argv[0]) : NULL;
 	char folded[LIBRARY_SORT_KEY_MAX];
-	fold_text(text, folded, sizeof(folded));
+	fold_search(text, folded, sizeof(folded));
 	sqlite3_result_text(ctx, folded, -1, SQLITE_TRANSIENT);
 }
 
@@ -1175,7 +1306,12 @@ char library_index_letter(const char *name) {
 	// everything unusual: Greek, Cyrillic, kana, Hangul and CJK are filed BELOW
 	// Z, and lumping them in with the digits would make one bucket stand for
 	// two ends of the same list. They get '~' instead, which says "past Z" and
-	// which an index leaves out rather than pointing at the wrong end.
+	// which an index leaves out rather than pointing at the wrong end. One that
+	// is filed by its reading is at the letter that begins with.
+	char spelled[LIBRARY_READING_MAX];
+	if (reading_of(code, spelled) > 0) {
+		return (char)(spelled[0] - 32);
+	}
 	sort_group_t group = sort_group_of(code);
 	if (group > SORT_GROUP_LATIN) {
 		return LIBRARY_INDEX_PAST_Z;
@@ -1280,11 +1416,6 @@ static void set_temp_directory(const char *db_path) {
 // can do is order one list by the collation instead.
 static volatile bool sortkeys_ready;
 
-// The rule library_sort_key() follows, as COUNT_TABLE.keys has it. 1: a number
-// in a name as a number. Raise it when the keys change, and every database has
-// its own written again, once.
-#define SORTKEY_RULE 1
-
 static pthread_t backfill_thread;
 static bool backfill_started;
 static volatile bool backfill_stop;
@@ -1333,7 +1464,7 @@ static bool sortkeys_missing(void) {
 	// A database with no tracks has no keys to be behind.
 	if (count_rows("SELECT 1 FROM MEDIA_TABLE LIMIT 1") > 0) {
 		char sql[96];
-		snprintf(sql, sizeof(sql), "SELECT 1 FROM COUNT_TABLE WHERE keys=%d LIMIT 1", SORTKEY_RULE);
+		snprintf(sql, sizeof(sql), "SELECT 1 FROM COUNT_TABLE WHERE keys=%d LIMIT 1", sortkey_rule);
 		missing = count_rows(sql) == 0;
 	}
 	for (size_t i = 0; i < sizeof(KEYED_TABLES) / sizeof(KEYED_TABLES[0]) && !missing; i++) {
@@ -1352,14 +1483,19 @@ static void count_put(int tracks) {
 	char sql[96];
 	snprintf(sql, sizeof(sql), sortkeys_ready ? "INSERT INTO COUNT_TABLE(cn,keys) VALUES(%d,%d)"
 											  : "INSERT INTO COUNT_TABLE(cn) VALUES(%d)",
-			 tracks, SORTKEY_RULE);
+			 tracks, sortkey_rule);
 	exec("DELETE FROM COUNT_TABLE");
 	exec(sql);
 }
 
-// Every key is by the rule now, and the file says so.
-static void sortkeys_done(void) {
+// Every key is by the rule now, and the file says so. Unless the rule has been
+// changed since `turn`, when whoever says this began to write them.
+static void sortkeys_done(unsigned turn) {
 	pthread_mutex_lock(&db_lock);
+	if (turn != sortkey_turn) {
+		pthread_mutex_unlock(&db_lock);
+		return;
+	}
 	sortkeys_ready = true;
 	if (db) {
 		sqlite3_busy_timeout(db, 2000);
@@ -1433,6 +1569,7 @@ static bool backfill_much(sqlite3_int64 highest) {
 static void *backfill_worker(void *arg) {
 	(void)arg;
 	thread_be_background("sortkeys");
+	unsigned turn = sortkey_turn;
 
 	uint32_t started_ms = now_ms();
 	int filled = 0;
@@ -1516,16 +1653,18 @@ static void *backfill_worker(void *arg) {
 		fprintf(stderr, "library: the sort keys could not all be written; the lists sort for themselves\n");
 	} else if (!backfill_stop) {
 		build_sort_indexes();
-		sortkeys_done();
+		sortkeys_done(turn);
 		printf("library: %d sort keys filled in in %u ms; the lists are indexed from now on\n", filled,
 			   now_ms() - started_ms);
 	}
 	return NULL;
 }
 
-static void sortkeys_start_backfill(void) {
+// `scanning`: a scan is writing rows, some of them perhaps by the rule from
+// before, so the keys are looked at after it whatever the file says now.
+static void sortkeys_start_backfill(bool scanning) {
 	// The ordinary case: every boot but the first one after the upgrade.
-	if (!sortkeys_missing()) {
+	if (!scanning && !sortkeys_missing()) {
 		build_sort_indexes();
 		sortkeys_ready = true;
 		return;
@@ -1547,6 +1686,29 @@ static void backfill_stop_and_wait(void) {
 	backfill_stop = true;
 	pthread_join(backfill_thread, NULL);
 	backfill_started = false;
+}
+
+void library_set_readings(library_reading_t reading, int rule) {
+	rule = reading ? rule : SORTKEY_RULE;
+	if (reading == name_reading && rule == sortkey_rule) {
+		return;
+	}
+	backfill_stop_and_wait(); // it writes by the rule there was
+
+	pthread_mutex_lock(&db_lock);
+	name_reading = reading;
+	sortkey_rule = rule;
+	sortkey_turn++;
+	sortkeys_ready = false; // the lists sort for themselves until the keys are written again
+	bool open = db != NULL;
+	if (open) {
+		bump_all_generations();
+	}
+	pthread_mutex_unlock(&db_lock);
+
+	if (open) {
+		sortkeys_start_backfill(scan_running);
+	}
 }
 
 // Whether the ordered query may name the key. Favourites never may: they have
@@ -1682,7 +1844,7 @@ bool library_open(const char *db_path) {
 
 	printf("library: %s open, %d tracks indexed\n", db_path, library_track_count());
 
-	sortkeys_start_backfill();
+	sortkeys_start_backfill(false);
 	return true;
 }
 
@@ -1834,7 +1996,7 @@ static bool replace_damaged(void) {
 	db_damaged = false;
 	file_identity_read(path, &db_identity);
 	next_mount_serial();
-	sortkeys_start_backfill();
+	sortkeys_start_backfill(false);
 	printf("library: the damaged database is kept as %s; scanning into a new one\n", moved ? aside : "(not moved)");
 	return moved;
 }
@@ -2877,7 +3039,7 @@ static bool playlist_table(const char *name, char *out, size_t out_size) {
 // character". False for a query that folds to nothing.
 static bool search_pattern(const char *query, char *out, size_t size) {
 	char folded[256];
-	if (!query || size < 3 || fold_text(query, folded, sizeof(folded)) == 0) {
+	if (!query || size < 3 || fold_search(query, folded, sizeof(folded)) == 0) {
 		return false;
 	}
 	size_t at = 0;
@@ -5410,6 +5572,7 @@ static void prune_names(void);
 
 // A scan: the tables emptied, the card walked, every file read.
 static void full_scan_run(void) {
+	unsigned turn = sortkey_turn;
 	if (scan_folder_count > 0) {
 		printf("library: scanning %s, %d chosen folder(s)\n", scan_root, scan_folder_count);
 	} else {
@@ -5494,10 +5657,11 @@ static void full_scan_run(void) {
 	// Every row a scan writes carries its sort key, and a scan starts by
 	// emptying the tables, so after one there is nothing left to fill in --
 	// whatever the database looked like before.
+	// Not where the rule was changed under it: then they are gone over next.
 	if (!scan_db_failed) {
 		build_sort_indexes(); // no-op unless the upgrade never got to them
 		if (!sortkeys_ready) {
-			sortkeys_done();
+			sortkeys_done(turn);
 		}
 	}
 

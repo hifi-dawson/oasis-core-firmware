@@ -21,9 +21,11 @@ typedef struct {
     int (*backups)(OasisBackup *, int, bool);
     bool (*check)(OasisCardCheckLook *, int), (*format)(OasisCardFormatLook *);
     void (*dac)(OasisDac *);
-    bool alone, itself, charge, limit_only, slow, led;
+    bool alone, itself, charge, limit_only, slow, led, dac_charge;
     bool r1, r3p2, ap80, m1plus, f28;
     bool (*last_sync)(LastSyncOther *, bool *, bool *);
+    bool (*dac_set)(bool);
+    OasisDac dac_was;
 } SettingsWorld;
 static SettingsWorld settings_kept;
 /* The model and the clock as the test found them: the lists are of a player as it comes, whatever ran before. */
@@ -43,7 +45,8 @@ static void settings_world_begin(void) {
     settings_kept = (SettingsWorld){oasis, oasis_wifi, oasis_bt, oasis_services, oasis_wifisync, oasis_shared, oasis_clock_get,
                                     oasis_backups_list, oasis_card_check_look, oasis_card_format_look, oasis_dac_get, oasis_alone,
                                     oasis_by_itself, oasis_charge_controls, oasis_charge_limit_only, oasis_charge_slow_driver,
-                                    oasis_led_control, demo_as_r1, demo_as_r3p2, demo_as_ap80, demo_as_m1plus, demo_as_f28, oasis_last_sync};
+                                    oasis_led_control, oasis_dac_charge_control, demo_as_r1, demo_as_r3p2, demo_as_ap80, demo_as_m1plus, demo_as_f28,
+                                    oasis_last_sync, oasis_dac_set, fake_dac};
     settings_kept_clock = test_clock;
     oasis = settings_first;
     test_clock = settings_first_clock;
@@ -54,6 +57,14 @@ static void settings_as_demo(bool r1, bool r3p2, bool ap80, bool m1plus, bool f2
     demo_as_ap80 = ap80;
     demo_as_m1plus = m1plus;
     demo_as_f28 = f28;
+}
+/* DAC mode as a session has it, and off: the USB DAC page with its card, its button and its switch for charging (D513),
+ * which the demo has only a line for. For the checks of what a page looks like and where a setting is found; the
+ * lists compared with the settings of before are of the demo's page. Put back by settings_world_end(). */
+static void settings_with_dac(void) {
+    oasis_dac_set = fake_dac_set;
+    oasis_dac_get = fake_dac_get;
+    fake_dac = (OasisDac){0};
 }
 static void settings_world_end(void) {
     SettingsWorld *k = &settings_kept;
@@ -69,12 +80,15 @@ static void settings_world_end(void) {
     oasis_card_check_look = k->check;
     oasis_card_format_look = k->format;
     oasis_dac_get = k->dac;
+    oasis_dac_set = k->dac_set;
+    fake_dac = k->dac_was;
     oasis_alone = k->alone;
     oasis_by_itself = k->itself;
     oasis_charge_controls = k->charge;
     oasis_charge_limit_only = k->limit_only;
     oasis_charge_slow_driver = k->slow;
     oasis_led_control = k->led;
+    oasis_dac_charge_control = k->dac_charge;
     oasis_last_sync = k->last_sync;
     settings_as_demo(k->r1, k->r3p2, k->ap80, k->m1plus, k->f28);
 }
@@ -111,6 +125,8 @@ static void settings_as(int player) {
     oasis_charge_limit_only = !strcmp(name, "R3 Pro II");
     oasis_charge_slow_driver = false;
     oasis_led_control = d->status_light != 0;
+    /* Charging in DAC mode's switch (D513), where the session sets the charger: charger_can_hold() there. */
+    oasis_dac_charge_control = !d->no_dac_mode && (d->charge_wall_ma > 0 || d->charge_by_level);
     oasis.detailed = oasis.standby = oasis.dark_lock = oasis.backup_daily = oasis.saver = true;
     oasis.reduced_motion = false;
     oasis.screen_off = 60;
@@ -876,8 +892,11 @@ static const struct {
            {VOLUME_LIMIT_PAGE, "limit"}, {BALANCE_PAGE, "balance"}, {CONVERTER_PAGE, "dac"}, {DARWIN, "darwin"}, {SET_DAC, "usbdac"},
            {WIFI_PAGE, "wifi"}, {BT_PAGE, "bt"}, {WIFI_SYNC_PAGE, "wifi-sync"}, {PICK_PAGE, "pick"}, {SET_ABOUT, "about"}, {KEYBOARD_PAGE, "keyboard"},
            {SAVER_PAGE, "saver"}, {LOGO_PAGE, "logo"}, {FILTERS, "filters"}, {SEPARATORS_PAGE, "genre-marks"}, {SEPARATORS_PAGE, "artist-marks", 1}, {UNSPLIT_PAGE, "unsplit"},
-           {BT_RECEIVER, "bt-receiver"}, {SCREEN_OFF_PAGE, "screen-off"}, {DOUBLE_PAGE, "double"}, {LANGUAGE_PAGE, "language"}, {PLAYLIST_ORDER_PAGE, "playlist-order"}};
-#define SETTINGS_PAGES (SP_COUNT + (int)(sizeof(SETTINGS_OWN) / sizeof(SETTINGS_OWN[0])))
+           {BT_RECEIVER, "bt-receiver"}, {SCREEN_OFF_PAGE, "screen-off"}, {DOUBLE_PAGE, "double"}, {LANGUAGE_PAGE, "language"}, {PLAYLIST_ORDER_PAGE, "playlist-order"},
+           {STATS_PAGE, "statistics"}, {SCAN_LIST_PAGE, "scan-list"}, {FOLDERS_PAGE, "folders", 1}};
+/* The last three, Statistics and the pages of folders, say something in a paragraph: only what looks for cut words opens them (D517, D518). */
+#define SETTINGS_FIT_PAGES (SP_COUNT + (int)(sizeof(SETTINGS_OWN) / sizeof(SETTINGS_OWN[0])))
+#define SETTINGS_PAGES (SETTINGS_FIT_PAGES - 3)
 /* One of them, as the player has it now: its name, NULL where the player hasn't got it. */
 static const char *settings_page_at(int i) {
     SetFacts f;
@@ -1044,6 +1063,7 @@ static void settings_fit(const char *code) {
     char where[80];
     settings_fit_cut = 0;
     settings_world_begin();
+    settings_with_dac();
     for (int p = 0; p < SETTINGS_PLAYERS; p++)
         for (int look = 0; look < 3; look++) {
             word_language = NULL;
@@ -1054,7 +1074,7 @@ static void settings_fit(const char *code) {
                 if (!strcmp(code, WORD_LANGUAGES[l].code))
                     word_language = &WORD_LANGUAGES[l];
             assert(word_language || !strcmp(code, "en"));
-            for (int i = 0; i < SETTINGS_PAGES; i++) {
+            for (int i = 0; i < SETTINGS_FIT_PAGES; i++) {
                 const char *what = settings_page_at(i);
                 if (!what || (route.page == DARWIN && !darwin_board())) /* which no other player leads to */
                     continue;
@@ -1243,7 +1263,11 @@ static void check_find_opens(void (*capture)(const char *)) {
     static Model before;
     int wrong = 0, lit = 0, by_need = 0;
     void (*kept_place)(const char *, const char *) = oasis_clock_place;
+    bool (*kept_dac_set)(bool) = oasis_dac_set;
+    void (*kept_dac_get)(OasisDac *) = oasis_dac_get;
+    OasisDac kept_dac = fake_dac;
     oasis_clock_place = test_clock_place; /* as every session has it */
+    settings_with_dac(); /* and its USB DAC page, where the switch for charging is found (D513) */
     for (int p = 0; p < SETTINGS_PLAYERS; p++) {
         settings_as(p);
         settings_more();
@@ -1285,6 +1309,9 @@ static void check_find_opens(void (*capture)(const char *)) {
         settings_less();
     }
     oasis_clock_place = kept_place;
+    oasis_dac_set = kept_dac_set;
+    oasis_dac_get = kept_dac_get;
+    fake_dac = kept_dac;
     printf("OASIS_FIND_LIT %d, %d by what they need\n", lit, by_need);
     assert(!wrong && lit > 700);
 }

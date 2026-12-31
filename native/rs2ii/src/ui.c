@@ -18,6 +18,7 @@
 #include "card_check.h"
 #include "oasis_presets.h"
 #include "version.h"
+#include "src/system/input/kana.h"
 #include <assert.h>
 #include <ctype.h>
 #include <errno.h>
@@ -148,6 +149,10 @@ static void words_use(const char *code) {
             word_language = &WORD_LANGUAGES[i];
 }
 Model oasis;
+static void names_language(void) { /* Chinese names by their pinyin, where that goes by the language (D498) */
+    if (lib->names_language)
+        lib->names_language(!strcmp(oasis.language, "zh"));
+}
 unsigned oasis_frames_shown;
 bool oasis_done, oasis_dirty, oasis_session, oasis_alone, oasis_no_card, oasis_card_lent, oasis_computer;
 bool oasis_card_held;
@@ -199,6 +204,8 @@ bool oasis_charge_controls, oasis_led_control, oasis_charge_limit_default, oasis
 /* The limit alone, kept by the charger's own driver: the R3 Pro II's MP2731 (D238). No slower charge there. */
 bool oasis_charge_limit_only;
 bool oasis_charge_slow_driver; /* D243: that charger's driver takes a charge current too */
+/* D513: this player's charger can be held while it is a USB DAC, so the USB DAC page has the switch for it. */
+bool oasis_dac_charge_control;
 int oasis_led_default = LED_ON;
 int (*oasis_brightness_get)(void);
 bool (*oasis_dac_set)(bool on);
@@ -208,6 +215,7 @@ lv_font_t font_ui_14, font_ui_16, font_ui_18, font_ui_20, font_ui_22, font_ui_24
     font_ui_26, font_ui_28, font_ui_32;
 static lv_font_t *tiny, *small, *normal, *bold, *title_font;
 static lv_font_t *caption; /* bold at the small size: a tile's or a button's few words (D65) */
+static lv_font_t *bold_least; /* bold at the tiny size: a tile's name with no room in caption (D505) */
 enum {
     HOME,
     MUSIC,
@@ -1013,6 +1021,12 @@ static uint32_t letter_next(const char *s, uint32_t *at) { /* UTF-8; one cut sho
         c = c << 6 | ((unsigned char)s[(*at)++] & 0x3F);
     return c;
 }
+static int letters(const char *s) { /* how many there are, for the room between them */
+    int n = 0;
+    for (uint32_t at = 0; s[at]; n++)
+        letter_next(s, &at);
+    return n;
+}
 static int name_cut(const char *name, const lv_font_t *f, int w, int lines, char *out, size_t size) {
     static int at[NAME_CHARS + 1], x[NAME_CHARS + 1]; /* each character's byte, and how far those before it run */
     static uint32_t letter[NAME_CHARS + 1];
@@ -1046,6 +1060,17 @@ static int name_cut(const char *name, const lv_font_t *f, int w, int lines, char
         for (int k = n - 1; k > 0 && x[n] - x[k] <= w; k--)
             if (NAME_WORD(k))
                 tail = k;
+        if (tail == n) { /* its last word has no room on a line, but the two hold all of it: parted, and none of it lost (D512) */
+            for (head = 1; head < n - 1 && x[head + 1] <= w;)
+                head++;
+            while (head > 3 && n - head < 3) /* not a letter by itself */
+                head--;
+            if (x[n] - x[head] <= w && letter[head] != ' ' && letter[head - 1] != ' ') {
+                snprintf(out, size, "%.*s\n%s", at[head], name, name + at[head]);
+                return 2;
+            }
+            head = 0;
+        }
         if (tail == n) /* no word begins in it: as much as there is room for */
             for (tail = n - 1; tail > 1 && x[n] - x[tail - 1] <= w;)
                 tail--;
@@ -1078,6 +1103,8 @@ static int name_cut(const char *name, const lv_font_t *f, int w, int lines, char
 #undef NAME_WORD
 #undef NAME_HEAD
 }
+/* Whether it is a size of the bold face. */
+static bool bold_face(const lv_font_t *f) { return f == bold || f == caption || f == bold_least || f == title_font; }
 /* The type for words that must keep to one line: the first size, or the next one down where the first has no
  * room for them, on a screen narrower than 480 only (the AP80 Pro Max's 360, D184). At 480 it is always the first:
  * Oasis's own words fit there, as the words check holds them, and a long name from the library is cut as before. */
@@ -1093,6 +1120,26 @@ static lv_font_t *fitting_any(const char *s, lv_font_t *first, lv_font_t *smalle
     lv_point_t size;
     lv_text_get_size(&size, s, first, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     return size.x <= w ? first : smaller;
+}
+/* A name's type in a row under Wrap: the first, or the next size of bold down where one of its words is wider than the
+ * row and that has room for it: "Weightless" on Pocket with larger text (D512). */
+static lv_font_t *name_type(const char *name, lv_font_t *first, int w) {
+    lv_font_t *const DOWN[] = {first, first == bold ? caption : bold_least, bold_least};
+    if (oasis.long_names != NAMES_WRAP)
+        return first;
+    for (int i = 0; i < 3; i++) {
+        bool holds = true;
+        char word[NAME_BYTES];
+        for (const char *at = name; *at && holds; at += strspn(at, " ")) {
+            size_t n = strcspn(at, " ");
+            snprintf(word, sizeof(word), "%.*s", (int)n, at);
+            holds = (unsigned char)*at >= 0xe2 || fitting_any(word, DOWN[i], NULL, w); /* Chinese and Japanese part anywhere */
+            at += n;
+        }
+        if (holds)
+            return DOWN[i];
+    }
+    return first;
 }
 /* A slider card's name, its value at the right: 240 px less what the screen lacks against 480; at 360 and below, where
  * that left the M1 Plus's 80, the card's width less the value's 76 (D201). */
@@ -1430,7 +1477,7 @@ static lv_obj_t *grow(Group *g, int icon, const char *title, const char *sub, in
     int sub_w = under_switch ? 424 - WD - tx - 16 : width;
     if (sub) {
         lv_text_get_size(&size, sub, small, 0, 0, sub_w, LV_TEXT_FLAG_NONE);
-        lines = size.y > line_h ? LV_MIN(LV_MAX((size.y + line_h / 2) / line_h, 2), WD >= 120 ? 6 : 4) : 1;
+        lines = size.y > line_h ? LV_MIN(LV_MAX((size.y + line_h / 2) / line_h, 2), POCKET ? 10 : WD >= 120 ? 8 : 4) : 1; /* D518 */
     }
     /* In the compact size the name and the line under it as close as the type allows, the row no taller (D204). */
     int pad = COMPACT ? 9 : 13, sub_at = COMPACT ? pad + name_h + 2 : 44, switch_y = -1;
@@ -2152,16 +2199,19 @@ static void episode_words_in(int e, char *out, size_t size, bool dated) {
         snprintf(out, size, "%s", date);
 }
 static void episode_words(int e, char *out, size_t size) { episode_words_in(e, out, size, true); }
-/* A playlist's count, said here (D163): the library counts it cheaply but writes "%d tracks" in English
- * whatever the number, so one track read "1 tracks", and every language read English. */
-static void playlist_count_words(Item list, char *out, size_t size) {
+/* What an item holds, said here in the reader's language, for one and for many: the library counts it cheaply but writes
+ * it in English. Nothing where it has no count yet. */
+static void item_count_words(Item item, const char *one, const char *many, char *out, size_t size) {
     char raw[64] = "";
-    lib->subtitle(list, raw, sizeof(raw));
+    lib->subtitle(item, raw, sizeof(raw));
     int n;
     if (sscanf(raw, "%d", &n) == 1)
-        say(out, size, n == 1 ? T("%d track") : T("%d tracks"), n);
+        say(out, size, n == 1 ? one : many, n);
     else
         snprintf(out, size, "%s", raw);
+}
+static void playlist_count_words(Item list, char *out, size_t size) { /* D163 */
+    item_count_words(list, T("%d track"), T("%d tracks"), out, size);
 }
 /* An item's line under its name, as Music settings asks for it. */
 static void subtitle_of(Item item, char *out, size_t size) {
@@ -2180,8 +2230,12 @@ static void subtitle_of(Item item, char *out, size_t size) {
             say(out, size, fresh ? T("%d episode%s, %d new") : T("%d episode%s"), all, all == 1 ? "" : "s", fresh);
         return;
     }
-    if (item.type != ITEM_ARTIST || oasis.artist_counts)
-        lib->subtitle(item, out, size);
+    if (item.type == ITEM_ARTIST) { /* D500 */
+        if (oasis.artist_counts)
+            item_count_words(item, T("1 album"), T("%d albums"), out, size);
+        return;
+    }
+    lib->subtitle(item, out, size);
 }
 static Item row_item(int position) {
     if (rows.source == ROWS_PLACES) /* nothing of the library's */
@@ -2527,12 +2581,16 @@ static void row_words(int slot, Item item, const char *sub, bool now) {
     char name[NAME_BYTES], length[16];
     const char *whole = item.id >= 0 ? item_name(item) : "";
     length_words(item, length, sizeof(length));
-    int title_h = lv_font_get_line_height(bold), sub_h = lv_font_get_line_height(small);
+    int sub_h = lv_font_get_line_height(small);
     /* On the line under the name, where every row has one; beside the name on an album's page. */
     bool beside = rows.bare || rows.numbered;
     int length_w = length[0] ? text_width(length, small) + 2 : 0, taken = length_w ? length_w + 8 : 0;
     int name_w = rows.words_w - (beside ? taken : 0), room = rows.row_h - (sub[0] ? sub_h : 0);
-    int lines = name_cut(whole, bold, name_w, oasis.long_names == NAMES_WRAP && 2 * title_h <= room + 2 ? 2 : 1, name, sizeof(name));
+    lv_font_t *f = name_type(whole, bold, name_w);
+    int title_h = lv_font_get_line_height(f);
+    if (lv_obj_get_style_text_font(rows.title[slot], 0) != f)
+        lv_obj_set_style_text_font(rows.title[slot], f, 0);
+    int lines = name_cut(whole, f, name_w, oasis.long_names == NAMES_WRAP && 2 * title_h <= room + 2 ? 2 : 1, name, sizeof(name));
     if (rows.name_slot == slot && strcmp(lv_label_get_text(lv_obj_get_child(rows.run.window, 0)), whole))
         name_window_away();
     bool usual = rows.pitch == ROW_H && !POCKET && lines == 1; /* where the two lines have always been */
@@ -3480,7 +3538,7 @@ static void section(lv_obj_t *p, const char *s, int y) {
     lv_obj_t *l = label(p, s, 4, y, (428 - WD), tiny, muted);
     lv_point_t size;
     lv_text_get_size(&size, s, tiny, 1, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    lv_obj_set_style_text_letter_space(l, WD > 120 && size.x > 428 - WD ? 0 : 1, 0); /* tighter at 320 if it must be (D201) */
+    lv_obj_set_style_text_letter_space(l, size.x > 428 - WD ? 0 : 1, 0); /* tighter if it must be (D201, D518) */
     find_head(s, l);
 }
 static void navigate(int page, int id) {
@@ -4341,23 +4399,49 @@ static void nav_chip(lv_obj_t *p, int nav, int x, int y, int size) {
 /* Music's and Home's tiles: 140 px tall a row, 152 apart; in the compact size 116 and 126, the mark 44 (D204). */
 #define NAV_TILE_H (COMPACT ? 116 : 140)
 #define NAV_TILE_PITCH (COMPACT ? 126 : 152)
+/* Whether the words fold onto two lines of this type and width between words, or between the signs of Chinese and Japanese. */
+static bool folds(const char *s, const lv_font_t *f, int w) {
+    lv_point_t size;
+    char word[96];
+    for (const char *at = s; *at;) {
+        size_t n = strcspn(at, " ");
+        if ((unsigned char)*at < 0xe3) {
+            snprintf(word, sizeof(word), "%.*s", (int)n, at);
+            lv_text_get_size(&size, word, f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            if (size.x > w)
+                return false;
+        }
+        at += n + (at[n] == ' ');
+    }
+    lv_text_get_size(&size, s, f, 0, 0, w, LV_TEXT_FLAG_NONE);
+    return size.y <= 2 * lv_font_get_line_height(f);
+}
 static void nav_tile(int x, int y, int nav, const char *says) {
     lv_obj_t *tile = button(body, "", x, y, 210 - WD / 2, NAV_TILE_H, A_NAV, nav);
     nav_lift(tile);
     bool two = says && says[0];
     int top = COMPACT ? (two ? 10 : 18) : two ? 14 : 22, mark = COMPACT ? 44 : 52;
     nav_chip(tile, nav, 79 - WD / 4 + (52 - mark) / 2, top, mark);
-    /* A size down, and with the larger type a third, where the name has not the room at 360 (D184); a fourth at 320,
-     * where the third has not the room either (D201). */
-    lv_font_t *f = fitting_any(T(nav_names[nav]), bold, fitting_any(T(nav_names[nav]), caption, small, 194 - WD / 2), 194 - WD / 2);
-    if (f == small && !fitting_any(T(nav_names[nav]), small, NULL, 194 - WD / 2)) /* at any width since D323: Recently added in seven languages */
-        f = tiny;
-    lv_obj_t *name = label(tile, T(nav_names[nav]), 8, top + mark + 6 + (lv_font_get_line_height(bold) - lv_font_get_line_height(f)) / 2,
-                           194 - WD / 2, f, ink);
+    /* A size down, then another, where the name has not the room (D184), and then two lines of that. Always bold: the regular
+     * type, narrower, made a long name look unlike its neighbours, and was cut all the same (D505). It is left for a word
+     * that no bold size has room for, on the V1. */
+    const char *s = T(nav_names[nav]);
+    int w = 194 - WD / 2;
+    lv_font_t *f = fitting_any(s, bold, fitting_any(s, caption, bold_least, w), w);
+    bool fold = !fitting_any(s, f, NULL, w);
+    if (fold && !folds(s, f, w)) {
+        f = fitting_any(s, small, tiny, w);
+        fold = !fitting_any(s, f, NULL, w) && folds(s, f, w);
+    }
+    int name_y = top + mark + (fold ? 1 : 6 + (lv_font_get_line_height(bold) - lv_font_get_line_height(f)) / 2);
+    lv_obj_t *name = label(tile, s, 8, name_y, w, f, ink);
     lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
+    int under = COMPACT ? top + mark + 6 + lv_font_get_line_height(bold) + 2 : top + 90;
+    if (fold)
+        under = LV_MAX(under, name_y + lv_font_get_line_height(f) + wrapped(name));
     if (two) {
-        lv_obj_t *line2 = label(tile, says, 8, COMPACT ? top + mark + 6 + lv_font_get_line_height(bold) + 2 : top + 90, 194 - WD / 2,
-                                small, muted);
+        lv_obj_t *line2 = label(tile, says, 8, under, w,
+                                fitting_any(says, small, tiny, 194 - WD / 2), muted); /* a size down where it needs it (D502) */
         lv_obj_set_style_text_align(line2, LV_TEXT_ALIGN_CENTER, 0);
     }
 }
@@ -4366,6 +4450,13 @@ static void nav_tile(int x, int y, int nav, const char *says) {
  * line, and the name, having no color of its own, turns with it. */
 #define NAV_ROW_H (POCKET ? 44 : COMPACT ? 52 : 64) /* D204; 44 on Pocket (D257) */
 static void nav_row_in(lv_obj_t *p, int y, int w, int margin, int nav, const char *says);
+#define NAV_NAME_W 200 /* the name's place in a row that says something at its right */
+/* The room a row's name leaves for that: at 360 the two places overlap, and a long name ran into it (D502). */
+static int nav_says_room(int nav, int w, int margin) {
+    lv_point_t size;
+    lv_text_get_size(&size, T(nav_names[nav]), fitting_any(T(nav_names[nav]), bold, caption, NAV_NAME_W), 0, 0, NAV_NAME_W, LV_TEXT_FLAG_NONE);
+    return LV_MIN(156, w - 40 - margin - size.x - 8);
+}
 static void nav_row(int y, int w, int margin, int nav, const char *says) { nav_row_in(body, y, w, margin, nav, says); }
 /* Home's row, on the page or, on Pocket's wall, in its menu (D257). */
 static void nav_row_in(lv_obj_t *p, int y, int w, int margin, int nav, const char *says) {
@@ -4375,7 +4466,7 @@ static void nav_row_in(lv_obj_t *p, int y, int w, int margin, int nav, const cha
     lv_obj_set_style_text_color(row, lv_color_hex(ink), 0);
     lv_obj_set_style_text_color(row, lv_color_hex(on_accent), LV_STATE_PRESSED);
     bool two = says && says[0] && w > 300;
-    int name_w = two ? 200 : w - margin - 44;
+    int name_w = two ? NAV_NAME_W : w - margin - 44;
     /* Beside the wall at the AP80's 360 a name has 146 px: a size down where it has not the room (D184). At the M1
      * Plus's 320, where that size has not the room either, a second line, the row being tall enough for two (D203). */
     lv_font_t *f = fitting_any(T(nav_names[nav]), bold, caption, name_w);
@@ -4384,7 +4475,9 @@ static void nav_row_in(lv_obj_t *p, int y, int w, int margin, int nav, const cha
         lv_obj_set_y(name, (NAV_ROW_H - lv_font_get_line_height(f) - wrapped(name)) / 2);
     lv_obj_remove_local_style_prop(name, LV_STYLE_TEXT_COLOR, 0);
     if (two) {
-        lv_obj_t *what = label(row, says, w - 196, (NAV_ROW_H - lv_font_get_line_height(small)) / 2, 156, small, muted);
+        int room = nav_says_room(nav, w, margin);
+        lv_font_t *g = fitting_any(says, small, tiny, room); /* as the tile's (D502) */
+        lv_obj_t *what = label(row, says, w - 40 - room, (NAV_ROW_H - lv_font_get_line_height(g)) / 2, room, g, muted);
         lv_obj_set_style_text_align(what, LV_TEXT_ALIGN_RIGHT, 0);
     }
     small_icon(row, IC_CHEVRON, w - 34, (NAV_ROW_H - 24) / 2, faint);
@@ -5105,10 +5198,11 @@ static void music(void) {
         counts[NAV_FAVORITES] = lib->count(LIST_FAVORITES, -1);
         counts[NAV_QUEUE] = lib->queue_count();
     }
-    static const char *const units[NAV_COUNT] = {"", "albums", "artists", "playlists", "tracks", "tracks", "queued",
-                                                 [NAV_RECENTLY_ADDED] = "albums"};
-    static const char *const singular[NAV_COUNT] = {"", "album", "artist", "playlist", "track", "track", "queued",
-                                                    [NAV_RECENTLY_ADDED] = "album"};
+    /* Whole, number and all, so a language with a third plural can name the thing and then the number (D502). */
+    static const char *const units[NAV_COUNT] = {"", "%d albums", "%d artists", "%d playlists", "%d tracks", "%d tracks", "%d queued",
+                                                 [NAV_RECENTLY_ADDED] = "%d albums"};
+    static const char *const singular[NAV_COUNT] = {"", "1 album", "1 artist", "1 playlist", "1 track", "1 track", "%d queued",
+                                                    [NAV_RECENTLY_ADDED] = "1 album"};
     int top = library_empty() ? empty_state(0, "", NULL) : scan_banner(0); /* D62 */
     bool scan_shown = false;
     for (int i = 0; i < oasis.music_count; i++)
@@ -5119,13 +5213,15 @@ static void music(void) {
     for (int i = 0; i < oasis.music_count; i++) {
         int category = oasis.music[i];
         char count[64] = ""; /* the covers being made, in some languages (D281) */
-        if (oasis.music_counts && T(units[category]))
-            say(count, sizeof(count), "%d %s", counts[category],
-                     counts[category] == 1 ? T(singular[category]) : T(units[category]));
+        if (oasis.music_counts && T(units[category])) {
+            say(count, sizeof(count), counts[category] == 1 ? T(singular[category]) : T(units[category]), counts[category]);
+            if (!fitting_any(count, tiny, NULL, oasis.music_tiles ? 194 - WD / 2 : nav_says_room(category, 432 - WD, 4)))
+                count_words(counts[category], count, sizeof(count)); /* no room for it all: the number, under a name that says of what */
+        }
         if (category == NAV_LIBRARY) { /* counts or not: a scan under way says so (D60), or the covers after it (D281) */
             scan_words(count, sizeof(count));
             if (!count[0])
-                art_words_fit(count, sizeof(count), oasis.music_tiles ? 194 - WD / 2 : 156);
+                art_words_fit(count, sizeof(count), oasis.music_tiles ? 194 - WD / 2 : nav_says_room(category, 432 - WD, 4));
         }
         bool says = oasis.music_counts || count[0];
         if (!oasis.music_tiles) {
@@ -5185,7 +5281,10 @@ static int artist_head(void) {
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     y += lines * line_h + 2;
     int albums = lib->count(LIST_ALBUMS, route.id), tracks = lib->count(LIST_ARTIST_TRACKS, route.id);
-    say(line, sizeof(line), "%d %s · %d %s", albums, albums == 1 ? T("album") : T("albums"), tracks, tracks == 1 ? T("track") : T("tracks"));
+    if (albums == 1) /* whole lines, for the plurals (D502) */
+        say(line, sizeof(line), tracks == 1 ? T("1 album · 1 track") : T("1 album · %d tracks"), tracks);
+    else
+        say(line, sizeof(line), T("%d albums · %d tracks"), albums, tracks);
     l = label(body, line, 0, y, w, small, muted);
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     y += lv_font_get_line_height(small) + (POCKET ? 8 : 14);
@@ -6542,10 +6641,19 @@ static void queue_page(void) {
     say(info, sizeof(info), n == 1 ? T("%d track") : T("%d tracks"), n); /* each row has its own ... */
     section(body, info, 0);
     if (n - lib->queue_current() - 1 > 0) {
-        lv_obj_t *clear = quiet(button(body, T("Clear upcoming"), (262 - WD), -10, 170, 40, A_CLEAR_UPCOMING, 0));
-        lv_obj_set_style_text_font(lv_obj_get_child(clear, 0), small, 0);
-        if (POCKET) /* a size down where a language's words are longer than its room */
-            lv_obj_set_style_text_font(lv_obj_get_child(clear, 0), fitting(T("Clear upcoming"), small, tiny, 170), 0);
+        /* 170 wide where its words go in that; at the page's right edge where they are longer, and on Pocket, clear of the
+         * count: a size down, and then the count's letters closer, where the two have no room else (D511). */
+        lv_obj_t *count = lv_obj_get_child(body, -1);
+        int count_w = 4 + text_width(info, tiny) + letters(info) + 12, most = 432 - WD - count_w;
+        lv_font_t *f = fitting_any(T("Clear upcoming"), small, tiny, most - 8);
+        int words_w = text_width(T("Clear upcoming"), f) + 8, w = !POCKET && words_w <= 170 && 170 <= most ? 170 : words_w;
+        if (words_w > most)
+            lv_obj_set_style_text_letter_space(count, 0, 0);
+        lv_obj_t *clear = quiet(button(body, T("Clear upcoming"), 432 - WD - w, -10, w, 40, A_CLEAR_UPCOMING, 0));
+        lv_obj_t *does = lv_obj_get_child(clear, 0);
+        lv_obj_set_style_text_font(does, f, 0);
+        lv_obj_set_width(does, w - 4); /* a button's own margins are for one with a face */
+        lv_obj_set_height(does, lv_font_get_line_height(f));
         lv_obj_set_style_text_color(lv_obj_get_child(clear, 0), lv_color_hex(accent), 0);
     }
     if (n)
@@ -6611,7 +6719,7 @@ static void power_settings(void) {
             grow(&g, IC_TIMER, T("Charge at 500 mA"), own_line("charge-slow"), END_SWITCH, oasis.charge_slow, NULL,
                  A_CHARGE_SLOW, 0);
     }
-    static const char *const battery_views[BATTERY_VIEWS] = {"Icon and percent", "Icon", "Percent", "Hidden"};
+    static const char *const battery_views[BATTERY_VIEWS] = {"Icon and percent", "Icon", "Percent", "Hidden", "Percent in the icon"};
     dropdown(&g, IC_BATTERY, T("Battery display"), battery_views, BATTERY_VIEWS, oasis.battery_view, DROP_BATTERY,
              A_BATTERY_VIEW);
     y = group_end(&g);
@@ -6707,6 +6815,7 @@ static void dac_state_words(char *out, size_t size) {
         snprintf(out, size, "%s", T("Waiting"));
 }
 static int dac_pages_built; /* for the test: the screen drawn, a picture of it included (D397) */
+enum { DAC_CHARGE = 2 }; /* A_DAC's value for the switch of charging (D513): 0 and 1 are DAC mode off and on */
 static void dac_page(void) {
     dac_pages_built++;
     if (!oasis_dac_set || !oasis_dac_get) {
@@ -6769,6 +6878,12 @@ static void dac_page(void) {
         primary(b);
     else
         lv_obj_set_style_text_color(lv_obj_get_child(b, 0), lv_color_hex(danger), 0);
+    /* D513: where the charger can be held; on is how it always was. Under the button, which stays where it was. */
+    if (oasis_dac_charge_control) {
+        Group g = group(body, top + 56 + 16);
+        grow(&g, IC_BOLT, T("Charge in DAC mode"), own_line("dac-charge"), END_SWITCH, oasis.dac_charge, NULL, A_DAC, DAC_CHARGE);
+        group_end(&g);
+    }
 }
 /* The row's second line (D107). */
 static int firmware_now(int *percent) {
@@ -7703,18 +7818,19 @@ static void pick_toggle(const char *path) {
         snprintf(picks[pick_count++], FOLDER_PATH, "%s", path);
 }
 /* A row of folders, as on 480: 64 tall, the box at 16, the name at 56. Pocket's (D257) the height of its rows, the box
- * at 8 and the name at 40, and the arrow 44 wide, which at 240 leaves the name 120 px, not 74; and a second line where
- * one has no room for it, before it is cut short: a folder's name is all that tells it from the next. */
+ * at 8 and the name at 40, and the arrow 44 wide, which at 240 leaves the name 120 px, not 74. On every screen a second
+ * line where one has no room for the name, before it is cut short (D517), a size smaller where a word is wider than the
+ * row: a folder's name is all that tells it from the next. */
 #define FOLDER_ROW (POCKET ? 48 : 64)
 #define FOLDER_NAME_X (POCKET ? 40 : 56)
 #define FOLDER_OPEN_W (POCKET ? 44 : 64)
 static void folder_row_name(lv_obj_t *row, const char *name, int w) {
-    int lh = lv_font_get_line_height(normal);
-    lv_obj_t *l = label(row, name, FOLDER_NAME_X, (FOLDER_ROW - lh) / 2, w, normal, ink);
-    lv_point_t size;
-    lv_text_get_size(&size, name, normal, 0, 0, w, LV_TEXT_FLAG_NONE);
-    if (POCKET && size.y > lh) {
-        two_lines(l, normal);
+    bool one = fitting_any(name, normal, NULL, w) != NULL;
+    lv_font_t *f = one || folds(name, normal, w) || !folds(name, small, w) ? normal : small;
+    int lh = lv_font_get_line_height(f);
+    lv_obj_t *l = label(row, name, FOLDER_NAME_X, (FOLDER_ROW - lh) / 2, w, f, ink);
+    if (!one && 2 * lh <= FOLDER_ROW) {
+        two_lines(l, f);
         lv_obj_set_y(l, (FOLDER_ROW - 2 * lh) / 2);
     }
 }
@@ -7859,6 +7975,19 @@ static int detail_card(const LibDetail *lines, int n, int top) {
     }
     return top + height;
 }
+void oasis_format_words(char *out, size_t size, const char *codec, int bits, double khz, int channels) {
+    char depth_said[32], sides[40] = "";
+    snprintf(depth_said, sizeof(depth_said), bits == 1 ? T("1-bit") : T("%d-bit"), bits);
+    if (channels > 0)
+        snprintf(sides, sizeof(sides), channels == 1 ? T("1 channel") : T("%d channels"), channels);
+    snprintf(out, size, "%s, %s, %g kHz%s%s", codec[0] ? codec : T("Lossless"), depth_said, khz, sides[0] ? ", " : "", sides);
+}
+void oasis_gain_words(char *out, size_t size, double db, double peak) {
+    snprintf(out, size, T("%+.2f dB, peak %.3f"), db, peak);
+}
+void oasis_card_words(char *out, size_t size, const char *used, const char *total, bool read_only) {
+    snprintf(out, size, read_only ? T("%s of %s used, read-only") : T("%s of %s used"), used, total);
+}
 /* What a track's file says about it (D113). */
 static void track_details_page(void) {
     static LibDetail lines[LIB_DETAILS_MAX];
@@ -7934,6 +8063,9 @@ static void organize_page(void) {
     g = group(body, own_section("organize/Albums", "ALBUMS", "Albums", y));
     grow(&g, IC_ALBUM, T("Join albums"), own_line("join-albums"), END_SWITCH, lib->organize_get(LIB_ORG_JOIN_ALBUMS), NULL, A_ORGANIZE, LIB_ORG_JOIN_ALBUMS);
     grow(&g, IC_SORT, T("Ignore articles"), own_line("articles"), END_SWITCH, lib->organize_get(LIB_ORG_SKIP_ARTICLES), NULL, A_ORGANIZE, LIB_ORG_SKIP_ARTICLES);
+    y = group_end(&g);
+    g = group(body, own_section("organize/Chinese names", "CHINESE NAMES", "Chinese names", y));
+    grow(&g, IC_SORT, T("Sort by pinyin"), own_line("pinyin"), END_SWITCH, lib->organize_get(LIB_ORG_PINYIN), NULL, A_ORGANIZE, LIB_ORG_PINYIN);
     group_end(&g);
 }
 static void separators_page(void) {
@@ -9392,12 +9524,13 @@ static lv_obj_t *files_list_row(Group *g, int icon, const char *title, const cha
     lv_obj_t *tile = box(row, 0, files_art_y(row_h), ROW_ART, ROW_ART, soft);
     lv_obj_set_clickable(tile, false);
     small_icon(tile, icon, (ROW_ART - 24) / 2, (ROW_ART - 24) / 2, accent);
-    int title_h = lv_font_get_line_height(bold), sub_h = lv_font_get_line_height(small), room = row_h - (sub[0] ? sub_h : 0);
+    lv_font_t *f = name_type(title, bold, name_w);
+    int title_h = lv_font_get_line_height(f), sub_h = lv_font_get_line_height(small), room = row_h - (sub[0] ? sub_h : 0);
     char name[NAME_BYTES];
-    int lines = name_cut(title, bold, name_w, oasis.long_names == NAMES_WRAP && 2 * title_h <= room + 2 ? 2 : 1, name, sizeof(name));
+    int lines = name_cut(title, f, name_w, oasis.long_names == NAMES_WRAP && 2 * title_h <= room + 2 ? 2 : 1, name, sizeof(name));
     bool usual = pitch == ROW_H && !POCKET && lines == 1; /* where a track row's two lines have always been */
     int y = usual ? (sub[0] ? 13 : 28) : (row_h - lines * title_h - (sub[0] ? sub_h : 0)) / 2;
-    lv_obj_t *l = label(row, name, text_x, y, name_w, bold, ink);
+    lv_obj_t *l = label(row, name, text_x, y, name_w, f, ink);
     lv_obj_set_height(l, lines * title_h);
     if (sub[0])
         label(row, sub, text_x, usual ? (COMPACT ? (row_h - title_h - sub_h) / 2 + title_h : 46) : y + lines * title_h, name_w, small, muted);
@@ -10841,7 +10974,8 @@ static void double_words(char *out, size_t size) {
         snprintf(out, size, "%s: %s", T(BUTTON_NAMES[oasis.double_button]), fn_label(oasis.double_action));
 }
 /* The keyboard's letters, as real keyboards have them. English, Italian, Dutch and Polish carry the
- * same ones. Rows 0 and 1 hold at most 12, row 2 at most 9 (D117). */
+ * same ones. Rows 0 and 1 hold at most 12, row 2 at most 9 (D117). The two Japanese ones have English's letters, which
+ * the first types kana with and the second has behind its あ/A (D514). */
 static const struct {
     const char *name, *also, *rows[3], *caps[3];
 } KEY_LAYOUTS[KEYBOARD_LAYOUTS] = {
@@ -10852,7 +10986,10 @@ static const struct {
     {"Português", "QWERTY", {"qwertyuiop", "asdfghjklç", "zxcvbnm"}, {"QWERTYUIOP", "ASDFGHJKLÇ", "ZXCVBNM"}},
     {"Čeština", "QWERTZ", {"qwertzuiop", "asdfghjkl", "yxcvbnm"}, {"QWERTZUIOP", "ASDFGHJKL", "YXCVBNM"}},
     {"Русский", "ЙЦУКЕН", {"йцукенгшщзхъ", "фывапролджэ", "ячсмитьбю"}, {"ЙЦУКЕНГШЩЗХЪ", "ФЫВАПРОЛДЖЭ", "ЯЧСМИТЬБЮ"}},
+    {"日本語 ローマ字", "QWERTY", {"qwertyuiop", "asdfghjkl", "zxcvbnm"}, {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"}},
+    {"日本語 かな", "テンキー", {"qwertyuiop", "asdfghjkl", "zxcvbnm"}, {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"}},
 };
+enum { KEYBOARD_ROMAJI = 7, KEYBOARD_KANA = 8 };
 static void keyboard_page(void) {
     Group g = group(body, 0);
     for (int i = 0; i < KEYBOARD_LAYOUTS; i++)
@@ -10992,6 +11129,7 @@ static void licenses_page(void) {
         {"ALAC decoder", "Apple Lossless decoding. MIT License."},
         {"Monkey's Audio decoder", "From FFmpeg, based on libdemac. GNU LGPL."},
         {"Japanese dictionary", "SKK-JISYO.S, by way of lv_ime_jp_lite. GNU GPL 3.0."},
+        {"Unicode", "How Chinese characters are read in pinyin. Copyright Unicode, Inc. Unicode License v3."},
         {"MiSans", "The typeface. Copyright Xiaomi."},
         {"Darwin", "The Darwin name and emblem are HiBy's."},
     };
@@ -11351,11 +11489,28 @@ static bool naming_shown; /* that password in letters, not dots: the eye at the 
 static lv_obj_t *naming_area, *naming_keys;
 static bool naming_shift = true, naming_numbers;
 static bool naming_more; /* the signs' second page, by Shift (D492) */
-/* The keyboard as a page opens with it: letters, capitals for the first of a name, or an address's numbers. */
+/* Japanese (D514). On its two layouts Shift is katakana and stays, and あ/A gives English's letters. */
+static bool naming_latin; /* by あ/A: the keys type Latin letters */
+static kana_t naming_kana; /* the engine's romaji, with the letters that wait for the next to settle them */
+static const char *naming_kana_in; /* the field they wait at the end of */
+static lv_obj_t *mode_key, *mode_text, *space_key, *done_key;
+/* 日本語 かな's pad (D514): the engine's twelve keys, each a row of kana, and an arrow that ends a letter. */
+static lv_obj_t *pad_key[KANA_KEY_COUNT], *pad_text[KANA_KEY_COUNT], *next_key;
+enum { PAD_CYCLE_MS = 1000 }; /* a tap on the same key within this is its row's next kana */
+static int pad_last = -1, pad_step; /* the key whose row is being stepped through, and how far */
+static uint32_t pad_at;
+static char pad_wrote[8];  /* what its last tap wrote, which the text must still end in */
+static const char *pad_in; /* and the field it wrote that in */
+static int keys_left, keys_side;
+/* The keyboard as a page opens with it: letters, capitals for the first of a name, or an address's numbers. A Japanese
+ * layout starts in hiragana. */
 static void keys_start(bool capital, bool numbers) {
-    naming_shift = capital;
+    naming_shift = capital && oasis.keyboard < KEYBOARD_ROMAJI;
     naming_numbers = numbers;
     naming_more = false;
+    naming_latin = false;
+    kana_reset(&naming_kana);
+    pad_last = -1;
 }
 static char *typed_text(void) {
     return route.page == SEARCH ? search_text : route.page == SET_FIND ? find_text_now : naming_text;
@@ -11387,15 +11542,150 @@ static int letters_in(const char *row) {
 }
 /* The layout chosen; but English's where only Latin letters will do and it has none: a network's password and a
  * computer's address with the Russian one (D492). */
+static bool latin_only(void) {
+    return route.page == NAME_PLAYLIST && (naming_wifi[0] || naming_shared == 1);
+}
 static int key_layout(void) {
-    bool latin = route.page == NAME_PLAYLIST && (naming_wifi[0] || naming_shared == 1);
-    return latin && (KEY_LAYOUTS[oasis.keyboard].rows[0][0] & 0x80) ? 0 : oasis.keyboard;
+    return latin_only() && (KEY_LAYOUTS[oasis.keyboard].rows[0][0] & 0x80) ? 0 : oasis.keyboard;
+}
+/* Kana are being typed: a Japanese layout, not turned to Latin letters by あ/A, and not where only those will do. */
+static bool kana_on(void) {
+    return oasis.keyboard >= KEYBOARD_ROMAJI && !naming_latin && !latin_only();
+}
+/* あ/A is in the foot row: beside the letters of a Japanese layout, not the signs. */
+static bool mode_shown(void) {
+    return oasis.keyboard >= KEYBOARD_ROMAJI && !latin_only() && !naming_numbers;
+}
+/* The pad is up: 日本語 かな, typing kana, on the letters' page. */
+static bool pad_on(void) {
+    return oasis.keyboard == KEYBOARD_KANA && kana_on() && !naming_numbers;
+}
+/* The field as the engine's romaji writes to it (kana.h): what waits is taken back and what a letter settles written,
+ * and where that would pass the 60 bytes a name holds, `full` says so and the key is undone. */
+#define KANA_MOST 60
+typedef struct {
+    char *text;
+    bool full;
+} KanaField;
+static void kana_erase(void *ctx, int count) {
+    KanaField *f = ctx;
+    size_t n = strlen(f->text);
+    for (; count > 0 && n; count--)
+        do
+            n--;
+        while (n && (f->text[n] & 0xc0) == 0x80);
+    f->text[n] = 0;
+}
+static void kana_insert(void *ctx, const char *add) {
+    KanaField *f = ctx;
+    if (strlen(f->text) + strlen(add) > KANA_MOST)
+        f->full = true;
+    else
+        strcat(f->text, add);
+}
+static const kana_sink_t KANA_SINK = {kana_erase, kana_insert};
+static char *typed_text(void);
+/* Letters wait at the end of the field they were typed in. Where it has changed under them (emptied by its X, or
+ * another field's turn), they wait no more: the next letter would take the wrong ones back. */
+static void kana_check(void) {
+    const char *text = typed_text();
+    size_t n = strlen(text), waiting = strlen(naming_kana.pending);
+    if (waiting && (naming_kana_in != text || n < waiting || strcmp(text + n - waiting, naming_kana.pending)))
+        kana_reset(&naming_kana);
+}
+/* One letter, or a space, through the romaji. False where it has no room, and then nothing has changed: a letter that
+ * would only wait is not begun where no kana could follow it. */
+static bool kana_key(int c) {
+    char *text = typed_text(), before[sizeof(naming_text)];
+    kana_t was = naming_kana;
+    KanaField f = {text, false};
+    if (!naming_kana.pending[0] && isalpha(c) && strlen(text) + 3 > KANA_MOST)
+        return false;
+    snprintf(before, sizeof(before), "%s", text);
+    kana_edit_key(&naming_kana, naming_shift, c, &KANA_SINK, &f);
+    if (f.full) {
+        strcpy(text, before);
+        naming_kana = was;
+        return false;
+    }
+    naming_kana_in = text;
+    return true;
+}
+/* What waits is finished: a lone n is ん, and other letters stay as typed. At Done, a page's own button, and a change
+ * of keys. True where the text changed. */
+static bool kana_settle(void) {
+    kana_check();
+    if (!naming_kana.pending[0])
+        return false;
+    char *text = typed_text(), before[sizeof(naming_text)];
+    KanaField f = {text, false};
+    snprintf(before, sizeof(before), "%s", text);
+    kana_edit_flush(&naming_kana, naming_shift, &KANA_SINK, &f);
+    if (f.full)
+        strcpy(text, before);
+    kana_reset(&naming_kana);
+    return strcmp(text, before) != 0;
 }
 /* What the keys say now, where they stand for it: the letters of the layout (capitals after
  * Shift), or the signs, in their own three rows (D117), on two pages with Shift between them (D492). */
+static void key_shown(lv_obj_t *key, bool shown) {
+    if (shown)
+        lv_obj_clear_flag(key, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(key, LV_OBJ_FLAG_HIDDEN);
+}
+/* The pad: five columns in the rows the letters have. The arrow, Shift, あ/A and 123 at the left; the kana in the middle
+ * three, with ゛゜小, わ and the signs under them; Delete, the space key and Done, two rows tall, at the right. */
+static void pad_layout(void) {
+    const int pad = KEY_PAD, gap = KEY_GAP, cw = (keys_w - 2 * pad - 4 * gap) / 5, left = (keys_w - 5 * cw - 4 * gap) / 2;
+    lv_obj_t *side[4] = {next_key, shift_key, mode_key, lv_obj_get_parent(layer_text)};
+    for (int k = 0; k < KEY_CHARS; k++)
+        lv_obj_add_flag(key_box[k], LV_OBJ_FLAG_HIDDEN);
+    for (int i = 0; i < KANA_KEY_COUNT; i++) {
+        int at = i < 9 ? i : i == KANA_KEY_MARK ? 9 : i == 11 ? 10 : 11; /* the foot row: ゛゜小, わ, the signs */
+        const char *says = i == KANA_KEY_MARK ? "゛゜小" : kana_key_cap(i, naming_shift);
+        lv_obj_set_pos(pad_key[i], left + (1 + at % 3) * (cw + gap), keys_y[at / 3]);
+        lv_obj_set_size(pad_key[i], cw, keys_rh);
+        lv_label_set_text(pad_text[i], says);
+        lv_obj_set_style_text_font(pad_text[i], i == KANA_KEY_MARK ? fitting_any(says, small, tiny, cw - 4) : bold, 0);
+    }
+    for (int r = 0; r < 4; r++) {
+        lv_obj_set_pos(side[r], left, keys_y[r]);
+        lv_obj_set_size(side[r], cw, keys_rh);
+    }
+    lv_obj_set_pos(delete_key, left + 4 * (cw + gap), keys_y[0]);
+    lv_obj_set_width(delete_key, cw);
+    lv_obj_set_pos(space_key, left + 4 * (cw + gap), keys_y[1]);
+    lv_obj_set_width(space_key, cw);
+    lv_obj_set_pos(done_key, left + 4 * (cw + gap), keys_y[2]);
+    lv_obj_set_size(done_key, cw, 2 * keys_rh + gap);
+    lv_obj_set_style_bg_color(shift_key, lv_color_hex(naming_shift ? accent : key_side()), 0);
+    lv_obj_set_style_image_recolor(shift_icon, lv_color_hex(naming_shift ? on_accent : ink), 0);
+    lv_label_set_text(layer_text, "123");
+    lv_obj_clear_flag(mode_key, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(mode_text, naming_shift ? "ア" : "あ");
+}
 static void naming_layout(void) {
     if (!naming_keys)
         return;
+    bool on_pad = pad_on();
+    for (int i = 0; i < KANA_KEY_COUNT; i++)
+        key_shown(pad_key[i], on_pad);
+    key_shown(next_key, on_pad);
+    lv_label_set_text(lv_obj_get_child(space_key, 0), on_pad ? "空白" : "space");
+    if (on_pad) {
+        pad_layout();
+        return;
+    }
+    /* The foot row where the letters have it: the pad puts its keys elsewhere. */
+    lv_obj_t *layer_key = lv_obj_get_parent(layer_text);
+    lv_obj_set_pos(layer_key, keys_left, keys_y[3]);
+    lv_obj_set_size(layer_key, keys_side, keys_rh);
+    lv_obj_set_pos(mode_key, keys_left + keys_side + KEY_GAP, keys_y[3]);
+    lv_obj_set_size(mode_key, keys_side, keys_rh);
+    lv_obj_set_y(space_key, keys_y[3]);
+    lv_obj_set_pos(done_key, keys_w - keys_left - keys_side, keys_y[3]);
+    lv_obj_set_size(done_key, keys_side, keys_rh);
     const char *const *rows = naming_shift ? KEY_LAYOUTS[key_layout()].caps : KEY_LAYOUTS[key_layout()].rows;
     int counts[3];
     for (int r = 0; r < 3; r++)
@@ -11436,6 +11726,16 @@ static void naming_layout(void) {
     lv_obj_set_style_bg_color(shift_key, lv_color_hex(on ? accent : key_side()), 0);
     lv_obj_set_style_image_recolor(shift_icon, lv_color_hex(on ? on_accent : ink), 0);
     lv_label_set_text(layer_text, naming_numbers ? T("ABC") : "123");
+    /* あ/A between 123 and the space bar, saying what the keys type now; the space bar has the rest (D514). */
+    bool mode = mode_shown();
+    int space_x = keys_left + (keys_side + gap) * (mode ? 2 : 1);
+    if (mode)
+        lv_obj_clear_flag(mode_key, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(mode_key, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(mode_text, naming_latin ? "A" : naming_shift ? "ア" : "あ");
+    lv_obj_set_x(space_key, space_x);
+    lv_obj_set_width(space_key, keys_w - keys_left - keys_side - gap - space_x);
 }
 /* The most bytes the text can have: 60, as names have been; a Wi-Fi passphrase 63, or 64 where all of it is hexadecimal,
  * which is then the key itself (D492). */
@@ -11445,26 +11745,86 @@ static size_t typed_most(const char *text, const char *add) {
     static const char HEX[] = "0123456789abcdefABCDEF";
     return !text[strspn(text, HEX)] && !add[strspn(add, HEX)] ? OASIS_WIFI_KEY : OASIS_WIFI_KEY - 1;
 }
+/* A key of the pad (D514), as naming_key has it: "Pad:<key>" a tap, "Flick:<key>:<direction>" a slide, in kana.h's
+ * numbers. A tap on the key tapped last, within a second and with its kana still the text's end, makes that kana the
+ * row's next; anything else begins a letter. ゛゜小 turns the kana before it, round. */
+static void pad_type(const char *key) {
+    char *text = typed_text();
+    size_t n = strlen(text), wrote = strlen(pad_wrote);
+    int k = atoi(strchr(key, ':') + 1), dir = key[0] == 'F' ? atoi(strrchr(key, ':') + 1) : KANA_DIR_CENTER, last = pad_last;
+    const char *add;
+    pad_last = -1;
+    if (k < 0 || k >= KANA_KEY_COUNT || dir < KANA_DIR_CENTER || dir > KANA_DIR_DOWN)
+        return;
+    if (k == KANA_KEY_MARK) {
+        char was[8], turned[8];
+        if (kana_prev_char(text, (unsigned)letters_in(text), was, sizeof(was)) && kana_cycle_mark(was, turned, sizeof(turned)) &&
+            strlen(turned) == strlen(was))
+            memcpy(text + n - strlen(was), turned, strlen(turned));
+        return;
+    }
+    if (dir != KANA_DIR_CENTER)
+        add = kana_flick_step(k, (kana_dir_t)dir, naming_shift);
+    else {
+        bool again = k == last && pad_in == text && lv_tick_elaps(pad_at) < PAD_CYCLE_MS && wrote && n >= wrote &&
+                     !strcmp(text + n - wrote, pad_wrote);
+        int steps = k == 9 ? 4 : kana_key_len(k); /* the signs' fifth is ・, which the players' fonts have not */
+        pad_step = again ? (pad_step + 1) % steps : 0;
+        add = kana_key_step(k, pad_step, naming_shift);
+        if (again)
+            n -= wrote;
+    }
+    if (!add[0] || !strcmp(add, "・") || n + strlen(add) > typed_most(text, add))
+        return;
+    strcpy(text + n, add);
+    if (dir == KANA_DIR_CENTER) {
+        pad_last = k;
+        pad_at = lv_tick_get();
+        pad_in = text;
+        snprintf(pad_wrote, sizeof(pad_wrote), "%s", add);
+    }
+}
 /* One key, as the keyboard sends it; also what the tests press. */
 static void naming_key(const char *key) {
     char *text = typed_text();
     size_t n = strlen(text);
-    bool was_shift = naming_shift, was_numbers = naming_numbers, was_more = naming_more;
+    bool was_shift = naming_shift, was_numbers = naming_numbers, was_more = naming_more, was_latin = naming_latin;
     last_key_at = lv_tick_get();
-    if (!strcmp(key, "Shift")) {
+    kana_check();
+    if (strncmp(key, "Pad:", 4)) /* any other key ends the letter the pad was stepping through */
+        pad_last = -1;
+    if (!strcmp(key, "Next") || !strncmp(key, "Pad:", 4) || !strncmp(key, "Flick:", 6)) { /* the pad's own */
+        if (pad_on() && key[0] != 'N')
+            pad_type(key);
+    } else if (!strcmp(key, "Shift")) {
         if (naming_numbers)
             naming_more = !naming_more;
         else
             naming_shift = !naming_shift;
     } else if (!strcmp(key, "123") || !strcmp(key, "abc")) {
+        kana_settle();
         naming_numbers = !naming_numbers;
         naming_more = false;
+    } else if (!strcmp(key, "Mode")) { /* あ/A: kana, or Latin letters, small ones first */
+        if (oasis.keyboard < KEYBOARD_ROMAJI || latin_only())
+            return;
+        kana_settle();
+        naming_latin = !naming_latin;
+        naming_shift = false;
     } else if (!strcmp(key, "Del")) {
-        while (n && (text[n - 1] & 0xc0) == 0x80)
-            n--;
-        if (n)
-            text[--n] = 0;
+        if (!kana_edit_backspace(&naming_kana, &KANA_SINK, &(KanaField){text, false})) { /* a letter that waits first */
+            while (n && (text[n - 1] & 0xc0) == 0x80)
+                n--;
+            if (n)
+                text[--n] = 0;
+        }
     } else if (!strcmp(key, "Done")) {
+        if (kana_settle()) { /* the text has changed: a lone n is ん */
+            if (route.page == SEARCH)
+                search_edited();
+            else if (route.page == SET_FIND)
+                find_edited();
+        }
         if (route.page == SEARCH) { /* the keyboard goes; the results have the screen */
             search_typing = false;
             if (search_due) {
@@ -11480,9 +11840,16 @@ static void naming_key(const char *key) {
         return;
     } else {
         const char *add = !strcmp(key, "Space") ? " " : key;
-        if (n + strlen(add) <= typed_most(text, add)) {
-            strcat(text, add);
-            naming_shift = false;
+        if (kana_on() && !naming_numbers && !add[1] && (isalpha((unsigned char)add[0]) || add[0] == ' '))
+            kana_key(add[0]); /* katakana stays until Shift is tapped again */
+        else {
+            if (kana_on() && !strcmp(add, "-")) /* the signs' own, while kana are typed: the long mark */
+                add = "ー";
+            if (n + strlen(add) <= typed_most(text, add)) {
+                strcat(text, add);
+                if (!kana_on())
+                    naming_shift = false;
+            }
         }
     }
     if (route.page == SEARCH)
@@ -11491,13 +11858,16 @@ static void naming_key(const char *key) {
         find_edited();
     if (naming_area)
         lv_textarea_set_text(naming_area, naming_text);
-    if (naming_keys && (naming_shift != was_shift || naming_numbers != was_numbers || naming_more != was_more))
+    if (naming_keys && (naming_shift != was_shift || naming_numbers != was_numbers || naming_more != was_more || naming_latin != was_latin))
         naming_layout();
     hint_changed = true;
 }
-enum { KEY_SHIFT = 100, KEY_DELETE, KEY_LAYER, KEY_SPACE, KEY_DONE };
+/* KEY_KANA and the eleven after it are the pad's kana keys, which type as the finger lifts (pad_event). */
+enum { KEY_SHIFT = 100, KEY_DELETE, KEY_LAYER, KEY_SPACE, KEY_DONE, KEY_MODE, KEY_NEXT, KEY_KANA = 200 };
 static void key_clicked(lv_event_t *e) {
     intptr_t k = (intptr_t)lv_event_get_user_data(e);
+    if (k >= KEY_KANA)
+        return;
     if (oasis_session)
         printf("OASIS_KEY %d at=%u\n", (int)k, (unsigned)lv_tick_get());
     if (k >= 0 && k < KEY_CHARS) {
@@ -11509,6 +11879,8 @@ static void key_clicked(lv_event_t *e) {
                    : k == KEY_DELETE ? "Del"
                    : k == KEY_LAYER  ? (naming_numbers ? "abc" : "123")
                    : k == KEY_SPACE  ? "Space"
+                   : k == KEY_MODE   ? "Mode"
+                   : k == KEY_NEXT   ? "Next"
                                      : "Done");
 }
 static void key_repeat(lv_event_t *e) {
@@ -11529,6 +11901,7 @@ static void key_feedback(lv_event_t *e) {
 }
 /* The preview of the letter pressed (D221): above the key, wider and taller, on the keyboard's own parent so that it
  * goes with the page; made at the first press. */
+static void key_bubble_show(lv_obj_t *k, const char *says);
 static void key_preview(lv_event_t *e) {
     lv_obj_t *k = lv_event_get_target(e), *mark = lv_obj_get_child(k, 0);
     if (lv_event_get_code(e) != LV_EVENT_PRESSED) {
@@ -11538,6 +11911,10 @@ static void key_preview(lv_event_t *e) {
     }
     if (!mark || !lv_obj_check_type(mark, &lv_label_class) || !naming_keys)
         return;
+    key_bubble_show(k, lv_label_get_text(mark));
+}
+/* The bubble above a key, saying this. */
+static void key_bubble_show(lv_obj_t *k, const char *says) {
     lv_obj_t *holder = lv_obj_get_parent(naming_keys);
     if (!key_bubble) {
         key_bubble = box(holder, 0, 0, 44, 58, key_face());
@@ -11555,12 +11932,54 @@ static void key_preview(lv_event_t *e) {
     lv_obj_get_coords(holder, &home);
     int w = lv_area_get_width(&at) + 16, h = 58, x = at.x1 - home.x1 - 8, y = at.y1 - home.y1 - h - 4;
     x = x < 0 ? 0 : x + w > SCREEN_W ? SCREEN_W - w : x;
-    lv_label_set_text(key_bubble_text, lv_label_get_text(mark));
+    lv_label_set_text(key_bubble_text, says);
     lv_obj_set_size(key_bubble, w, h);
     lv_obj_set_pos(key_bubble, x, y < 0 ? 0 : y);
     lv_obj_center(key_bubble_text);
     lv_obj_clear_flag(key_bubble, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(key_bubble);
+}
+/* A kana key of the pad under a finger (D514). Its kana is shown above it at every size: the row's first, or the one the
+ * finger has slid to once it has gone two fifths of the key's shorter side. It is typed as the finger lifts, wherever
+ * that is, once; and not at all if the press is lost. */
+static int pad_down_key = -1;
+static lv_point_t pad_down, pad_now;
+static void pad_event(lv_event_t *e) {
+    int key = (int)(intptr_t)lv_event_get_user_data(e);
+    lv_obj_t *k = lv_event_get_target(e);
+    lv_event_code_t code = lv_event_get_code(e);
+    if (lv_indev_active())
+        lv_indev_get_point(lv_indev_active(), &pad_now);
+    if (code == LV_EVENT_PRESSED) {
+        pad_down_key = key;
+        pad_down = pad_now;
+    } else if (pad_down_key != key)
+        return;
+    kana_dir_t dir = key == KANA_KEY_MARK ? KANA_DIR_CENTER
+                                          : kana_flick_dir(pad_now.x - pad_down.x, pad_now.y - pad_down.y,
+                                                           LV_MIN(lv_obj_get_width(k), lv_obj_get_height(k)) * 2 / 5);
+    if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
+        const char *says = dir == KANA_DIR_CENTER ? kana_key_step(key, 0, naming_shift) : kana_flick_step(key, dir, naming_shift);
+        if (!strcmp(says, "・")) /* not in the players' fonts, and not typed */
+            says = "";
+        if (key != KANA_KEY_MARK && naming_keys &&
+            (!key_bubble || lv_obj_has_flag(key_bubble, LV_OBJ_FLAG_HIDDEN) || strcmp(lv_label_get_text(key_bubble_text), says)))
+            key_bubble_show(k, says);
+        return;
+    }
+    pad_down_key = -1;
+    if (key_bubble)
+        lv_obj_add_flag(key_bubble, LV_OBJ_FLAG_HIDDEN);
+    if (code == LV_EVENT_RELEASED) {
+        char name[24];
+        if (dir == KANA_DIR_CENTER)
+            snprintf(name, sizeof(name), "Pad:%d", key);
+        else
+            snprintf(name, sizeof(name), "Flick:%d:%d", key, (int)dir);
+        if (oasis_session)
+            printf("OASIS_KEY %d at=%u\n", KEY_KANA + key, (unsigned)lv_tick_get());
+        naming_key(name);
+    }
 }
 static lv_obj_t *key_at(lv_obj_t *panel, int x, int y, int w, int h, intptr_t code, uint32_t fill) {
     lv_obj_t *k = lv_button_create(panel);
@@ -11668,12 +12087,24 @@ static void keyboard(lv_obj_t *parent, int x, int y, int w, int h) {
     int *row_y = keys_y;
     keys_w = w;
     keys_rh = rh;
+    keys_left = left;
+    keys_side = side;
     for (int r = 0; r < 4; r++)
         row_y[r] = pad + r * (rh + gap);
     for (int i = 0; i < KEY_CHARS; i++) { /* placed by naming_layout, for the layout */
         key_box[i] = key_at(naming_keys, 0, 0, kw, rh, i, key_face());
         key_text[i] = key_word(key_box[i], "", NULL, 0xffffffffu);
     }
+    for (int i = 0; i < KANA_KEY_COUNT; i++) { /* 日本語 かな's, placed and shown by naming_layout (D514) */
+        static const lv_event_code_t ON[] = {LV_EVENT_PRESSED, LV_EVENT_PRESSING, LV_EVENT_RELEASED, LV_EVENT_PRESS_LOST};
+        pad_key[i] = key_at(naming_keys, 0, 0, kw, rh, KEY_KANA + i, i == KANA_KEY_MARK ? key_side() : key_face());
+        pad_text[i] = key_word(pad_key[i], "", NULL, 0xffffffffu);
+        for (size_t c = 0; c < sizeof(ON) / sizeof(ON[0]); c++)
+            lv_obj_add_event_cb(pad_key[i], pad_event, ON[c], (void *)(intptr_t)i);
+    }
+    next_key = key_at(naming_keys, 0, 0, kw, rh, KEY_NEXT, key_side());
+    key_word(next_key, "→", NULL, ink);
+    pad_down_key = -1;
     shift_key = key_at(naming_keys, left, row_y[2], side, rh, KEY_SHIFT, key_side());
     shift_icon = key_mark(shift_key, IC_SHIFT, ink);
     delete_key = key_at(naming_keys, w - left - side, row_y[2], side, rh, KEY_DELETE, key_side());
@@ -11681,13 +12112,14 @@ static void keyboard(lv_obj_t *parent, int x, int y, int w, int h) {
     lv_obj_add_event_cb(delete_key, key_repeat, LV_EVENT_LONG_PRESSED_REPEAT, NULL);
     lv_obj_t *layer = key_at(naming_keys, left, row_y[3], side, rh, KEY_LAYER, key_side());
     layer_text = key_word(layer, "123", small, ink);
-    lv_obj_t *space = key_at(naming_keys, left + side + gap, row_y[3], w - 2 * left - 2 * side - 2 * gap, rh, KEY_SPACE,
-                             key_face());
-    key_word(space, "space", small, ink);
-    lv_obj_t *done = key_at(naming_keys, w - left - side, row_y[3], side, rh, KEY_DONE, accent);
-    lv_obj_set_style_bg_color(done, lv_color_hex(ink), LV_STATE_PRESSED);
-    small_icon(done, route.page == SEARCH || route.page == SET_FIND ? IC_ARROW_DOWN : IC_CHECK, 0, 0, on_accent);
-    lv_obj_center(lv_obj_get_child(done, 0));
+    mode_key = key_at(naming_keys, left + side + gap, row_y[3], side, rh, KEY_MODE, key_side()); /* shown by naming_layout */
+    mode_text = key_word(mode_key, "あ", small, ink);
+    space_key = key_at(naming_keys, left + side + gap, row_y[3], w - 2 * left - 2 * side - 2 * gap, rh, KEY_SPACE, key_face());
+    key_word(space_key, "space", small, ink);
+    done_key = key_at(naming_keys, w - left - side, row_y[3], side, rh, KEY_DONE, accent);
+    lv_obj_set_style_bg_color(done_key, lv_color_hex(ink), LV_STATE_PRESSED);
+    small_icon(done_key, route.page == SEARCH || route.page == SET_FIND ? IC_ARROW_DOWN : IC_CHECK, 0, 0, on_accent);
+    lv_obj_center(lv_obj_get_child(done_key, 0));
     naming_layout();
 }
 /* Search: the field, then what the text finds, a card for each kind, the
@@ -14023,25 +14455,29 @@ static const char *heading(void) {
 /* The battery at the right of the status line (D53, drawn afresh in D66): a
  * rounded case with its level filled in the ink, red at 15 % or under and in
  * the accent while a charge goes in, a bolt beside it then; the percent before
- * it. Display settings shows both, either, or neither. */
+ * it. Battery and power shows both, either, neither, or the percent in the case (D499). */
 #define BATTERY_LOW 15
 #define BATTERY_X (350 - SW) /* the case: 30 by 16, then its nub */
 #define BATTERY_MOVE (oasis_by_itself ? 84 : 0) /* to the edge, with no Exit beside it (D97) */
 #define BATTERY_W 30 /* the case; the level fills it edge to edge, so a full battery is solid (D349) */
 #define BATTERY_TRACK LV_OPA_40 /* the case's empty part, the muted colour at this strength */
 static lv_obj_t *battery_text, *battery_body, *battery_fill, *battery_bolt, *battery_nub;
+static lv_obj_t *battery_in[2]; /* the percent in the icon (D499): over the empty part, and over the level */
 /* The level, and its colour: the ink, red at 15 % or under, the accent while a charge goes in. Full, the nub takes the
  * level's colour too, so the whole battery is one solid shape; below full it stays the case's. Users read the old
  * outlined case, its level 2 px inside a grey rim, as not quite full when it was (D349). */
-static void battery_level(bool low) {
+static void battery_level(bool low, int case_w) {
     int percent = battery_percent > 100 ? 100 : battery_percent;
-    int w = percent * BATTERY_W / 100;
+    int w = percent * case_w / 100;
     lv_obj_set_width(battery_fill, w < 3 ? 3 : w);
     uint32_t colour = low ? danger : battery_charge == 2 ? accent : ink;
     lv_obj_set_style_bg_color(battery_fill, lv_color_hex(colour), 0);
     bool full = percent >= 100;
     lv_obj_set_style_bg_color(battery_nub, lv_color_hex(full ? colour : muted), 0);
     lv_obj_set_style_bg_opa(battery_nub, full ? LV_OPA_COVER : BATTERY_TRACK, 0);
+    /* The number over the level is cut where the level ends, and the one under it goes on from there (D499). */
+    lv_obj_set_style_text_color(battery_in[0], lv_color_hex(ink), 0);
+    lv_obj_set_style_text_color(battery_in[1], lv_color_hex(battery_charge == 2 && !low ? on_accent : bg), 0);
 }
 static void status_text(void);
 static void battery_show(void) {
@@ -14054,25 +14490,38 @@ static void battery_show(void) {
         lv_obj_set_hidden(battery_text, true);
         lv_obj_set_hidden(battery_bolt, true);
         if (known)
-            battery_level(battery_percent <= BATTERY_LOW && battery_charge != 2);
+            battery_level(battery_percent <= BATTERY_LOW && battery_charge != 2, BATTERY_W);
         return;
     }
     int view = oasis.battery_view;
     bool known = battery_percent >= 0;
-    bool icon = known && (view == BATTERY_ICON_PERCENT || view == BATTERY_ICON);
+    bool inside = known && view == BATTERY_INSIDE;
+    bool icon = inside || (known && (view == BATTERY_ICON_PERCENT || view == BATTERY_ICON));
     bool words = known && (view == BATTERY_ICON_PERCENT || view == BATTERY_PERCENT);
     lv_obj_set_hidden(battery_body, !icon);
     lv_obj_set_hidden(battery_nub, !icon);
     lv_obj_set_hidden(battery_text, !words);
     lv_obj_set_hidden(battery_bolt, !(icon || words) || battery_charge != 2);
+    for (int i = 0; i < 2; i++)
+        lv_obj_set_hidden(battery_in[i], !inside);
     if (!known)
         return;
     lv_label_set_text_fmt(battery_text, "%d%%", battery_percent);
     bool low = battery_percent <= BATTERY_LOW && battery_charge != 2;
-    battery_level(low);
+    /* With the number in it the case is as wide as "100" needs, the same at every level, and grows to the left. */
+    int case_w = inside ? LV_MAX(BATTERY_W, text_width("100", tiny) + 8) : BATTERY_W, case_x = BATTERY_X + BATTERY_MOVE + BATTERY_W - case_w;
+    lv_obj_set_x(battery_body, case_x);
+    lv_obj_set_width(battery_body, case_w);
+    battery_level(low, case_w);
+    if (inside)
+        for (int i = 0; i < 2; i++) {
+            lv_label_set_text_fmt(battery_in[i], "%d", LV_MIN(battery_percent, 100));
+            lv_obj_set_width(battery_in[i], case_w);
+            lv_obj_set_y(battery_in[i], (16 - lv_font_get_line_height(tiny)) / 2);
+        }
     lv_obj_set_style_text_color(battery_text, lv_color_hex(low ? danger : muted), 0);
     /* From the right: the case, the percent before it, the bolt before both. */
-    int right = icon ? BATTERY_X + BATTERY_MOVE - 6 : 388 - SW + BATTERY_MOVE, left = icon ? BATTERY_X + BATTERY_MOVE : right;
+    int right = icon ? BATTERY_X + BATTERY_MOVE - 6 : 388 - SW + BATTERY_MOVE, left = icon ? case_x : right;
     if (words) {
         lv_point_t size;
         lv_text_get_size(&size, lv_label_get_text(battery_text), small, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
@@ -14131,19 +14580,46 @@ static bool page_of_settings(void) {
     }
     return false;
 }
+/* A page with one button beside its title: on Pocket the title ends before it (D429). */
+static bool heading_button(void) {
+    return route.page == PLAYLISTS || route.page == SETTINGS || route.page == MUSIC || route.page == ALBUMS || route.page == PLAYLIST ||
+           route.page == ARTISTS || route.page == ALL_ARTISTS || route.page == RECENTLY_ADDED || (route.page == QUEUE && lib->queue_count() > 0);
+}
+/* Whether a title goes on two lines of this type with none of its words parted: a line ends at a space or at a sign as
+ * LVGL has it, and anywhere in Chinese and Japanese (D507). */
+static bool title_holds(const char *s, const lv_font_t *f, int w) {
+    lv_point_t size;
+    char word[96];
+    for (const char *at = s; *at;) {
+        size_t n = strcspn(at, " ,.;:-_)]}");
+        n += at[n] && at[n] != ' '; /* the sign stays on the word's line */
+        if ((unsigned char)*at < 0xe3) {
+            snprintf(word, sizeof(word), "%.*s", (int)n, at);
+            lv_text_get_size(&size, word, f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            if (size.x > w)
+                return false;
+        }
+        at += n;
+        at += *at == ' ';
+    }
+    lv_text_get_size(&size, s, f, 0, 0, w, LV_TEXT_FLAG_NONE);
+    return size.y <= 2 * lv_font_get_line_height(f);
+}
 /* On Settings, beside its search and the time "Einstellungen" would break in the middle of the word; and a page of
- * settings with a name longer than two lines beside the time has the time's place too. */
+ * settings whose name does not hold beside the time has the time's place too. So has any other page's title where even
+ * the smallest bold parts a word beside the time: "Исполнители" (D507). */
 static bool pocket_time_on(void) {
     if (!oasis.status_time)
         return false;
     int room = POCKET_BATTERY_X - 6 - pocket_time_w() - 4 - 40;
     if (route.page == SETTINGS)
         return text_width(T("Settings"), caption) <= room - 44;
-    if (!page_of_settings())
+    if (route.page == HOME || route.page == PLAYER || route.page == PLAYLIST) /* no title beside it */
         return true;
-    lv_point_t size;
-    lv_text_get_size(&size, heading(), caption, 0, 0, room, LV_TEXT_FLAG_NONE);
-    return size.y <= 2 * lv_font_get_line_height(caption);
+    if (page_of_settings())
+        return title_holds(heading(), caption, room);
+    room -= heading_button() ? 44 : 0;
+    return title_holds(heading(), caption, room) || title_holds(heading(), bold_least, room);
 }
 static bool status_time_fits(int width) {
     if (POCKET)
@@ -14320,9 +14796,15 @@ static void build_screen(bool activate) {
     lv_obj_set_style_radius(battery_body, 5, 0);
     lv_obj_set_style_clip_corner(battery_body, true, 0);
     lv_obj_set_clickable(battery_body, false);
+    battery_in[0] = label(battery_body, "", 0, 0, BATTERY_W, tiny, ink); /* under the level */
     battery_fill = box(battery_body, 0, 0, BATTERY_W, 16, ink);
     lv_obj_set_style_radius(battery_fill, 0, 0);
     lv_obj_set_clickable(battery_fill, false);
+    battery_in[1] = label(battery_fill, "", 0, 0, BATTERY_W, tiny, bg);
+    for (int i = 0; i < 2; i++) {
+        lv_obj_set_style_text_align(battery_in[i], LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_hidden(battery_in[i], true);
+    }
     battery_nub = box(status, battery_x + BATTERY_W + 1, battery_y + 5, 3, 6, muted);
     lv_obj_set_style_radius(battery_nub, 1, 0);
     lv_obj_set_clickable(battery_nub, false);
@@ -14378,9 +14860,7 @@ static void build_screen(bool activate) {
     } else {
         const char *head = heading();
         bool long_name = page_of_settings(); /* and nothing beside it */
-        bool one_button = route.page == PLAYLISTS || route.page == SETTINGS || route.page == MUSIC || route.page == ALBUMS || route.page == PLAYLIST ||
-                          route.page == ARTISTS || route.page == ALL_ARTISTS || route.page == RECENTLY_ADDED ||
-                          (route.page == QUEUE && lib->queue_count() > 0); /* on Pocket its button ran over the title (D429) */
+        bool one_button = heading_button();
         int head_w = one_button ? (290 - SW) : (350 - SW);
         /* At 320 wide (the M1 Plus, the F28) a page with one button kept 480's 62 px before it, which left an artist's
          * name 130 px ("The Afghan Wh..."): the heading runs to 8 px before the button there (D304). A playlist's
@@ -14391,27 +14871,22 @@ static void build_screen(bool activate) {
             head_w = pocket_status_left() - 4 - (one_button ? (route.page == PLAYLIST ? 2 : 1) * 40 + 4 : 0) - 40;
         else if (long_name) /* to the page's own right edge (D456) */
             head_w = SCREEN_W - (COMPACT ? 60 : 64) - 16;
-        lv_font_t *f = fitting(head, title_font, fitting(head, bold, caption, head_w), head_w);
-        if (long_name) /* at 480 too, where a page's name in some languages is long */
-            f = fitting_any(head, title_font, fitting_any(head, bold, caption, head_w), head_w);
+        lv_font_t *f = fitting_any(head, title_font, fitting_any(head, bold, caption, head_w), head_w); /* at 480 too, where a page's name in some languages is long */
         if (POCKET && route.page == PLAYLIST) { /* none: the playlist's name is the page's own title, as an album's (D257) */
         } else if (POCKET) { /* where even 17 cuts it, 13 on two lines, the heading tall enough for two (D257, as D203) */
+            if (f == caption && !title_holds(head, f, head_w)) /* and 11 where 13 takes three or parts a word (D507) */
+                f = title_holds(head, bold_least, head_w) ? bold_least : page_of_settings() || title_holds(head, tiny, head_w) ? tiny : f;
             lv_point_t one;
             lv_text_get_size(&one, head, f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-            if (page_of_settings() && f == caption) { /* and 13 where 17 takes three */
-                lv_point_t all;
-                lv_text_get_size(&all, head, f, 0, 0, head_w, LV_TEXT_FLAG_NONE);
-                if (all.y > 2 * lv_font_get_line_height(f))
-                    f = tiny;
-            }
             int lh = lv_font_get_line_height(f);
             if (one.x > head_w && f != title_font && f != bold)
                 two_lines(label(heading_box, head, 40, (HEAD_H - 2 * lh) / 2, head_w, f, ink), f);
             else
                 label(heading_box, head, 40, (HEAD_H - lh) / 2, head_w, f, ink);
-        } else if (long_name && f == caption && text_width(head, f) > head_w) /* a longer language's, as Pocket's */
+        } else if (fitting_any(head, caption, NULL, head_w) == NULL) { /* a longer language's, as Pocket's; on any page (D509) */
+            f = title_holds(head, caption, head_w) || !title_holds(head, bold_least, head_w) ? caption : bold_least;
             two_lines(label(heading_box, head, COMPACT ? 60 : 64, HEAD_H - 2 * lv_font_get_line_height(f) - 6, head_w, f, ink), f);
-        else
+        } else
             label(heading_box, head, COMPACT ? 60 : 64, (COMPACT ? 44 : 52) + (lv_font_get_line_height(title_font) - lv_font_get_line_height(f)) / 2, head_w, f, ink);
     }
     if (route.page == HOME) /* Customize Home is in Settings */
@@ -14813,7 +15288,7 @@ static void build_screen(bool activate) {
      * the tiles; on Pocket, where the menu is the whole screen, above its buttons. */
     if (activate && (!modal || (modal == SHADE && !notice_waits)) && notice[0] && lv_tick_get() < notice_until) {
         int ty = modal == SHADE ? SCREEN_H - (POCKET ? 146 : 92) : ticking() ? tick_bar_y() - 8 - 76 : bar_on_page(route.page) ? SCREEN_H - 180 : SCREEN_H - 92;
-        lv_obj_t *n = box(root, 24, ty, (432 - WD), 76, raised);
+        lv_obj_t *n = box(root, PAGE_X, ty, (432 - WD), 76, raised); /* on Pocket too: at 24 it met the right edge there (D508) */
         card_shape(n);
         lv_obj_set_clickable(n, false);
         toast = n;
@@ -14824,18 +15299,22 @@ static void build_screen(bool activate) {
         icon_tile(n, notice_icon, 16, 18);
         bool two = notice_sub[0] != 0;
         lv_obj_t *words = label(n, notice, 70, two ? 12 : (76 - lv_font_get_line_height(normal)) / 2, (346 - WD), normal, ink);
+        lv_obj_t *back = NULL;
+        lv_font_t *f = normal;
+        int room = 346 - WD, under_h = 0; /* the words' width, and what stands under them */
         if (undo.on) { /* the track taken out of Up next, offered back (D429) */
-            int undo_w = text_width(T("Undo"), bold) + 32, room = (432 - WD) - undo_w - 4 - 70 - 2;
-            lv_obj_t *back = quiet(button(n, "", (432 - WD) - undo_w - 4, 8, undo_w, 60, A_QUEUE_MENU, QUEUE_UNDO));
+            int undo_w = text_width(T("Undo"), bold) + 32, beside = (432 - WD) - undo_w - 4 - 70 - 2;
+            back = quiet(button(n, "", (432 - WD) - undo_w - 4, 8, undo_w, 60, A_QUEUE_MENU, QUEUE_UNDO));
             lv_obj_t *word = label(back, T("Undo"), 0, (60 - lv_font_get_line_height(bold)) / 2, undo_w, bold, accent);
             lv_obj_set_style_text_align(word, LV_TEXT_ALIGN_CENTER, 0);
-            lv_font_t *f = fitting_any(notice, normal, small, room);
+            lv_font_t *least = fitting_any(notice, normal, small, beside);
+            if (title_holds(notice, least, beside)) {
+                f = least;
+                room = beside;
+            } else /* no room for them whole beside it, as on Pocket: it goes under them (D510) */
+                under_h = 48;
             lv_obj_set_style_text_font(words, f, 0);
             lv_obj_set_width(words, room);
-            lv_label_set_long_mode(words, LV_LABEL_LONG_WRAP);
-            lv_obj_set_height(words, LV_SIZE_CONTENT);
-            lv_obj_update_layout(words);
-            lv_obj_set_y(words, (76 - lv_obj_get_height(words)) / 2);
         }
         if (two) {
             /* A size down below 360 wide where it needs it (D209). */
@@ -14856,12 +15335,18 @@ static void build_screen(bool activate) {
                 lv_obj_set_height(n, h);
                 lv_obj_set_y(n, ty + 76 - h);
             }
-        } else { /* a longer one takes a second line, not an ellipsis */
+        } else { /* a longer one takes another line, not an ellipsis, and its card grows upward for a third (D501) */
             lv_point_t size;
-            lv_text_get_size(&size, notice, normal, 0, 0, (346 - WD), LV_TEXT_FLAG_NONE);
+            lv_text_get_size(&size, notice, f, 0, 0, room, LV_TEXT_FLAG_NONE);
             lv_label_set_long_mode(words, LV_LABEL_LONG_WRAP);
             lv_obj_set_height(words, size.y);
-            lv_obj_set_y(words, (76 - size.y) / 2);
+            int h = size.y + 2 * 10 > 76 ? size.y + 2 * 10 : 76;
+            lv_obj_set_y(words, (h - size.y) / 2);
+            if (back)
+                lv_obj_set_y(back, under_h ? h + under_h - 60 : (h - 60) / 2);
+            h += under_h;
+            lv_obj_set_height(n, h);
+            lv_obj_set_y(n, ty + 76 - h);
         }
     }
     if (activate)
@@ -14962,10 +15447,11 @@ static lv_draw_buf_t *snapshot_route(Route r) {
     /* So are whatever its page points the globals at (the keyboard, the
      * search field and results, the mini player's progress, sliders' values). */
     lv_obj_t **pointers[] = {&player_art,       &player_chip,  &player_chip_text, &naming_area,  &naming_keys,  &search_field_text, &search_results, &find_list, &find_clear,
-                             &search_working,   &mini_fill,    &shift_key,         &shift_icon,
+                             &search_working,   &mini_fill,    &shift_key,         &shift_icon,       &mode_key,     &mode_text,
+                             &space_key,        &done_key,     &next_key,         &delete_key,   &key_bubble,   &key_bubble_text,
                              &layer_text,       &screen_off_label, &brightness_text, &harmonic_text,
                              &strip_bubble,     &battery_text, &battery_body,     &battery_fill,
-                             &battery_bolt,     &battery_nub,  &status_wifi,      &status_bt,    &scan_doing,       &scan_where,
+                             &battery_bolt,     &battery_nub,  &battery_in[0],    &battery_in[1],  &status_wifi,      &status_bt,    &scan_doing,       &scan_where,
                              &status_volume_icon, &status_volume_text, &status_handle,
                              &scan_track,       &scan_fill,    &mini_bar,         &mini_track,       &tick_bar,
                              &sound_level,      &param_graph_view, &lyrics_column, &files_group.card};
@@ -14984,10 +15470,16 @@ static lv_draw_buf_t *snapshot_route(Route r) {
         memcpy(kept_folders, folder_names, (size_t)folder_count * LIB_FOLDER_NAME);
     int kept_files_built = files_built, kept_picture_state = files_picture_state;
     memset(&files_list, 0, sizeof(files_list));
-    lv_obj_t *kept[sizeof(pointers) / sizeof(pointers[0])], *kept_keys[KEY_CHARS];
+    /* The keyboard's keys, every one: the page behind may have a keyboard too (a name asked for over Search), and its
+     * keys are gone with its picture. Left pointing at them, Shift or 123 laid out keys that were no more. */
+    lv_obj_t *kept[sizeof(pointers) / sizeof(pointers[0])], *kept_keys[KEY_CHARS], *kept_boxes[KEY_CHARS], *kept_pad[KANA_KEY_COUNT], *kept_pad_text[KANA_KEY_COUNT];
+    int kept_pad_down = pad_down_key;
     for (size_t i = 0; i < sizeof(pointers) / sizeof(pointers[0]); i++)
         kept[i] = *pointers[i];
     memcpy(kept_keys, key_text, sizeof(kept_keys));
+    memcpy(kept_boxes, key_box, sizeof(kept_boxes));
+    memcpy(kept_pad, pad_key, sizeof(kept_pad));
+    memcpy(kept_pad_text, pad_text, sizeof(kept_pad_text));
     __typeof__(big) kept_big = big;
     rows.on = false;
     route = shown_route(r);
@@ -15011,6 +15503,10 @@ static lv_draw_buf_t *snapshot_route(Route r) {
     for (size_t i = 0; i < sizeof(pointers) / sizeof(pointers[0]); i++)
         *pointers[i] = kept[i];
     memcpy(key_text, kept_keys, sizeof(kept_keys));
+    memcpy(key_box, kept_boxes, sizeof(kept_boxes));
+    memcpy(pad_key, kept_pad, sizeof(kept_pad));
+    memcpy(pad_text, kept_pad_text, sizeof(kept_pad_text));
+    pad_down_key = kept_pad_down;
     param_graph_lit = kept_lit;
     lyrics_lit = kept_lyrics[0];
     lyrics_stamp = kept_lyrics[1];
@@ -15781,6 +16277,8 @@ static void action(int a, int v) {
             naming_shown = !naming_shown;
             break;
         }
+        if (kana_settle() && naming_area) /* as Done: a lone n is ん (D514) */
+            lv_textarea_set_text(naming_area, naming_text);
         if (naming_shared) { /* a library's address, or what to look for in one (D327) */
             if (oasis_shared)
                 picks_typed();
@@ -16173,6 +16671,10 @@ static void action(int a, int v) {
         oasis.charge_slow = !oasis.charge_slow;
         break;
     case A_DAC:
+        if (v == DAC_CHARGE) { /* D513: its page's switch, the actions' one byte being full */
+            oasis.dac_charge = !oasis.dac_charge;
+            break;
+        }
         if (oasis_dac_set && oasis_dac_set(v != 0) && v && route.page != SET_DAC) { /* turned on elsewhere: its screen (D397) */
             modal = NONE;
             if (route.page == PLAYER) /* in Now Playing's place, not over it: Back goes where Now Playing's would */
@@ -16599,12 +17101,13 @@ static void action(int a, int v) {
         break;
     case A_LANGUAGE_SET: {
         /* The keyboard follows, where the language has one of its own; it can still be changed. */
-        static const char *const KEYBOARD_OF[KEYBOARD_LAYOUTS] = {"", "de", "es", "fr", "pt", "cs", "ru"};
+        static const char *const KEYBOARD_OF[KEYBOARD_LAYOUTS] = {"", "de", "es", "fr", "pt", "cs", "ru", "", "ja"};
         snprintf(oasis.language, sizeof(oasis.language), "%s", v >= 0 && v < WORD_LANGUAGE_COUNT ? WORD_LANGUAGES[v].code : "");
         words_use(oasis.language);
+        names_language();
         oasis.keyboard = 0;
         for (int i = 1; i < KEYBOARD_LAYOUTS; i++)
-            if (!strcmp(oasis.language, KEYBOARD_OF[i]))
+            if (KEYBOARD_OF[i][0] && !strcmp(oasis.language, KEYBOARD_OF[i]))
                 oasis.keyboard = i;
         break;
     }
@@ -16997,7 +17500,7 @@ static void action(int a, int v) {
         break;
     case A_ORGANIZE:
         lib->organize_set(v, !lib->organize_get(v));
-        if (v != LIB_ORG_TRACK_ARTIST && v != LIB_ORG_SKIP_ARTICLES) /* shown or scanned, not filed */
+        if (v != LIB_ORG_TRACK_ARTIST && v != LIB_ORG_SKIP_ARTICLES && v != LIB_ORG_PINYIN) /* shown or scanned, not filed */
             organize_changed = true;
         break;
     case A_SEPARATORS_OPEN:
@@ -19051,6 +19554,35 @@ static void utf8_trim(char *s) {
             s[i - 1] = 0;
     }
 }
+/* The library's word on a playlist (D501), said as the language orders it: each line of words takes the figures first and
+ * the name last, but for the tracks found, which come after it. */
+void oasis_list_news(const LibListNews *news) {
+    char said[200], name[sizeof(news->name)];
+    int n = news->count;
+    snprintf(name, sizeof(name), "%s", news->name);
+    utf8_trim(name);
+    switch (news->what) {
+    case LIST_NEWS_ADDED:
+        if (n > 1)
+            say(said, sizeof(said), T("Added %d tracks to %s"), n, name);
+        else
+            say(said, sizeof(said), n ? T("Added 1 track to %s") : T("Already in %s"), name);
+        break;
+    case LIST_NEWS_LOOKED:
+        say(said, sizeof(said), T("Playlists from the card: %d read in, %d removed"), n, news->other);
+        break;
+    case LIST_NEWS_SAVED:
+        say(said, sizeof(said), n == 1 ? T("1 playlist saved to the Playlist folder") : T("%d playlists saved to the Playlist folder"), n);
+        break;
+    case LIST_NEWS_FOUND:
+        say(said, sizeof(said), T("%s: %d of %d tracks found"), name, n, news->other);
+        break;
+    default:
+        snprintf(said, sizeof(said), "%s", T("That playlist couldn't be read"));
+        break;
+    }
+    tell(said);
+}
 void oasis_sync_done(const char *computer, int copied, int replaced, int removed, int playlists, int plays, int favorites) {
     char title[sizeof(notice)], sub[sizeof(notice_sub)] = "";
     if (computer && computer[0])
@@ -19474,18 +20006,18 @@ void oasis_saver_raise(void) {
 /* The type sizes (D37): the usual set, and one a step larger (made when first
  * wanted). The pointers the screens use are switched before each is built. */
 static bool use_fonts(bool large) {
-    static lv_font_t *sets[3][2][6];
-    /* tiny, small, normal, bold, title, caption (D65: tiny and small a pixel up); in the compact size about four
+    static lv_font_t *sets[3][2][7];
+    /* tiny, small, normal, bold, title, caption, bold_least (D65: tiny and small a pixel up); in the compact size about four
      * fifths of each, which on the M1 Plus's larger pixels is near the RS2 II's on its own (D204); on Pocket 11, 13,
      * 15, 17 and 20, near the RS2 II's again at the V1's 200 pixels to the inch (D257) */
-    static const int sizes[3][2][6] = {{{15, 17, 20, 21, 28, 17}, {16, 19, 22, 23, 30, 19}},
-                                       {{12, 14, 16, 17, 22, 14}, {13, 15, 17, 18, 24, 15}},
-                                       {{11, 13, 15, 17, 20, 13}, {12, 14, 16, 18, 22, 14}}};
+    static const int sizes[3][2][7] = {{{15, 17, 20, 21, 28, 17, 15}, {16, 19, 22, 23, 30, 19, 16}},
+                                       {{12, 14, 16, 17, 22, 14, 12}, {13, 15, 17, 18, 24, 15, 13}},
+                                       {{11, 13, 15, 17, 20, 13, 11}, {12, 14, 16, 18, 22, 14, 12}}};
     int c = POCKET ? 2 : COMPACT;
     lv_font_t **set = sets[c][large];
-    for (int i = 0; i < 6 && !set[i]; i++)
+    for (int i = 0; i < 7 && !set[i]; i++)
         set[i] = lv_freetype_font_create(i >= 3 ? "fonts/bold.otf" : "fonts/default.otf", 0, sizes[c][large][i], 0);
-    for (int i = 0; i < 6; i++)
+    for (int i = 0; i < 7; i++)
         if (!set[i])
             return large ? use_fonts(false) : false;
     tiny = set[0];
@@ -19494,6 +20026,7 @@ static bool use_fonts(bool large) {
     bold = set[3];
     title_font = set[4];
     caption = set[5];
+    bold_least = set[6];
     return true;
 }
 /* Before anything is drawn: LVGL's default font (lv_conf.h) is font_ui_14. */
@@ -19632,6 +20165,7 @@ bool oasis_init(void) {
     }
     lib->album_order(oasis.album_order);
     lib->playlist_order(oasis.playlist_order);
+    names_language();
     if (lib->playlist_files_set) /* D154: the first look at the Playlist folder, if kept in step */
         lib->playlist_files_set(oasis.playlist_files);
     features_tidy();
@@ -22594,9 +23128,11 @@ static int dac_words_cut(const char *prefix, void (*capture)(const char *)) {
     bool (*kept_set)(bool) = oasis_dac_set;
     void (*kept_get)(OasisDac *) = oasis_dac_get;
     OasisDac kept_dac = fake_dac;
-    bool kept_bottom = oasis.bottom_player, kept_home = oasis.home_player;
+    bool kept_bottom = oasis.bottom_player, kept_home = oasis.home_player, kept_charge = oasis_dac_charge_control;
     oasis_dac_set = fake_dac_set;
     oasis_dac_get = fake_dac_get;
+    /* The switch for charging (D513) on the players whose charger Oasis sets, as a session there would find it. */
+    oasis_dac_charge_control = oasis_device()->charge_wall_ma > 0 || oasis_device()->charge_by_level;
     oasis.bottom_player = oasis.home_player = true;
     static const char *const STATES[] = {"waiting", "pcm", "dsd", "failed"};
     int cut = 0;
@@ -22635,6 +23171,7 @@ static int dac_words_cut(const char *prefix, void (*capture)(const char *)) {
     oasis_dac_set = kept_set;
     oasis_dac_get = kept_get;
     oasis.bottom_player = kept_bottom, oasis.home_player = kept_home;
+    oasis_dac_charge_control = kept_charge;
     return cut;
 }
 /* The screensaver over what plays from elsewhere (D409): a phone over Bluetooth, its title and artist and no cover of
@@ -22804,7 +23341,7 @@ static void clock_half_here(void (*capture)(const char *), const char *tag) {
             oasis_by_itself = way & 2;
             battery_percent = 100;
             battery_charge = way & 4 ? 2 : 0;
-            oasis.battery_view = way & 8 ? BATTERY_ICON_PERCENT : BATTERY_ICON;
+            oasis.battery_view = way & 8 ? BATTERY_ICON_PERCENT : way & 1 ? BATTERY_INSIDE : BATTERY_ICON;
             status_volume = way & 16 ? 100 : -1;
             oasis_wifi = way & 32 ? &oasis_wifi_demo : NULL;
             oasis_bt = way & 32 ? &oasis_bt_demo : NULL;
@@ -22841,6 +23378,15 @@ static void clock_half_here(void (*capture)(const char *), const char *tag) {
                 if (to > b.x1 && from <= b.x2)
                     printf("OASIS_CUT %s time meets %d, way %d, language %d\n", tag, (int)i, way, l);
                 assert(to <= b.x1 || from > b.x2);
+            }
+            if (oasis.battery_view == BATTERY_INSIDE && !POCKET) { /* the number whole in its case on this screen too (D499) */
+                assert(!lv_obj_is_hidden(battery_in[0]) && !lv_obj_is_hidden(battery_in[1]) && !strcmp(lv_label_get_text(battery_in[0]), "100"));
+                assert(text_width("100", tiny) + 4 <= lv_obj_get_width(battery_body) && lv_obj_get_style_x(battery_body, 0) + lv_obj_get_width(battery_body) == BATTERY_X + BATTERY_MOVE + BATTERY_W);
+                if (l < 0 && (way == 3 || way == 7)) {
+                    oasis_battery(47, battery_charge);
+                    snprintf(name, sizeof(name), "%s-battery-inside-%d.ppm", tag, way);
+                    capture(name);
+                }
             }
             if (way == 2) /* a player by itself with its battery alone: never without it */
                 assert(has_half);
@@ -25394,13 +25940,52 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     for (int view = 0; view < BATTERY_VIEWS; view++) {
         action(A_BATTERY_VIEW, view);
         oasis_update(38);
-        bool icon = view == BATTERY_ICON_PERCENT || view == BATTERY_ICON;
+        bool icon = view == BATTERY_ICON_PERCENT || view == BATTERY_ICON || view == BATTERY_INSIDE;
         bool words = view == BATTERY_ICON_PERCENT || view == BATTERY_PERCENT;
         assert(oasis.battery_view == view && lv_obj_is_hidden(battery_body) == !icon &&
                lv_obj_is_hidden(battery_text) == !words && lv_obj_is_hidden(battery_bolt) == (view == BATTERY_HIDDEN));
         assert(lv_obj_get_style_x(battery_bolt, 0) + 24 <= (icon ? BATTERY_X : 388));
         if (view == BATTERY_PERCENT)
             capture("battery-percent.ppm");
+        assert(lv_obj_is_hidden(battery_in[0]) == (view != BATTERY_INSIDE) && lv_obj_is_hidden(battery_in[1]) == (view != BATTERY_INSIDE));
+    }
+    { /* D499: the percent in the icon, whole in its case at any level and text size, the same place over the level as
+       * beside it, in a colour of its own on each; the case ends where it always does */
+        static const int LEVELS[][2] = {{0, 0}, {7, 0}, {12, 0}, {38, 0}, {50, 0}, {64, 2}, {88, 0}, {100, 0}, {100, 2}};
+        bool kept_large = oasis.large_text;
+        for (int way = 0; way < 2 * (int)(sizeof(LEVELS) / sizeof(LEVELS[0])); way++) {
+            const int *level = LEVELS[way / 2];
+            oasis.large_text = way & 1;
+            render();
+            oasis_battery(level[0], level[1]);
+            oasis_update(38);
+            lv_obj_update_layout(root);
+            char number[8];
+            snprintf(number, sizeof(number), "%d", level[0]);
+            lv_area_t in, over, body_at, nub;
+            lv_obj_get_coords(battery_in[0], &in);
+            lv_obj_get_coords(battery_in[1], &over);
+            lv_obj_get_coords(battery_body, &body_at);
+            lv_obj_get_coords(battery_nub, &nub);
+            int w = lv_area_get_width(&body_at), words = text_width(number, tiny), from = (in.x1 + in.x2 + 1 - words) / 2;
+            assert(!strcmp(lv_label_get_text(battery_in[0]), number) && !strcmp(lv_label_get_text(battery_in[1]), number));
+            assert(in.x1 == over.x1 && in.x2 == over.x2 && in.y1 == over.y1);
+            assert(lv_obj_get_index(battery_in[0]) < lv_obj_get_index(battery_fill)); /* the level covers it, and has its own */
+            assert(from >= body_at.x1 + 2 && from + words <= body_at.x2 - 1 && words <= lv_area_get_width(&in));
+            assert(nub.x1 == body_at.x2 + 2 && lv_obj_get_style_x(battery_nub, 0) == BATTERY_X + BATTERY_MOVE + BATTERY_W + 1);
+            assert(lv_obj_get_width(battery_fill) == LV_MAX(3, level[0] * w / 100) &&
+                   lv_obj_get_style_x(battery_bolt, 0) + 24 <= lv_obj_get_style_x(battery_body, 0));
+            assert(lv_color_to_u32(lv_obj_get_style_text_color(battery_in[1], 0)) != lv_color_to_u32(lv_obj_get_style_bg_color(battery_fill, 0)));
+            char name[48];
+            snprintf(name, sizeof(name), "battery-inside-%d%s%s.ppm", level[0], level[1] ? "-charging" : "", way & 1 ? "-large" : "");
+            capture(name);
+        }
+        oasis.large_text = kept_large;
+        action(A_BATTERY_VIEW, BATTERY_ICON_PERCENT); /* and out of it: the case as it was */
+        oasis_update(38);
+        lv_obj_update_layout(root);
+        assert(lv_obj_get_width(battery_body) == BATTERY_W && lv_obj_get_style_x(battery_body, 0) == BATTERY_X + BATTERY_MOVE);
+        action(A_BATTERY_VIEW, BATTERY_INSIDE);
     }
     { /* The cover wall (D102): what is playing, the pins, the library, no cards, and the
        * list beside it. The other two choices, and back. */
@@ -26176,7 +26761,7 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         action(A_TRACK_DETAILS, 0);
         oasis_update(38);
         oasis_update(38);
-        assert(modal == NONE && route.page == TRACK_DETAILS && find_text(root, "Track details") && find_text(root, "Format") && find_text(root, "FLAC, 16 bit, 44.1 kHz, 2 channels"));
+        assert(modal == NONE && route.page == TRACK_DETAILS && find_text(root, "Track details") && find_text(root, "Format") && find_text(root, "FLAC, 16-bit, 44.1 kHz, 2 channels"));
         assert(find_text(root, "Track gain") && find_text(root, "Measured album gain")); /* the tags' and the player's (D148) */
         capture("track-details.ppm");
         route = kept_route;
@@ -26360,6 +26945,8 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         naming_sound = -1;
         naming_item = (Item){ITEM_TRACK, -1};
         for (int l = 0; l < KEYBOARD_LAYOUTS; l++) {
+            if (l == KEYBOARD_KANA) /* a pad, not letter keys: its own checks (parity_kanapad) */
+                continue;
             oasis.keyboard = l;
             naming_text[0] = 0;
             naming_shift = true;
@@ -28941,6 +29528,54 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
     tap_text("Stop DAC mode");
     oasis_update(38);
     assert(!fake_dac.active && find_text(root, "Off") && find_text(root, "DEMO"));
+    { /* Charging in DAC mode (D513): a switch where the player's charger can be held, on as it starts, kept, and
+       * found from Settings' search. */
+        assert(!find_text(root, "Charge in DAC mode") && oasis.dac_charge);
+        action(A_BACK, 0);
+        oasis_dac_charge_control = true;
+        action(A_PAGE, SET_DAC);
+        oasis_update(38);
+        assert(find_text(root, "Charge in DAC mode") && !find_text(root, "Off: plays on its own battery")); /* D516: its name alone */
+        capture("dac-charge.ppm");
+        tap_text("Charge in DAC mode");
+        oasis_update(38);
+        assert(!oasis.dac_charge && route.page == SET_DAC && !fake_dac.active);
+        static char saved[PREFS_MAX];
+        Model copy;
+        assert(prefs_write(&oasis, saved, sizeof(saved)) > 0 && strstr(saved, "dac_charge=0\n"));
+        model_init(&copy);
+        assert(copy.dac_charge);
+        prefs_read(&copy, saved);
+        assert(!copy.dac_charge);
+        model_init(&copy);
+        prefs_read(&copy, "charge_slow=1\n"); /* a file from before the switch: charging, as it always did */
+        assert(copy.dac_charge && copy.charge_slow);
+        tap_text("Start DAC mode"); /* the switch is there while it is on too, and moves */
+        oasis_update(38);
+        assert(fake_dac.active && find_text(root, "Charge in DAC mode"));
+        tap_text("Charge in DAC mode");
+        oasis_update(38);
+        assert(oasis.dac_charge && fake_dac.active);
+        tap_text("Stop DAC mode");
+        oasis_update(38);
+        SetFacts facts;
+        static Findable all[FIND_MAX];
+        int hits[8], count, there = 0;
+        set_facts(&facts);
+        assert(facts.dac_charge);
+        count = find_all(&facts, all, FIND_MAX);
+        int n = find_settings(all, count, "phone battery", find_words, hits, 8);
+        for (int i = 0; i < n; i++)
+            there += !strcmp(all[hits[i]].key, "dac-charge");
+        assert(there == 1);
+        oasis_dac_charge_control = false;
+        set_facts(&facts);
+        assert(!facts.dac_charge);
+        action(A_BACK, 0);
+        action(A_PAGE, SET_DAC);
+        oasis_update(38);
+        assert(!find_text(root, "Charge in DAC mode"));
+    }
     action(A_BACK, 0);
     /* On Home by hand (D57): Customize Home has it among the hidden; added,
      * its row says what DAC mode is doing and opens the page. */
@@ -32192,6 +32827,29 @@ void oasis_offscreen_test(void (*capture)(const char *)) {
         lv_obj_scroll_to_y(body, LV_COORD_MAX, LV_ANIM_OFF);
         lv_obj_update_layout(body);
         capture("organize-2.ppm");
+        { /* D498: Chinese names by their pinyin: with Oasis in Chinese, or as switched, whichever the language then */
+            bool filed = organize_changed;
+            organize_changed = false;
+            int zh = 0;
+            while (strcmp(WORD_LANGUAGES[zh].code, "zh"))
+                zh++;
+            const char *a = "\xE5\x91\xA8", *b = "Zz"; /* zhou */
+            assert(find_text(root, "Sort by pinyin") && !lib->organize_get(LIB_ORG_PINYIN) && name_order(a, b) > 0);
+            action(A_LANGUAGE_SET, zh);
+            assert(lib->organize_get(LIB_ORG_PINYIN) && name_order(a, b) < 0);
+            action(A_LANGUAGE_SET, zh + 1);
+            assert(!lib->organize_get(LIB_ORG_PINYIN) && name_order(a, b) > 0);
+            action(A_ORGANIZE, LIB_ORG_PINYIN);
+            assert(lib->organize_get(LIB_ORG_PINYIN) && name_order(a, b) < 0 && !organize_changed); /* nothing to file again */
+            action(A_LANGUAGE_SET, zh);
+            action(A_ORGANIZE, LIB_ORG_PINYIN);
+            assert(!lib->organize_get(LIB_ORG_PINYIN));
+            action(A_LANGUAGE_SET, -1);
+            assert(!lib->organize_get(LIB_ORG_PINYIN) && name_order(a, b) > 0);
+            organize_changed = filed;
+            render();
+            oasis_update(38);
+        }
         action(A_SEPARATORS_OPEN, 0);
         oasis_update(38);
         assert(route.page == SEPARATORS_PAGE && find_text(root, "vs., versus"));

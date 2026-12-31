@@ -1,12 +1,15 @@
 /* The demonstration library behind lib.h: the fixture in library.inc and the
  * simulated queue in model.c. No audio, no card. */
 #include "lib.h"
+#include "name_holds.h"
 #include "device.h"
 #include "flow.h"
 #include "name_order.h"
+#include "pinyin.h"
 #include "same_song.h"
 #include "files.h"
 #include "card_layout.h"
+#include "ui.h"
 #include <math.h>
 #include <assert.h>
 #include <stdio.h>
@@ -153,15 +156,7 @@ static char search_text[64];
 static void search(const char *text) {
     snprintf(search_text, sizeof(search_text), "%s", text ? text : "");
 }
-static bool holds(const char *name) {
-    size_t n = strlen(search_text);
-    if (!n)
-        return false;
-    for (const char *p = name; *p; p++)
-        if (!strncasecmp(p, search_text, n))
-            return true;
-    return false;
-}
+static bool holds(const char *name) { return name_holds(name, search_text); }
 /* Cleared (D60): the library's lists are empty until a scan of the card;
  * playlists, which are the person's own, keep what they hold. */
 static bool demo_empty;
@@ -350,7 +345,13 @@ static int list_any(ListKind kind, int owner, int *ids) {
         return demo_empty ? 0 : book_list(kind, owner, ids);
     return list(kind, owner, ids);
 }
+int lib_demo_counted;
+bool lib_demo_one_album;
 static int count(ListKind kind, int owner) {
+    if (lib_demo_counted && (kind == LIST_ARTIST_TRACKS || (owner < 0 && (kind <= LIST_TRACKS || kind == LIST_FAVORITES || kind == LIST_PLAYLISTS || kind == LIST_ALL_ARTISTS))))
+        return lib_demo_counted;
+    if (lib_demo_one_album && kind == LIST_ALBUMS && owner >= 0)
+        return 1;
     int ids[TRACK_COUNT + ALBUM_COUNT];
     return list_any(kind, owner, ids);
 }
@@ -390,6 +391,7 @@ static int item_from_key(ItemType type, const char *key) {
     return !*end && item_valid((Item){type, (int)id}) ? (int)id : -1;
 }
 static const char *title(Item i);
+int lib_demo_artist_albums[ARTIST_COUNT];
 static void subtitle(Item i, char *buf, size_t n) {
     if (!item_valid(i))
         snprintf(buf, n, "%s", "");
@@ -400,6 +402,8 @@ static void subtitle(Item i, char *buf, size_t n) {
         for (int j = 0; j < ALBUM_COUNT; j++)
             if (library[j].artist == i.id)
                 count++;
+        if (lib_demo_artist_albums[i.id])
+            count = lib_demo_artist_albums[i.id];
         snprintf(buf, n, "%d album%s", count, count == 1 ? "" : "s");
     } else if (i.type == ITEM_PLAYLIST)
         snprintf(buf, n, "%d tracks", oasis.playlists[i.id].count);
@@ -470,10 +474,12 @@ static int album_year(int album) {
 }
 static void album_details(int album, bool genre, char *out, size_t size) {
     const Album *a = &library[album];
+    char songs[64]; /* in the reader's language (D500) */
+    snprintf(songs, sizeof(songs), oasis_words(a->count == 1 ? "1 track" : "%d tracks"), a->count);
     if (genre)
-        snprintf(out, size, "%d / %s\n%d tracks / FLAC", a->year, a->genre, a->count);
+        snprintf(out, size, "%d / %s\n%s / FLAC", a->year, a->genre, songs);
     else
-        snprintf(out, size, "%d\n%d tracks / FLAC", a->year, a->count);
+        snprintf(out, size, "%d\n%s / FLAC", a->year, songs);
 }
 /* The fixture's albums are numbered in order, one disc each but Glass /
  * Light, which has two of three tracks, and Night Forms, three of two, two
@@ -1220,7 +1226,8 @@ static bool book_tick(int seconds) {
     return true;
 }
 static bool playing(void) { return book_loaded >= 0 || episode_loaded >= 0 ? book_playing : oasis.playing; }
-static int queue_count(void) { return oasis.queue_count; }
+int demo_queue_says; /* the checks': how many tracks the queue says it has, 0 for those it has */
+static int queue_count(void) { return demo_queue_says ? demo_queue_says : oasis.queue_count; }
 static int queue_track(int i) { return i >= 0 && i < oasis.queue_count ? oasis.queue[i].track : -1; }
 static int queue_current(void) { return oasis.current; }
 static int now_track(void) {
@@ -1349,6 +1356,7 @@ static void play_setting_set(int which, int value) {
     if (which >= 0 && which < PLAY_SETTINGS)
         demo_play_settings[which] = value;
 }
+int lib_demo_cards;
 static int system_details(LibDetail *out, int max) {
     static const char *const LINES[][2] = {{"Device", "HiBy RS2 II"}, {"Serial number", "RS2II000000"}, {"Firmware build", "021120262041"}, {"Card", "211.4 GB of 238.3 GB used"}, {"Second card slot", "Empty"}};
     int n = 0;
@@ -1356,9 +1364,26 @@ static int system_details(LibDetail *out, int max) {
         snprintf(out[n].name, sizeof(out[n].name), "%s", LINES[n][0]);
         snprintf(out[n].value, sizeof(out[n].value), "%s", LINES[n][1]);
     }
+    if (n == 5) { /* as the library says them */
+        if (lib_demo_cards == 2)
+            snprintf(out[3].value, sizeof(out[3].value), "%s", oasis_words("No card"));
+        else
+            oasis_card_words(out[3].value, sizeof(out[3].value), "211.4 GB", "238.3 GB", lib_demo_cards == 1);
+        if (lib_demo_cards == 1)
+            oasis_card_words(out[4].value, sizeof(out[4].value), "12.0 GB", "58.2 GB", false);
+        else
+            snprintf(out[4].value, sizeof(out[4].value), "%s", oasis_words(lib_demo_cards ? "A card" : "Empty"));
+    }
     return n;
 }
+int lib_demo_format;
 static int track_details(int track, LibDetail *out, int max) {
+    static const struct {
+        const char *codec;
+        int bits;
+        double khz;
+        int channels;
+    } KINDS[] = {{"FLAC", 16, 44.1, 2}, {"DSD64", 1, 2822.4, 2}, {"", 24, 96, 1}, {"FLAC", 24, 48, 6}};
     static const char *const LINES[][2] = {{"Artist", "Arden"}, {"Format", "FLAC, 16 bit, 44.1 kHz, 2 channels"}, {"Bitrate", "904 kbps"},
                                            {"Length", "4:12"}, {"Track gain", "-6.39 dB, peak 0.950"}, /* from the tags */
                                            {"Measured album gain", "-7.78 dB, peak 0.983"}, /* measured on the player (D148) */
@@ -1369,6 +1394,14 @@ static int track_details(int track, LibDetail *out, int max) {
     for (; n < (int)(sizeof(LINES) / sizeof(LINES[0])) && n < max; n++) {
         snprintf(out[n].name, sizeof(out[n].name), "%s", LINES[n][0]);
         snprintf(out[n].value, sizeof(out[n].value), "%s", LINES[n][1]);
+    }
+    /* As the library says them. */
+    if (max > 1)
+        oasis_format_words(out[1].value, sizeof(out[1].value), KINDS[lib_demo_format].codec, KINDS[lib_demo_format].bits, KINDS[lib_demo_format].khz,
+                           KINDS[lib_demo_format].channels);
+    if (max > 5) {
+        oasis_gain_words(out[4].value, sizeof(out[4].value), -6.39, 0.950);
+        oasis_gain_words(out[5].value, sizeof(out[5].value), -7.78, 0.983);
     }
     return n;
 }
@@ -1704,9 +1737,16 @@ static unsigned demo_separators[2] = {0x17, 0x0b}; /* as the backend begins: ; /
 static char demo_unsplit[DEMO_UNSPLIT][LIB_FOLDER_NAME] = {"AC/DC"};
 static int demo_unsplit_count = 1;
 static bool organize_get(int what) { return what >= 0 && what < LIB_ORGS && demo_organize[what]; }
+static int demo_pinyin = -1; /* as switched; -1 with the language (D498) */
 static void organize_set(int what, bool on) {
     if (what >= 0 && what < LIB_ORGS)
         demo_organize[what] = on;
+    if (what == LIB_ORG_PINYIN)
+        pinyin_names(demo_pinyin = on);
+}
+static void names_language(bool chinese) {
+    if (demo_pinyin < 0)
+        pinyin_names(demo_organize[LIB_ORG_PINYIN] = chinese);
 }
 static unsigned separators(bool genres) { return demo_separators[genres]; }
 static void separators_set(bool genres, unsigned set) { demo_separators[genres] = set; }
@@ -2190,6 +2230,7 @@ const LibBackend lib_demo = {
     .boot_logo_clear = boot_logo_clear,
     .organize_get = organize_get,
     .organize_set = organize_set,
+    .names_language = names_language,
     .separators = separators,
     .separators_set = separators_set,
     .unsplit_list = unsplit_list,

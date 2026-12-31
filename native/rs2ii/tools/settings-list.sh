@@ -42,8 +42,8 @@ if [ ! -f "$OUT/liblvgl.a" ]; then
   done | xargs -P "$(nproc)" -I{} sh -c '{}'
   ar rcs "$OUT/liblvgl.a" "$OUT"/obj/*.o
 fi
-gcc $CFLAGS -o "$OUT/oasis-list" "$HERE"/src/main.c "$HERE"/src/ui.c "$HERE"/src/model.c "$HERE"/src/menu_art.c "$HERE"/src/lib_demo.c "$HERE"/src/flow.c "$HERE"/src/prefs.c "$HERE"/src/files.c "$HERE"/src/card_layout.c "$HERE"/src/clock_zone.c \
-  "$HERE"/src/display_lease.c "$HERE"/src/device.c "$HERE"/src/touch_pressure.c "$HERE"/src/wireless_demo.c "$HERE"/src/wifi_rest.c "$HERE"/src/loudness.c "$HERE"/src/lib_tools.c "$HERE"/src/same_song.c "$HERE"/src/picks.c "$HERE"/src/last_sync.c "$HERE"/src/ws_json.c "$HERE"/src/settings_map.c "$HERE"/src/settings_words.c "$HERE"/src/settings_find.c "$HERE"/src/organize_start.c -I"$HERE/src" "$HERE"/tools/settings-list-start.c "$OUT/liblvgl.a" $(pkg-config --libs freetype2) -lpthread -lm || exit 1
+gcc $CFLAGS -o "$OUT/oasis-list" "$HERE"/src/main.c "$HERE"/src/ui.c "$HERE"/src/model.c "$HERE"/src/menu_art.c "$HERE"/src/lib_demo.c "$HERE"/src/pinyin.c "$HERE"/src/flow.c "$HERE"/src/prefs.c "$HERE"/src/files.c "$HERE"/src/card_layout.c "$HERE"/src/clock_zone.c \
+  "$HERE"/src/display_lease.c "$HERE"/src/device.c "$HERE"/src/touch_pressure.c "$HERE"/src/wireless_demo.c "$HERE"/src/wifi_rest.c "$HERE"/src/loudness.c "$HERE"/src/lib_tools.c "$HERE"/src/same_song.c "$HERE"/src/picks.c "$HERE"/src/last_sync.c "$HERE"/src/ws_json.c "$HERE"/src/settings_map.c "$HERE"/src/settings_words.c "$HERE"/src/settings_find.c "$HERE"/src/organize_start.c "$SONIX"/src/system/input/kana.c -I"$HERE/src" "$HERE"/tools/settings-list-start.c "$OUT/liblvgl.a" $(pkg-config --libs freetype2) -lpthread -lm || exit 1
 cp -r "$HERE/package/fonts" "$HERE/package/art" "$OUT/run/"
 
 # The head line: the version, and the commit, read through the worktree's own git folder where git cannot open a tree

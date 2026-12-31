@@ -233,6 +233,8 @@ Keyboard	row	Français	AZERTY		-	114	3
 Keyboard	row	Português	QWERTY		-	114	4
 Keyboard	row	Čeština	QWERTZ		-	114	5
 Keyboard	row	Русский	ЙЦУКЕН		-	114	6
+Keyboard	row	日本語 ローマ字	QWERTY		-	114	7
+Keyboard	row	日本語 かな	テンキー		-	114	8
 Date and time	words	DATE
 Date and time	words	TIME
 Date and time	row	24-hour clock			y	201	0
@@ -389,6 +391,7 @@ Organize	row	Split genres	Each genre lists the track		n	179	2
 Organize	words	ALBUMS
 Organize	row	Join albums	Same name and folder, one album		n	179	3
 Organize	row	Ignore articles	The Beatles under B		y	179	5
+Organize	row	Sort by pinyin	周杰伦 is filed under Z		n	179	6
 Organize	words	Your files aren't changed. The lists are made again from their tags when you leave this page. Ignore articles shows after the next card scan.
 Music page	row	Tiles			-	42	0
 Music page	row	List			-	42	1

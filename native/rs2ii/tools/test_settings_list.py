@@ -58,7 +58,7 @@ assert who("Scan and folders", "Same song check") == ALL
 assert who("USB", "USB transfer") == ALL[:4] and who("Settings", "USB transfer") == ("m1plus",)
 assert who("USB", "Sync details") == ("rs2ii",) and who("Wi-Fi sync", "Sync details") == ALL[1:]
 assert first("m1plus", "Display", "Larger controls") == "off" and first("r1", "Display", "Larger controls") == "on"
-assert choices("r3proii", "Battery and power", "Battery display") == ["Icon and percent", "Icon", "Percent", "Hidden"]
+assert choices("r3proii", "Battery and power", "Battery display") == ["Icon and percent", "Icon", "Percent", "Hidden", "Percent in the icon"]
 assert {r.name for r in rows if r.page == "Organize"} >= {"Split at", "Artists not to split", "Split album artists"}
 assert all(len(r) == 8 for r in raw) and all("|" not in r.name for r in rows)
 assert not [r for r in rows if r.page == "Music settings" or r.name == "Music settings"]  # gone since the pages of D456
@@ -100,6 +100,7 @@ FIRST = {
     ("Settings", "Organize"): "Artists split, and more",
     ("Organize", "Use track artist"): "on", ("Organize", "Split artists"): "on", ("Organize", "Split genres"): "on",
     ("Organize", "Split album artists"): "off", ("Organize", "Join albums"): "off", ("Organize", "Ignore articles"): "on",
+    ("Organize", "Sort by pinyin"): "off",  # with the language, English at first (D498)
     # darwin.c:123 to 131
     ("Output and DAC", "Darwin"): "Darwin Default \u00b7 Low gain", ("Darwin", "Filter"): "Darwin Default",
     ("USB DAC", "Filter"): {"rs2ii": "Darwin Default", "r1": "", "r3proii": "", "ap80": ""},  # a converter's is under its name

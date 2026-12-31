@@ -207,6 +207,7 @@ static void variation_checks(void (*capture)(const char *)) {
         return;
     int players = 0;
     settings_world_begin();
+    settings_with_dac(); /* the USB DAC page as a session has it, with its switch for charging (D513) */
     for (int p = 0; p < SETTINGS_PLAYERS; p++) {
         if (strcmp(player, "all") && strcmp(player, SETTINGS_ON[p].file))
             continue;
@@ -318,6 +319,53 @@ static void variation_checks(void (*capture)(const char *)) {
                 variation_page(capture, look, VARIATION_KEYS[i]);
             }
             naming_wifi[0] = 0;
+            { /* The Japanese keyboards (D514), a name being typed. */
+/* The demo's scan, ended some pages back, is told of when its state is next looked at, a quarter of a second on, and its
+ * card lay over the keys in every picture of the first of these pages: that time is let pass, and the card ended. */
+#define variation_untold() \
+    do { \
+        parity_wait(320, 40); \
+        if (notice[0]) { \
+            notice_at = NOTICE_SEEN; \
+            notice_until = lv_tick_get(); \
+            oasis_update(38); \
+        } \
+        assert(!toast && !notice[0]); \
+    } while (0)
+                static const char *const KANA_PAGES[] = {"kana-romaji", "kana-romaji-katakana", "kana-pad", "kana-pad-katakana"};
+                int kept_keyboard = oasis.keyboard;
+                Item kept_context = context;
+                for (size_t i = 0; i < sizeof(KANA_PAGES) / sizeof(KANA_PAGES[0]); i++) {
+                    oasis.keyboard = i < 2 ? KEYBOARD_ROMAJI : KEYBOARD_KANA;
+                    parity_at(HOME, -1);
+                    context = (Item){ITEM_TRACK, -1}; /* a new, empty playlist: nothing chosen is left for the pages after */
+                    action(A_NEW_PLAYLIST, 0);
+                    oasis_update(38);
+                    if (i % 2)
+                        naming_key("Shift");
+                    if (i < 2)
+                        kana_keys("kana");
+                    else {
+                        pad_taps(1, 1);
+                        pad_taps(4, 1);
+                        pad_look(i % 2);
+                    }
+                    variation_untold();
+                    assert(route.page == NAME_PLAYLIST && mode_reads(i % 2 ? "ア" : "あ") && !strcmp(naming_text, i % 2 ? "カナ" : "かな"));
+                    variation_page(capture, look, KANA_PAGES[i]);
+                    naming_text[0] = 0;
+                    action(A_BACK, 0);
+                    oasis_update(38);
+                }
+                for (int k = KEYBOARD_ROMAJI; k <= KEYBOARD_KANA; k++) { /* and Settings' line for the one chosen */
+                    kana_chosen_whole(k);
+                    variation_untold();
+                    variation_page(capture, look, k == KEYBOARD_ROMAJI ? "kana-chosen-romaji" : "kana-chosen-pad");
+                }
+                oasis.keyboard = kept_keyboard;
+                context = kept_context;
+#undef variation_untold
+            }
             for (size_t i = 0; i < sizeof(PASS_SHEETS) / sizeof(PASS_SHEETS[0]); i++) {
                 parity_at(HOME, -1);
                 context = (Item){ITEM_TRACK, 0};
